@@ -6,7 +6,9 @@ name: checks
 on:
   pull_request:
     branches: [dev, release]
-    types: [opened, reopened, synchronize] # never edited: ship_change_set.py re-runs checks when a dependency merges (§8a P1, L27)
+    # A draft runs nothing (founder 2026-11-29, as DEV-SPEED-1 in backend-service): every job skips on a draft;
+    # ready_for_review runs them all once when it leaves draft.
+    types: [opened, reopened, synchronize, ready_for_review] # never edited: ship_change_set.py re-runs checks when a dependency merges (§8a P1, L27)
   push:
     branches: [dev, release]
 
@@ -24,6 +26,7 @@ jobs:
     # DOC-1) and the gitleaks secrets scan on pull requests (tree-only, it skips itself on a dev ->
     # release promotion pull request, §8.1; the `secrets` job below covers that). Each check runs even when the other
     # failed; the job fails when any did. Check name `fast / fast`.
+    if: ${{ !github.event.pull_request.draft }}  # no CI on a draft
     uses: OnePeek/.github/.github/workflows/fast-checks.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
     with:
       runner: public-hosted # this repo is public: GitHub-hosted, our runners never take its jobs (F694)
@@ -32,7 +35,7 @@ jobs:
   secrets:
     # R-S2iC-1 / F305: gitleaks on every pull request into release, a dev -> release promotion included, where fast's
     # secrets step skips itself (§8.1). Removed only in the change set that adds certification and release-gate here.
-    if: github.event_name == 'pull_request' && github.base_ref == 'release'
+    if: github.event_name == 'pull_request' && github.base_ref == 'release' && !github.event.pull_request.draft
     uses: OnePeek/.github/.github/workflows/secret-scan.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
     with:
       runner: public-hosted
@@ -47,6 +50,7 @@ jobs:
       contents: read
     uses: OnePeek/.github/.github/workflows/ready.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
     with:
+      skip_draft: true # no run on a draft (the row reads skipped); ready_for_review runs it
       needs: ${{ toJSON(needs) }}
       runner: public-hosted # public repo: GitHub-hosted (an unset runner means our runners, which never take it)
       skippable: secrets
