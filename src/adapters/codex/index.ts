@@ -5,10 +5,11 @@
 // UNTESTED on real logs: built from the documented rollout shape (one `{timestamp, type, payload}` per line, a
 // `session_meta` line first; types session_meta, turn_context, response_item, event_msg). The rollout is not a stable
 // interface: a log that does not start with `session_meta` is refused as `unsupported_format`, never guessed at.
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { OptionalField, Step, ToolCalls, ToolStep } from "../../usage/types.js";
 import { cleanModel, cleanVersion, commandKind, finishUsage, insideAndSmall, newTally, patchDelta, SESSION_ID, stamp } from "../measure.js";
+import { matcherGroups } from "../hookfiles.js";
 import type { Adapter, HookInput, ParseResult } from "../types.js";
 
 const EVENTS: Record<string, HookInput["event"]> = { SessionStart: "start", Stop: "turn", SessionEnd: "end" };
@@ -193,4 +194,11 @@ export const codex: Adapter = {
   sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
+  // SessionEnd allows at most 3 s (1 s default): the hook only enqueues
+  hookFile: {
+    path: (toolHome) => join(toolHome, "hooks.json"),
+    installed: (toolHome) => existsSync(toolHome),
+    ...matcherGroups({ SessionStart: 5, Stop: 5, SessionEnd: 3 }),
+    trustHint: "Codex runs a new hook only after you trust it: open Codex and run /hooks, then trust the OnePeek Owl hooks.",
+  },
 };

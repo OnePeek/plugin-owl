@@ -1,6 +1,7 @@
 // One adapter per AI coding tool (decision 196, LLD AIP-J). The core (sign-in, keys, chain, spool, send, cleaning, record,
 // summary) knows tools only through this interface and the ids below.
 import type { Parsed } from "../usage/types.js";
+import type { HookFile } from "./hookfiles.js";
 
 /** Contract `ToolId`. Expand only: a new tool is a new value and a new adapter folder. */
 export const TOOL_IDS = ["claude_code", "codex", "cursor", "copilot_cli", "antigravity"] as const;
@@ -82,4 +83,9 @@ export interface Adapter {
    * tool's documented examples only, so the installer says the tool is untested and its sessions may come in as held gaps.
    */
   testedOnRealLogs: boolean;
+  /**
+   * AIP-J6: the tool's user-level hook file, which the installer edits. Undefined for a tool whose hooks come with its own
+   * plug-in package (Claude Code: the plug-in manifest, spec 9.1).
+   */
+  hookFile?: HookFile;
 }
