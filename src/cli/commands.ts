@@ -9,7 +9,7 @@ import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
 import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Done, type DoneReason } from "../send/loopback.js";
-import { projectKey, readState, writeState, type Mode } from "../state/store.js";
+import { projectKey, readJson, readState, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -314,6 +314,10 @@ const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.
 export const keyStoreMessage = (store: string): string => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
 const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and run /onepeek-disconnect again to finish.";
 
+/** For a disconnect that had to wait for another one. */
+const ENDED_BY_OTHER = `Another disconnect was running and has finished. ${GONE}`;
+const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Run /onepeek-disconnect again.";
+
 /** The key went before the revoke: the refresh token in the vault can never be read again. */
 export const NOT_REVOKED = "The earlier sign-in could not be revoked from this computer. Remove this device on the OnePeek connector page.";
 
@@ -367,6 +371,13 @@ export interface Leftover {
   now?: () => number;
 }
 
+interface CleanupEnd {
+  /** The tool is disconnected. */
+  done: boolean;
+  said: string;
+  unrevoked?: boolean;
+}
+
 /** True when a disconnect was cut off after it deleted the key: only the cleanup is left to do. */
 export async function cleanupPending(o: Leftover): Promise<boolean> {
   return existsSync(o.paths.removingFile) && (await readStored(o.paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "missing";
@@ -375,23 +386,30 @@ export async function cleanupPending(o: Leftover): Promise<boolean> {
 /**
  * Runs before a disconnect or a connect opens the key: finishes a disconnect that was cut off after its key delete. A key that
  * is still there means that disconnect never happened, so its marker goes; a store that does not answer changes nothing.
+ * `disconnecting`: a disconnect command asked, so every end is told to the person; true when Owl is disconnected.
  */
 export async function finishCleanup(o: Leftover, out: Out, disconnecting = false): Promise<boolean> {
-  if (!existsSync(o.paths.removingFile)) return false;
-  let unrevoked = false;
-  const r = await withLock(o.paths.lockFile, async () => {
-    if (!existsSync(o.paths.removingFile)) return false; // the disconnect was still running and has ended
-    const { kind } = await readStored(o.paths.root, o.platform, o.exec, keyAccount(o.tool));
-    if (kind === "found") rmSync(o.paths.removingFile, { force: true });
-    if (kind !== "missing") return false;
-    unrevoked = existsSync(o.paths.vaultFile);
-    wipe(o.paths, (o.now ?? Date.now)());
-    return true;
+  const { paths } = o;
+  if (!disconnecting && !existsSync(paths.removingFile)) return false;
+  const r = await withLock(paths.lockFile, async (): Promise<CleanupEnd | undefined> => {
+    const marked = existsSync(paths.removingFile);
+    if (!marked && !disconnecting) return undefined; // the disconnect was still running and has ended
+    const { kind } = await readStored(paths.root, o.platform, o.exec, keyAccount(o.tool));
+    if (kind === "found") {
+      rmSync(paths.removingFile, { force: true });
+      return { done: false, said: KEY_STILL_HERE };
+    }
+    const unrevoked = existsSync(paths.vaultFile);
+    // without the marker a vault whose key is missing is not ours to clear: the other disconnect would have deleted it
+    if (kind === "error" || (!marked && unrevoked)) return { done: false, said: keyStoreMessage(readJson<{ store?: string }>(paths.keyStoreFile, {}).store ?? "unknown store") };
+    if (!marked) return { done: true, said: ENDED_BY_OTHER };
+    wipe(paths, (o.now ?? Date.now)());
+    return { done: true, said: GONE, unrevoked };
   }, 20_000);
-  if (disconnecting && !r.ok) out.line(BUSY);
-  if (disconnecting && r.ok && r.value) out.line(GONE);
-  if (r.ok && r.value && unrevoked) out.line(NOT_REVOKED);
-  return r.ok && r.value;
+  const end: CleanupEnd | undefined = r.ok ? r.value : { done: false, said: BUSY };
+  if (disconnecting && end) out.line(end.said);
+  if (end?.unrevoked) out.line(NOT_REVOKED);
+  return end?.done ?? false;
 }
 
 export { accessToken };

@@ -1,0 +1,59 @@
+// What the hook adds to an empty Node start, measured so that a busy computer does not decide the answer. Each hook run is
+// paired with an empty start made right next to it (which of the two goes first alternates), so both feel the same load. Each
+// round gives p95(hook) - p95(empty); the median of the rounds is the result, so a burst of load in a round or two does not count.
+import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { repoRoot } from "./paths.js";
+
+const ROUNDS = 5;
+const PER_ROUND = 20;
+/** LLD §14: the most the hook may add at p95, in ms. */
+export const LIMIT_MS = 50;
+
+const at = (xs: number[], q: number): number => [...xs].sort((a, b) => a - b)[Math.ceil(xs.length * q) - 1] as number;
+
+export interface Added {
+  /** Median over the rounds of p95(hook) - p95(empty start). */
+  ms: number;
+  rounds: number[];
+  /** p95 of the whole hook run, over all rounds. */
+  total: number;
+}
+
+/** `preload(i)`: Node arguments put before the hook on run `i`. `pauseMs`: lets a helper the hook started end first. */
+export function addedByHook(event: string, opts: { pauseMs?: number; preload?: (i: number) => string[] } = {}): Added {
+  const home = mkdtempSync(join(tmpdir(), "owl-lat-"));
+  const script = join(repoRoot(), "dist", "src", "hook", "enqueue.js");
+  const env = { PATH: process.env["PATH"] ?? "", HOME: home };
+  const time = (args: string[], input: string): number => {
+    const t = process.hrtime.bigint();
+    const r = spawnSync(process.execPath, args, { input, env, stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 });
+    if (r.status !== 0) throw new Error(`the timed process failed: ${r.error?.message ?? r.signal ?? r.status}`);
+    return Number(process.hrtime.bigint() - t) / 1e6;
+  };
+  const empty = (): number => time(["-e", ""], "");
+  const hook = (i: number): number => {
+    const ms = time([...(opts.preload?.(i) ?? []), script], JSON.stringify({ hook_event_name: event, session_id: `lat-${i % 5}`, cwd: "/work/shop", transcript_path: "/x/y.jsonl" }));
+    if (opts.pauseMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, opts.pauseMs);
+    return ms;
+  };
+  for (let i = 0; i < 5; i++) hook(1); // warm up
+  const all: number[] = [];
+  const rounds: number[] = [];
+  for (let r = 0; r < ROUNDS; r++) {
+    const base: number[] = [];
+    const own: number[] = [];
+    for (let i = 0; i < PER_ROUND; i++) {
+      if (i % 2 === 0) base.push(empty());
+      own.push(hook(i));
+      if (i % 2 === 1) base.push(empty());
+    }
+    all.push(...own);
+    rounds.push(at(own, 0.95) - at(base, 0.95));
+  }
+  return { ms: at(rounds, 0.5), rounds, total: at(all, 0.95) };
+}
+
+export const shown = (name: string, a: Added): string => `${name} adds ${a.ms.toFixed(1)} ms at p95 (rounds ${a.rounds.map((x) => x.toFixed(1)).join(", ")}; whole run ${a.total.toFixed(1)} ms)`;
