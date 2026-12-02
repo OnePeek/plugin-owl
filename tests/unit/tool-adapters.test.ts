@@ -196,10 +196,9 @@ test("AIP-H2.8 per adapter: only the tool's own log for this session is read; lo
   assert.equal(antigravity.defaultHome({ HOME: "/h" }), join("/h", ".gemini"));
 });
 
-test("registry: Codex, Copilot CLI and Antigravity ship usage-only and marked untested; Claude Code alone writes summaries", () => {
-  assert.deepEqual(shippedTools().sort(), ["antigravity", "claude_code", "codex", "copilot_cli"]);
-  assert.equal(adapterFor("cursor"), undefined);
-  for (const id of ["codex", "copilot_cli", "antigravity"] as const) {
+test("registry: Codex, Cursor, Copilot CLI and Antigravity ship usage-only and marked untested; Claude Code alone writes summaries", () => {
+  assert.deepEqual(shippedTools().sort(), ["antigravity", "claude_code", "codex", "copilot_cli", "cursor"]);
+  for (const id of ["codex", "cursor", "copilot_cli", "antigravity"] as const) {
     assert.equal(adapterFor(id)!.writesSummary, false, id);
     assert.equal(adapterFor(id)!.testedOnRealLogs, false, id);
   }
