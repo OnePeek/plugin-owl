@@ -270,6 +270,8 @@ export interface Redacted {
 
 const MIXED_ID = /(?<![A-Za-z0-9])[A-Za-z0-9]{10,19}(?![A-Za-z0-9])/g;
 const WEAK_RULES = new Set(["generic-assignment", "dotenv-line", "bearer", "basic-auth", "db-url-credentials", "aws-secret", "heroku-uuid-key", "cloudflare"]);
+/** Weak rules whose value is never code: a URL's userinfo password or a Basic header is a value, so a camelCase one still taints. */
+const NO_CODE_EXEMPTION = new Set(["db-url-credentials", "basic-auth"]);
 
 /** A token that looks like random key material: long, with a digit, and mixed case or pure hex. Plain words and identifiers are not. */
 function secretish(tok: string): boolean {
@@ -277,8 +279,16 @@ function secretish(tok: string): boolean {
   return /^[0-9a-fA-F]{20,}$/.test(tok) || (/[a-z]/.test(tok) && /[A-Z]/.test(tok)) || shannon(tok) > 3.8;
 }
 
-const tokensOf = (m: string): string[] => {
-  const all = m.split(/[\s=:"',;@/]+/);
+/** The password of `scheme://user:password@`: after the first `:` of the userinfo, up to the last `@`. */
+const userinfoPassword = (m: string): string => {
+  const userinfo = m.slice(m.indexOf("//") + 2, m.lastIndexOf("@"));
+  const colon = userinfo.indexOf(":");
+  return colon < 0 ? "" : userinfo.slice(colon + 1);
+};
+
+const tokensOf = (m: string, ruleId: string): string[] => {
+  // in a DB URL only the password is the secret: the scheme or user name (postgres, admin) is never tainted in its place
+  const all = (ruleId === "db-url-credentials" ? userinfoPassword(m) : m).split(/[\s=:"',;@/]+/);
   const hit = all.filter(secretish);
   if (hit.length > 0) return hit;
   const longest = all.reduce((a, b) => (b.length > a.length ? b : a), "");
@@ -286,7 +296,7 @@ const tokensOf = (m: string): string[] => {
   // { token: refreshToken } (letters only, lowerCamelCase) is code, not a value: tainting it would hold plain words like "refresh tokens"
   // only an UNQUOTED value is exempt: a quoted value is a literal, so a quoted camelCase passphrase still taints
   const quoted = new RegExp(`["'\`]${escapeRe(longest)}`).test(m);
-  if (!quoted && /^[a-z]+(?:[A-Z][a-z]+)+$/.test(longest)) return [];
+  if (!quoted && !NO_CODE_EXEMPTION.has(ruleId) && /^[a-z]+(?:[A-Z][a-z]+)+$/.test(longest)) return [];
   return longest.length >= 8 ? [longest] : [];
 };
 
@@ -297,7 +307,7 @@ export function redactInput(text: string): Redacted {
   // a split key (spaced, hyphenated or zero-width split) is read whole on the joined copy; its value becomes taint so no copy of it, split or whole, can come back
   for (const r of SECRET_RULES) if (!WEAK_RULES.has(r.id)) for (const m of joinSplit(text).matchAll(global(r.re))) if (!global(r.re).test(text)) taint.push(m[0]);
   let t = text.replace(/-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g, (m) => (taint.push(m), "[SECRET]"));
-  for (const r of SECRET_RULES) t = t.replace(global(r.re), (m) => (WEAK_RULES.has(r.id) ? taint.push(...tokensOf(m)) : taint.push(m), "[SECRET]"));
+  for (const r of SECRET_RULES) t = t.replace(global(r.re), (m) => (WEAK_RULES.has(r.id) ? taint.push(...tokensOf(m, r.id)) : taint.push(m), "[SECRET]"));
   t = t.replace(global(EMAIL), "[EMAIL]").replace(global(URL_SCHEME), "[URL]").replace(global(IPV4), "[IP]");
   t = t.replace(/[A-Za-z0-9+_=-]{20,}/g, (m) => (isBlobRun(m) || HEX_RUN.test(m) ? (taint.push(m), "[BLOB]") : m));
   t = t.replace(MIXED_ID, (m) => (secretish(m) ? (taint.push(m), "[BLOB]") : m));
