@@ -18,6 +18,7 @@ import { realSummariser, type Summariser } from "../summarise/run.js";
 /** What the server last told the device to obey (apply `controls` of every reply), plus local send bookkeeping. */
 export interface Controls {
   server_state?: "active" | "paused";
+  /** AIP-C1: the person's written-summaries answer, from the install registration and every records answer; only true sends text. */
   summaries_consent?: boolean;
   build_status?: string;
   blocked?: "revoked" | "expired" | "reconnect" | "needs_reset" | "scope" | "bug";
@@ -26,11 +27,6 @@ export interface Controls {
   failures?: number;
   last_send_at?: number;
   last_error?: string;
-}
-export interface Consent {
-  summaries: boolean;
-  version: string;
-  at: string;
 }
 
 export interface Ctx {
@@ -54,8 +50,6 @@ export interface Ctx {
   signer(): Signer | undefined;
   controls(): Controls;
   saveControls(c: Controls): void;
-  consent(): Consent | undefined;
-  saveConsent(c: Consent): void;
   buildSha256(): string;
 }
 
@@ -89,11 +83,6 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
     },
     controls: () => readJson<Controls>(paths.controlsFile, {}),
     saveControls: (v) => writeJsonPrivate(paths.controlsFile, v),
-    consent: () => {
-      const v = readJson<Partial<Consent>>(paths.consentFile, {});
-      return typeof v.summaries === "boolean" ? { summaries: v.summaries, version: v.version ?? "", at: v.at ?? "" } : undefined;
-    },
-    saveConsent: (v) => writeJsonPrivate(paths.consentFile, v),
     buildSha256: () => (sha ??= computeBuildSha256()),
   };
   return c;

@@ -110,7 +110,7 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     let insight;
     let holdReason: string | undefined;
     // AIP-J7: only a tool with a tool-free headless mode writes summary text; every other tool sends usage only
-    const wantsText = ctx.adapter.writesSummary && ctx.consent()?.summaries === true && ctx.controls().summaries_consent !== false;
+    const wantsText = ctx.adapter.writesSummary && ctx.controls().summaries_consent === true;
     if (wantsText) {
       const names = await learnNames(cwd, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")));
       const input = condense(parsed.steps);

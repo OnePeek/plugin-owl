@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isatty } from "node:tty";
 import { COMMANDS, discard, preview, status, verify } from "../../src/cli/commands.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { ingest, send, drain } from "../../src/cli/engine.js";
 import { readState, writeState } from "../../src/state/store.js";
 import { promptSha256 } from "../../src/summarise/prompt.js";
-import { runCommand, parseArgs, terminalIo } from "../../src/cli/cli.js";
+import { runCommand, parseArgs } from "../../src/cli/cli.js";
 import { canaries } from "../helpers/canary.js";
 import { makeEnv, connectViaLoopback, freePort, NO_OS_STORE } from "../helpers/env.js";
 import { sampleTranscript } from "../helpers/sample.js";
@@ -84,7 +83,7 @@ test("test_no_consent_no_text_on_wire", async () => {
   assert.equal(env.server.accepted.length, 1);
   assert.equal(env.server.accepted[0]!.record.insight, undefined);
   assert.ok(!env.server.allBodies.includes('"insight"'));
-  assert.equal(env.server.installBody?.["consent_text"], false);
+  assert.equal(env.server.installBody?.["consent_text"], undefined, "decision 198: the device sends no consent answer");
 });
 
 test("test_cleaner_hits_hold_record", async () => {
@@ -227,7 +226,7 @@ test("test_hook_cannot_inject_content: a transcript outside Claude Code's projec
 });
 
 test("test_cli_has_no_content_arguments / test_no_log_now_command / test_controls_are_exactly_the_five", async () => {
-  assert.deepEqual([...COMMANDS].sort(), ["connect", "discard", "off", "on", "pause", "preview", "resume", "status", "uninstall", "verify"]);
+  assert.deepEqual([...COMMANDS].sort(), ["connect", "discard", "off", "on", "pause", "preview", "resume", "setup", "status", "uninstall", "verify"]);
   assert.ok("error" in parseArgs(["status", "my insight text"]));
   assert.ok("error" in parseArgs(["log"]));
   assert.ok("error" in parseArgs(["pause", "--note=hello"]));
@@ -320,30 +319,17 @@ test("local pause stops sending at once", async () => {
   assert.equal(env.server.accepted.length, 0);
 });
 
-test("test_consent_never_from_args_or_model", async (t) => {
-  // no flag can carry the answer
+test("test_consent_never_from_args_or_model", () => {
+  // no flag can carry the answer: it is given only on the OnePeek page in the browser (decision 198)
   for (const a of ["--summaries=yes", "--summaries=no", "--summaries", "--yes", "yes"]) assert.ok("error" in parseArgs(["connect", a]), a);
-  // without a terminal (a tool call, a pipe) the question gets no answer: NO text
-  // (isatty, not process.stdin: opening stdin on a CI pipe could keep this test file running)
-  if (isatty(0) && isatty(1)) return t.skip("run from a real terminal: the no-terminal case needs stdin and stdout without a TTY (CI and npm test pipes)");
-  assert.equal(await terminalIo.askConsent(), false);
-  // the answer comes only from the injected terminal; connect sends exactly that
-  for (const answer of [true, false]) {
-    const env = await makeEnv({ connected: false });
-    const port = await freePort();
-    const origOpen = (await import("../../src/cli/commands.js")).connect;
-    const ok = await origOpen(env.ctx, { line: (s) => void env.lines.push(s) }, { summaries: await Promise.resolve(answer), port, timeoutMs: 8000, openUrl: (u) => { const st = new URL(u).searchParams.get("state"); const hit = async (n: number): Promise<void> => { try { await fetch(`http://127.0.0.1:${port}/callback?code=CODE&state=${st}`); } catch { if (n > 0) setTimeout(() => void hit(n - 1), 50); } }; void hit(60); } });
-    assert.ok(ok);
-    assert.equal(env.server.installBody?.["consent_text"], answer);
-    assert.equal(env.ctx.consent()?.summaries, answer);
-  }
+  for (const a of ["--summaries=yes", "--yes"]) assert.ok("error" in parseArgs(["setup", a]), a);
 });
 
 test("the OAuth loopback closes a kept-alive browser connection, so the helper process can exit", async () => {
   const { waitForCallback } = await import("../../src/send/loopback.js");
   const { Agent, get } = await import("node:http");
   const port = await freePort();
-  const done = waitForCallback(port, "S1", 5000);
+  const done = waitForCallback(port, "S1", { webBase: "https://web.test.onepeek", timeoutMs: 5000 });
   const agent = new Agent({ keepAlive: true });
   const closed = new Promise<boolean>((resolve) => {
     const tryGet = (n: number): void => {
@@ -355,7 +341,9 @@ test("the OAuth loopback closes a kept-alive browser connection, so the helper p
     };
     tryGet(50);
   });
-  assert.deepEqual(await done, { code: "C" });
+  const cb = await done;
+  assert.equal(cb.code, "C");
+  cb.reply({ result: "connected" });
   const timer = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000).unref());
   assert.equal(await Promise.race([closed, timer]), true, "the server must not keep the browser connection open");
   agent.destroy();
