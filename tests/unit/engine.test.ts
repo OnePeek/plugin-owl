@@ -21,15 +21,15 @@ async function pipeline(env: Awaited<ReturnType<typeof makeEnv>>): Promise<void>
   await send(env.ctx);
 }
 
-test("test_hold_10_minutes", async () => {
+test("test_hold_2_minutes", async () => {
   const env = await makeEnv({ summariser: async () => GOOD });
   env.addSession("s1", sampleTranscript());
   await pipeline(env);
   assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 9 * MIN;
+  env.clock.now += 2 * MIN - 1000;
   await pipeline(env);
   assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 1 * MIN + 1000;
+  env.clock.now += 2000;
   await pipeline(env);
   assert.equal(env.server.accepted.length, 1);
   const r = env.server.accepted[0]!.record;

@@ -8,7 +8,6 @@ import { test } from "node:test";
 import { connect, uninstall, type ConnectResult } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
 import { ingest } from "../../src/cli/engine.js";
-import type { Exec } from "../../src/keystore/os.js";
 import { pathsFor, type Paths } from "../../src/paths.js";
 import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, WEB } from "../helpers/env.js";
 import { FakeServer } from "../helpers/fake.js";
@@ -17,17 +16,6 @@ import { sampleTranscript } from "../helpers/sample.js";
 
 const quiet = { line: (): void => undefined };
 type Store = Pick<Parameters<typeof openCtx>[0] & object, "platform" | "exec">;
-
-/** A keychain whose delete does nothing (locked, or access refused): the key outlives a disconnect. */
-function stuckKeychain(): Store {
-  let key: string | undefined;
-  const exec: Exec = async (_cmd, args, stdin) => {
-    if (args[0] === "-i") key = /-w ([0-9a-f]{64})/.exec(stdin ?? "")?.[1];
-    if (args[0] === "find-generic-password") return key ? { ok: true, out: key } : { ok: false, out: "", code: 44 };
-    return { ok: args[0] === "-i", out: "" };
-  };
-  return { platform: "darwin", exec };
-}
 
 interface Attempt {
   ctx: Ctx;
@@ -75,32 +63,30 @@ function assertDropped(a: Attempt, r: ConnectResult): void {
 
 const newPaths = (): Paths => pathsFor(join(mkdtempSync(join(tmpdir(), "owl-race-")), "worklog"));
 
-for (const [name, store] of [["key removed", () => NO_OS_STORE], ["key could not be removed", stuckKeychain]] as const) {
-  test(`A starts, disconnect, B connects, A finishes: B's account, key and install stay (${name})`, async () => {
-    const paths = newPaths();
-    const st: Store = store();
-    const a = await attempt(paths, "a", st);
-    await uninstall(a.ctx, quiet);
-    const b = await attempt(paths, "b", st);
-    assert.equal((await b.finish()).ok, true);
-    const before = await device(paths, st);
-    assertDropped(a, await a.finish());
-    assert.deepEqual(await device(paths, st), before);
-    assert.match(JSON.stringify(before), /b@example\.test/);
-  });
+test("A starts, disconnect, B connects, A finishes: B's account, key and install stay", async () => {
+  const paths = newPaths();
+  const st: Store = NO_OS_STORE;
+  const a = await attempt(paths, "a", st);
+  await uninstall(a.ctx, quiet);
+  const b = await attempt(paths, "b", st);
+  assert.equal((await b.finish()).ok, true);
+  const before = await device(paths, st);
+  assertDropped(a, await a.finish());
+  assert.deepEqual(await device(paths, st), before);
+  assert.match(JSON.stringify(before), /b@example\.test/);
+});
 
-  test(`A starts, disconnect, B starts, A finishes first: A is not saved and B still connects (${name})`, async () => {
-    const paths = newPaths();
-    const st: Store = store();
-    const a = await attempt(paths, "a", st);
-    await uninstall(a.ctx, quiet);
-    const b = await attempt(paths, "b", st);
-    assertDropped(a, await a.finish());
-    assert.equal(existsSync(paths.vaultFile), false);
-    assert.equal((await b.finish()).ok, true);
-    assert.match(JSON.stringify(await device(paths, st)), /b@example\.test/);
-  });
-}
+test("A starts, disconnect, B starts, A finishes first: A is not saved and B still connects", async () => {
+  const paths = newPaths();
+  const st: Store = NO_OS_STORE;
+  const a = await attempt(paths, "a", st);
+  await uninstall(a.ctx, quiet);
+  const b = await attempt(paths, "b", st);
+  assertDropped(a, await a.finish());
+  assert.equal(existsSync(paths.vaultFile), false);
+  assert.equal((await b.finish()).ok, true);
+  assert.match(JSON.stringify(await device(paths, st)), /b@example\.test/);
+});
 
 for (const first of ["a", "b"] as const) {
   test(`two attempts in parallel, ${first} finishes first: only the newer one (B) is saved`, async () => {

@@ -17,11 +17,14 @@ import { readJson, writeJsonPrivate } from "../state/store.js";
 
 export type KeyStoreName = "macos-keychain" | "secret-service" | "windows-dpapi" | "user-file";
 export type ReadResult = { kind: "found"; key: Buffer } | { kind: "missing" } | { kind: "error" };
+/** `failed`: the key is still there. `unknown`: the delete may have worked, but the store did not answer afterwards. */
+export type RemoveResult = "gone" | "failed" | "unknown";
 export interface MasterKeyStore {
   name: KeyStoreName;
   read(): Promise<ReadResult>;
   set(key: Buffer): Promise<boolean>;
-  remove(): Promise<void>;
+  /** Deletes the key and reads again: only a key that is really missing counts as `gone`. */
+  remove(): Promise<RemoveResult>;
 }
 
 export class KeyStoreUnavailable extends Error {
@@ -30,12 +33,12 @@ export class KeyStoreUnavailable extends Error {
   }
 }
 
-export type Exec = (cmd: string, args: string[], stdin?: string) => Promise<{ ok: boolean; out: string; code?: number | string; err?: string }>;
+export type Exec = (cmd: string, args: string[], stdin?: string) => Promise<{ ok: boolean; out: string; code?: number | string; err?: string; timedOut?: boolean }>;
 
 export const realExec: Exec = (cmd, args, stdin) =>
   new Promise((resolve) => {
     const p = execFile(cmd, args, { timeout: 15_000, maxBuffer: 1 << 16, env: pickEnv(KEYSTORE_ENV), windowsHide: true }, (err, stdout, stderr) =>
-      resolve({ ok: !err, out: String(stdout), err: String(stderr), ...(err ? { code: (err as NodeJS.ErrnoException & { code?: number | string }).code ?? 1 } : {}) }),
+      resolve({ ok: !err, out: String(stdout), err: String(stderr), ...(err ? { code: (err as NodeJS.ErrnoException & { code?: number | string }).code ?? 1, timedOut: err.killed === true } : {}) }),
     );
     p.stdin?.on("error", () => undefined);
     if (stdin !== undefined) p.stdin?.end(stdin);
@@ -47,6 +50,24 @@ export const ACCOUNT = "master-key";
 const hex32 = (s: string): Buffer | undefined => (/^[0-9a-f]{64}$/.test(s.trim()) ? Buffer.from(s.trim(), "hex") : undefined);
 const found = (b: Buffer | undefined): ReadResult => (b ? { kind: "found", key: b } : { kind: "error" });
 
+/** What a delete did, from its own result and from reading the key again. */
+async function removed(del: { ok: boolean; timedOut?: boolean }, read: () => Promise<ReadResult>): Promise<RemoveResult> {
+  const { kind } = await read();
+  if (kind !== "error") return kind === "missing" ? "gone" : "failed";
+  return del.ok || del.timedOut ? "unknown" : "failed";
+}
+
+/** Deletes a key file; an error leaves the file, which the read then shows. */
+function removeFile(f: string, read: () => Promise<ReadResult>): Promise<RemoveResult> {
+  let ok = true;
+  try {
+    rmSync(f, { force: true }); // gone, not emptied: an empty file would stop the next install
+  } catch {
+    ok = false;
+  }
+  return removed({ ok }, read);
+}
+
 function macos(exec: Exec, ACCOUNT: string): MasterKeyStore {
   return {
     name: "macos-keychain",
@@ -57,7 +78,9 @@ function macos(exec: Exec, ACCOUNT: string): MasterKeyStore {
     },
     // `security -i` reads its commands from stdin, so the secret is never in a process list (argv).
     set: async (k) => (await exec("security", ["-i"], `add-generic-password -s ${SERVICE} -a ${ACCOUNT} -w ${k.toString("hex")}\n`)).ok,
-    remove: async () => void (await exec("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT])),
+    async remove() {
+      return removed(await exec("security", ["delete-generic-password", "-s", SERVICE, "-a", ACCOUNT]), this.read);
+    },
   };
 }
 
@@ -72,7 +95,9 @@ function linux(exec: Exec, ACCOUNT: string): MasterKeyStore {
       return r.code === 1 && r.out.trim() === "" && (r.err ?? "").trim() === "" ? { kind: "missing" } : { kind: "error" };
     },
     set: async (k) => (await exec("secret-tool", ["store", "--label=OnePeek work log", ...attrs], k.toString("hex"))).ok, // secret on stdin
-    remove: async () => void (await exec("secret-tool", ["clear", ...attrs])),
+    async remove() {
+      return removed(await exec("secret-tool", ["clear", ...attrs]), this.read);
+    },
   };
 }
 
@@ -103,7 +128,9 @@ export function windowsDpapi(root: string, exec: Exec): MasterKeyStore {
       writeFileSync(f, blob, { mode: 0o600 });
       return true;
     },
-    remove: async () => rmSync(f, { force: true }), // gone, not emptied: an empty file would stop the next install
+    remove() {
+      return removeFile(f, this.read);
+    },
   };
 }
 
@@ -123,7 +150,9 @@ export function fileStore(root: string): MasterKeyStore {
       chmodSync(f, 0o600);
       return true;
     },
-    remove: async () => rmSync(f, { force: true }), // gone, not emptied: an empty file would stop the next install
+    remove() {
+      return removeFile(f, this.read);
+    },
   };
 }
 
@@ -183,4 +212,19 @@ export async function openMasterKey(root: string, platform: NodeJS.Platform = pr
   await file.set(fresh);
   remember(file);
   return { store: file, key: fresh };
+}
+
+/**
+ * Reads the stored key without minting one or recording a store: what is left after an `uninstall` that was cut off. With no
+ * recorded store (its record is deleted last, long after the key), only a key that is found counts.
+ */
+export async function readStored(root: string, platform: NodeJS.Platform = process.platform, exec: Exec = realExec, account: string = ACCOUNT): Promise<ReadResult> {
+  const stores = [osStore(root, platform, exec, account), platform === "win32" ? undefined : fileStore(root)].filter((s) => s !== undefined);
+  const recorded = readJson<{ store?: KeyStoreName }>(join(root, "keystore.json"), {}).store;
+  if (recorded) return (await stores.find((s) => s.name === recorded)?.read()) ?? { kind: "error" };
+  for (const s of stores) {
+    const r = await s.read();
+    if (r.kind === "found") return r;
+  }
+  return { kind: "missing" };
 }

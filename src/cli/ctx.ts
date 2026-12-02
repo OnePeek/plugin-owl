@@ -53,6 +53,11 @@ export interface Ctx {
   buildSha256(): string;
 }
 
+/** The key entry of one tool's install. */
+export function keyAccount(tool: ToolId): string {
+  return tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`;
+}
+
 export class ToolNotShipped extends Error {}
 
 export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchImpl" | "summariser" | "toolHome" | "info" | "tool">> & { platform?: NodeJS.Platform; exec?: Exec } = {}): Promise<Ctx> {
@@ -60,7 +65,7 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
   const adapter = adapterFor(tool);
   if (!adapter) throw new ToolNotShipped(tool);
   const paths = over.paths ?? defaultPaths(tool);
-  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec, tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`);
+  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec, keyAccount(tool));
   let sha: string | undefined;
   const c: Ctx = {
     paths,

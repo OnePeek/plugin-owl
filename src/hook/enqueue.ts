@@ -21,8 +21,8 @@ export const NOTICE =
   "OnePeek work log is on: it counts your AI-assisted activity and, only if you said yes at connect, sends short cleaned summaries after a 2 minute hold. " +
   "Pause with /onepeek-pause, stop with /onepeek-off, see pending items with /onepeek-preview.";
 
-/** AIP-C3: the one line shown when the browser opens. */
-export const OPENED = "OnePeek Owl opened your browser so you can connect. To do it later, run /onepeek-connect.";
+/** AIP-C3: the one line shown when the browser is about to open. */
+export const OPENED = "OnePeek Owl is opening your browser so you can connect. If no page opens, or to do it later, run /onepeek-connect.";
 
 /** Starts a Node script on its own, with only the named environment; the hook never waits for it. */
 function detach(script: string, adapter: Adapter, names: readonly string[], args: string[] = []): void {
@@ -33,6 +33,7 @@ function detach(script: string, adapter: Adapter, names: readonly string[], args
 
 /** The person disconnected this install and has not reinstalled the plug-in since: record nothing, open nothing. */
 function disconnected(home: Paths, adapter: Adapter, toolHome: string): boolean {
+  if (existsSync(home.removingFile)) return true; // a disconnect is running or was cut off
   if (!existsSync(home.disconnectedFile)) return false;
   const at = adapter.autoConnect?.installedAt(toolHome);
   if (at === undefined || !(at > Number(readFileSync(home.disconnectedFile, "utf8")))) return true;
@@ -48,6 +49,10 @@ function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: bool
     writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 });
   } catch {
     return false; // another session was first, or the folder cannot be written
+  }
+  if (existsSync(home.disconnectedFile)) {
+    rmSync(home.askedFile, { force: true }); // `uninstall` ran since the check in handle
+    return false;
   }
   detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
   return true;
@@ -106,6 +111,10 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (name === "start" && !state.notice_shown) {
     state.notice_shown = true;
     writeState(home.stateFile, state);
+    if (existsSync(home.disconnectedFile)) {
+      rmSync(home.stateFile, { force: true }); // as for the queue line above
+      return undefined;
+    }
     return say(opened ? [NOTICE, OPENED] : [NOTICE]);
   }
   return say(opened ? [OPENED] : []);

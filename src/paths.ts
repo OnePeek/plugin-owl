@@ -23,6 +23,8 @@ export interface Paths {
   askedFile: string;
   /** Exists after `uninstall` (holds only the time): nothing is recorded or opened until a reconnect or a reinstall. */
   disconnectedFile: string;
+  /** Exists (empty) while `uninstall` deletes the key; if it was cut off there, the next disconnect or connect finishes it. */
+  removingFile: string;
   /** AIP-C1: the one flag file that turns every tool's capture off (`~/.onepeek/worklog/off`), whichever root this is. */
   sharedOffFile: string;
 }
@@ -43,6 +45,7 @@ export function pathsFor(root: string, sharedOffFile: string = join(root, "off")
     keyStoreFile: join(root, "keystore.json"),
     askedFile: join(root, "asked"),
     disconnectedFile: join(root, "disconnected"),
+    removingFile: join(root, "removing"),
     sharedOffFile,
   };
 }
