@@ -26,7 +26,7 @@ interface Attempt {
 }
 
 /** One connect run under its own account, stopped while its page is open. */
-async function attempt(paths: Paths, who: string, store: Store): Promise<Attempt> {
+async function attempt(paths: Paths, who: string, store: Store, reset = false): Promise<Attempt> {
   const server = new FakeServer();
   server.accountEmail = `${who}@example.test`;
   server.installId = `${who}${"0".repeat(7)}-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
@@ -36,7 +36,7 @@ async function attempt(paths: Paths, who: string, store: Store): Promise<Attempt
   let url = "";
   let open = (): void => undefined;
   const pageOpen = new Promise<void>((r) => (open = r));
-  const run = connect(ctx, quiet, { port, timeoutMs: 8000, openUrl: (u) => {
+  const run = connect(ctx, quiet, { reset, port, timeoutMs: 8000, openUrl: (u) => {
     url = u;
     open();
   } });
@@ -89,10 +89,10 @@ test("A starts, disconnect, B starts, A finishes first: A is not saved and B sti
 });
 
 for (const first of ["a", "b"] as const) {
-  test(`two attempts in parallel, ${first} finishes first: only the newer one (B) is saved`, async () => {
+  test(`two attempts in parallel (the second with --reset), ${first} finishes first: only the newer one (B) is saved`, async () => {
     const paths = newPaths();
     const a = await attempt(paths, "a", NO_OS_STORE);
-    const b = await attempt(paths, "b", NO_OS_STORE);
+    const b = await attempt(paths, "b", NO_OS_STORE, true);
     if (first === "a") assertDropped(a, await a.finish());
     const rb = await b.finish();
     assert.equal(rb.ok, true);
