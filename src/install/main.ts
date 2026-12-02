@@ -2,6 +2,7 @@
 // tool's own user-level hook file. It takes no content: only the verb and an optional known tool id.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "../entry.js";
 import type { HookCommand } from "../adapters/hookfiles.js";
 import { isToolId, type ToolId } from "../adapters/types.js";
 import { defaultPaths } from "../paths.js";
@@ -53,7 +54,7 @@ function main(): number {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   try {
     process.exitCode = main();
   } catch {
