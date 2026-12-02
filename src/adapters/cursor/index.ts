@@ -163,6 +163,7 @@ export const cursor: Adapter = {
     return undefined;
   },
   parse: parseTranscript,
+  sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
   hookFile: {

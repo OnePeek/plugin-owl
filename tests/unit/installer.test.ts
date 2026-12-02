@@ -52,11 +52,16 @@ test("test_installer_writes_and_removes_only_listed: found tools get their own h
   assert.equal(cxHooks["Stop"]!.length, 2);
   assert.equal(cxHooks["SessionEnd"]![0]!.hooks[0]!.timeout, 3);
   assert.equal(cxHooks["SessionStart"]![0]!.hooks[0]!.command, cmdFor("codex").sh);
-  // Copilot: camelCase events, both shell forms
+  // Copilot: camelCase events (start, end and the two per-activity events), both shell forms on each
   const cp = read(join(d.home, ".copilot", "hooks", "onepeek-owl.json"));
   assert.equal(cp["version"], 1);
-  assert.deepEqual(Object.keys(cp["hooks"] as object).sort(), ["sessionEnd", "sessionStart"]);
-  assert.equal((cp["hooks"] as Record<string, { powershell: string }[]>)["sessionEnd"]![0]!.powershell, cmdFor("copilot_cli").ps);
+  const cpHooks = cp["hooks"] as Record<string, { bash: string; powershell: string }[]>;
+  assert.deepEqual(Object.keys(cpHooks).sort(), ["postToolUse", "sessionEnd", "sessionStart", "userPromptSubmitted"]);
+  for (const ev of ["sessionStart", "userPromptSubmitted", "postToolUse", "sessionEnd"]) {
+    assert.equal(cpHooks[ev]!.length, 1, `one entry for ${ev}`);
+    assert.equal(cpHooks[ev]![0]!.powershell, cmdFor("copilot_cli").ps);
+    assert.equal(cpHooks[ev]![0]!.bash, cmdFor("copilot_cli").sh);
+  }
   // Cursor: the four agent events, the person's stop and afterFileEdit kept
   const cu = read(join(d.home, ".cursor", "hooks.json"));
   assert.deepEqual(Object.keys(cu["hooks"] as object).sort(), ["afterFileEdit", "preCompact", "sessionEnd", "sessionStart", "stop"]);
@@ -67,6 +72,9 @@ test("test_installer_writes_and_removes_only_listed: found tools get their own h
   // running setup again does not double the entries
   install({ env: d.env, listFile: d.listFile, command: (t) => cmdFor(t), out: d.out });
   assert.equal((read(join(d.home, ".cursor", "hooks.json"))["hooks"] as Record<string, unknown[]>)["stop"]!.length, 2);
+  for (const ev of ["sessionStart", "userPromptSubmitted", "postToolUse", "sessionEnd"]) {
+    assert.equal((read(join(d.home, ".copilot", "hooks", "onepeek-owl.json"))["hooks"] as Record<string, unknown[]>)[ev]!.length, 1, `Copilot ${ev} not doubled`);
+  }
 
   uninstall({ env: d.env, listFile: d.listFile, out: d.out });
   assert.deepEqual(read(join(d.home, ".codex", "hooks.json")), PERSON_CODEX);
@@ -115,6 +123,12 @@ test("hook file shapes match each tool's documented format", () => {
   assert.deepEqual(antigravity.hookFile!.add({}, a), { "onepeek-owl": { SessionStart: [{ type: "command", command: a.sh, timeout: 5 }], Stop: [{ type: "command", command: a.sh, timeout: 5 }] } });
   assert.equal(codex.hookFile!.path("/h/.codex"), join("/h/.codex", "hooks.json"));
   assert.equal(copilotCli.hookFile!.path("/h/.copilot"), join("/h/.copilot", "hooks", "onepeek-owl.json"));
+  const cc = cmdFor("copilot_cli");
+  const mine = { type: "command", bash: "my-lint", powershell: "my-lint", timeoutSec: 5 };
+  const withOurs = copilotCli.hookFile!.add({ version: 1, hooks: { postToolUse: [mine] } }, cc);
+  assert.deepEqual(Object.keys(withOurs["hooks"] as object).sort(), ["postToolUse", "sessionEnd", "sessionStart", "userPromptSubmitted"]);
+  assert.deepEqual(copilotCli.hookFile!.remove(withOurs, cc), { version: 1, hooks: { postToolUse: [mine] } }, "uninstall removes all four of ours, keeps the person's");
+  assert.equal(copilotCli.hookFile!.empty(copilotCli.hookFile!.remove(copilotCli.hookFile!.add({}, cc), cc)), true);
   assert.equal(antigravity.hookFile!.path("/h/.gemini"), join("/h/.gemini", "config", "hooks.json"));
   assert.equal(c.sh, '"/usr/local/bin/node" "/opt/owl/dist/src/hook/enqueue.js" --tool=cursor');
   assert.equal(hookCommand('/we"ird/node', "/x.js", "cursor"), undefined);

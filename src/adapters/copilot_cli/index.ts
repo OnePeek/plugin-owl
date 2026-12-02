@@ -160,10 +160,11 @@ export const copilotCli: Adapter = {
   sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
-  // OnePeek Owl's own file in the user hooks folder; camelCase event names, so the hook input is camelCase (hookInput)
+  // OnePeek Owl's own file in the user hooks folder; camelCase event names, so the hook input is camelCase (hookInput).
+  // Every event hookInput names is registered: the per-activity ones keep a long session marked as running.
   hookFile: {
     path: (toolHome) => join(toolHome, "hooks", "onepeek-owl.json"),
     installed: (toolHome) => existsSync(toolHome),
-    ...flatLists(["sessionStart", "sessionEnd"], (cmd) => ({ type: "command", bash: cmd.sh, powershell: cmd.ps, timeoutSec: 5 })),
+    ...flatLists(Object.keys(NAMED), (cmd) => ({ type: "command", bash: cmd.sh, powershell: cmd.ps, timeoutSec: 5 })),
   },
 };
