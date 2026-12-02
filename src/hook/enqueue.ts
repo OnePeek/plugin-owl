@@ -94,6 +94,10 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   const file = join(home.queueDir, `${sid}.jsonl`);
   appendFileSync(file, JSON.stringify({ e: name, ts: Date.now(), cwd, tp: transcript, ...(hook.model ? { m: hook.model } : {}) }) + "\n", { mode: 0o600 });
   chmodSync(file, 0o600);
+  if (existsSync(home.disconnectedFile)) {
+    rmSync(home.queueDir, { recursive: true, force: true }); // `uninstall` ran since the check above and may have missed this line
+    return undefined;
+  }
 
   if (CLOSING.has(name)) {
     detach(helperJs, adapter, DRAIN_ENV);

@@ -1,6 +1,8 @@
 // The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
 import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
@@ -79,9 +81,16 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const tool = ctx.tool;
   const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
   if (ctx.vault().install && !o.reset) return fail("already connected (run connect with --reset to replace it)");
-  // asked now, however this run ends: the hook never opens the page by itself again (AIP-C3)
-  mkdirSync(ctx.paths.root, { recursive: true, mode: 0o700 });
-  writeFileSync(ctx.paths.askedFile, "", { mode: 0o600 });
+  // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
+  // run's own id: a newer connect replaces it and `uninstall` deletes it, and then this run may no longer save anything.
+  const attempt = randomUUID();
+  const begun = await withLock(ctx.paths.lockFile, () => {
+    if (ctx.vault().install && !o.reset) return false; // another connect has finished meanwhile
+    writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
+    return true;
+  }, 20_000);
+  if (!begun.ok) return fail("the helper is busy; try again in a moment");
+  if (!begun.value) return fail("already connected (run connect with --reset to replace it)");
   const prior = ctx.vault().install?.install_id;
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
@@ -141,12 +150,12 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
   // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
   const summaries = rb.summaries_consent === true;
-  const saved = await withLock(ctx.paths.lockFile, () => {
+  const saved = await withLock(ctx.paths.lockFile, async () => {
     // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
-    // `uninstall` ran while the page was open: the marker and the keys are gone, so this sign-in is not kept
-    if (!existsSync(ctx.paths.askedFile)) return "gone";
-    // another connect of this tool finished first (a retry while the first page was open): that one is kept
-    if (ctx.vault().install && !o.reset) return "already";
+    if (!existsSync(ctx.paths.askedFile) || readFileSync(ctx.paths.askedFile, "utf8") !== attempt) return "stale";
+    // and the key this run opened at its start must still be the stored one, or the vault could never be opened
+    const key = await ctx.masterStore.read();
+    if (key.kind !== "found" || !key.key.equals(ctx.master)) return "stale";
     if (!cb.claim()) return false;
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
@@ -160,14 +169,9 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
     rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);
-  if (saved.ok && saved.value === "gone") {
-    await drop("this device was disconnected meanwhile");
+  if (saved.ok && saved.value === "stale") {
+    await drop("a disconnect or a newer connect came in between");
     return failed("registration");
-  }
-  if (saved.ok && saved.value === "already") {
-    await drop("this tool was already connected from another page");
-    page({ result: "connected" });
-    return { ok: true, tool, ...(email ? { email } : {}) };
   }
   if (saved.ok && !saved.value) {
     await drop(WHY.timeout);
@@ -311,10 +315,12 @@ export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
     // first: from here a hook of a plug-in that is still enabled records nothing and opens nothing
     mkdirSync(ctx.paths.root, { recursive: true, mode: 0o700 });
     writeFileSync(ctx.paths.disconnectedFile, String(ctx.now()), { mode: 0o600 });
-    for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.keyStoreFile, ctx.paths.askedFile]) rmSync(f, { force: true });
-    for (const d of [ctx.paths.queueDir, ctx.paths.policyDir]) rmSync(d, { recursive: true, force: true });
+    for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.askedFile]) rmSync(f, { force: true });
+    for (const d of [ctx.paths.queueDir, ctx.paths.policyDir, ctx.paths.workDir, dirname(ctx.paths.spoolFile)]) rmSync(d, { recursive: true, force: true });
     await ctx.masterStore.remove();
     await fileStore(ctx.paths.root).remove();
+    // after the key: a command starting in between must not record a store whose key is about to go
+    rmSync(ctx.paths.keyStoreFile, { force: true });
   }, 20_000);
   out.line(r.ok ? "Disconnected: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too." : "The helper is busy, so nothing was changed. Try again in a moment.");
   return r.ok;
