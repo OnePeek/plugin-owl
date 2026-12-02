@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { disconnect } from "../../src/cli/cli.js";
 import { connect, finishCleanup, NOT_REVOKED, setMode, uninstall, UNFINISHED, type Leftover } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
+import { withLock } from "../../src/cli/lock.js";
 import { unwire } from "../../src/cli/setup.js";
 import type { ToolId } from "../../src/adapters/types.js";
 import { handle } from "../../src/hook/enqueue.js";
@@ -352,3 +353,68 @@ test("a hook, or a pause, that overlaps a disconnect leaves nothing behind", asy
   setMode(env.ctx, { line: () => undefined }, "paused", undefined);
   assert.equal(existsSync(paths.stateFile), false);
 });
+
+/** Runs `meanwhile` (the rest of the other disconnect) while this one waits for its lock. */
+async function overlap(d: Device, meanwhile: () => Promise<void> | void): Promise<number> {
+  const { paths } = d.at(CLAUDE);
+  let mine: Promise<number> | undefined;
+  await withLock(paths.lockFile, async () => {
+    d.lines.length = 0;
+    mine = d.disconnect();
+    await new Promise((r) => setTimeout(r, 300)); // it has seen the unfinished disconnect and waits for the lock
+    await meanwhile();
+  });
+  return mine!;
+}
+
+test("two disconnects overlap and the other one finishes first: this one says so and succeeds", async () => {
+  const d = await device(CLAUDE);
+  let release = (): void => undefined;
+  let reached = (): void => undefined;
+  const atDelete = new Promise<void>((r) => (reached = r));
+  d.k.deletes.set("master-key", async (drop) => {
+    drop();
+    reached();
+    await new Promise<void>((r) => (release = r));
+    return { ok: true, out: "" };
+  });
+  const first = d.disconnect();
+  await atDelete;
+  const second = d.disconnect();
+  await new Promise((r) => setTimeout(r, 300)); // the second has seen the marker and waits for the lock
+  release();
+  assert.deepEqual([await first, await second], [0, 0]);
+  assert.equal(d.lines.filter((l) => /Disconnected: the spool/.test(l)).length, 2);
+  assert.equal(d.lines.filter((l) => /Another disconnect/.test(l)).length, 1);
+  assert.equal(d.revokes(), 1);
+  clean(d);
+});
+
+test("two disconnects overlap and a connect comes in between: this one says what to do and changes nothing", async () => {
+  const d = await device(CLAUDE);
+  await cutOff(d);
+  const { paths } = d.at(CLAUDE);
+  assert.equal(await overlap(d, () => {
+    rmSync(paths.removingFile);
+    d.k.keys.set("master-key", "ab".repeat(32));
+  }), 1);
+  assert.match(d.lines.join("\n"), /Not disconnected: .*Run \/onepeek-disconnect again/);
+  assert.ok(d.k.keys.has("master-key") && existsSync(paths.vaultFile));
+});
+
+for (const marker of ["left", "gone"] as const) {
+  test(`two disconnects overlap and the key store stops answering, marker ${marker}: this one says so and changes nothing`, async () => {
+    const d = await device(CLAUDE);
+    await cutOff(d);
+    const { paths } = d.at(CLAUDE);
+    let before = {};
+    assert.equal(await overlap(d, () => {
+      d.k.locked.add("master-key");
+      if (marker === "gone") rmSync(paths.removingFile);
+      before = files(paths.root);
+      delete (before as Record<string, string>)[paths.lockFile];
+    }), 1);
+    assert.match(d.lines.join("\n"), /key store is unavailable.*run the command again/);
+    assert.deepEqual(files(paths.root), before);
+  });
+}
