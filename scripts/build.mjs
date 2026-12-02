@@ -9,7 +9,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const envIdx = args.indexOf("--env");
 const env = envIdx >= 0 ? args[envIdx + 1] : "prod";
-const hosts = { prod: "https://api.onepeek.com", preprod: "https://api.preprod.onepeek.com", local: process.env.ONEPEEK_LOCAL_API_BASE || "http://localhost:20080" }; // `--env local` reads ONEPEEK_LOCAL_API_BASE (default http://localhost:20080)
+const hosts = { prod: "https://api.onepeek.com", preprod: "https://preprod.onepeek.info", local: process.env.ONEPEEK_LOCAL_API_BASE || "http://localhost:20080" }; // `--env local` reads ONEPEEK_LOCAL_API_BASE (default http://localhost:20080)
 if (!hosts[env]) throw new Error(`unknown env ${env}`);
 
 execFileSync(process.execPath, [join(root, "node_modules", "typescript", "bin", "tsc"), "-p", join(root, "tsconfig.json")], { cwd: root, stdio: args.includes("--quiet") ? "ignore" : "inherit" });

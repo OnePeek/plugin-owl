@@ -23,7 +23,9 @@ export const canaries = {
   googleKey: (): string => "AI" + "za" + rnd(35, ALNUM),
   jwt: (): string => "ey" + "J" + rnd(20, ALNUM) + ".ey" + "J" + rnd(24, ALNUM) + "." + rnd(30, ALNUM),
   privateKeyHeader: (): string => "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
-  dbUrl: (): string => "postgres" + "://admin:" + rnd(12, ALNUM) + "@db.internal.example:5432/prod",
+  // the password always carries a digit, like a generated one: a letters-only draw can look like a lowerCamelCase
+  // variable reference, which the filter redacts but deliberately does not taint, and the test then failed about 1 run in 15
+  dbUrl: (): string => "postgres" + "://admin:" + rnd(11, ALNUM) + rnd(1, "0123456789") + "@db.internal.example:5432/prod",
   hex40: (): string => rnd(40, HEX),
   base64Blob: (): string => randomBytes(33).toString("base64").replace(/=+$/, ""),
   email: (): string => rnd(6, "abcdefghij") + "." + rnd(5, "klmnopqrst") + "@" + rnd(6, "uvwxyz") + "-corp.example",
