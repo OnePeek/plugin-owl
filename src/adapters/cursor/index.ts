@@ -13,10 +13,11 @@
 // session_id); the transcript shape is the one local transcript seen on the build machine (keys only, text not read).
 // A log whose first line has no string `role` and `message.content` list is refused as `unsupported_format`.
 // `user_email`, which every Cursor hook input carries, is never read (AIP-J5).
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { OptionalField, Step, ToolCalls } from "../../usage/types.js";
 import { cleanModel, finishUsage, insideAndSmall, newTally, SESSION_ID } from "../measure.js";
+import { flatLists } from "../hookfiles.js";
 import type { Adapter, HookEvent, HookInput, ParseResult } from "../types.js";
 
 /**
@@ -164,4 +165,10 @@ export const cursor: Adapter = {
   parse: parseTranscript,
   writesSummary: false,
   testedOnRealLogs: false,
+  hookFile: {
+    path: (toolHome) => join(toolHome, "hooks.json"),
+    installed: (toolHome) => existsSync(toolHome),
+    ...flatLists(Object.keys(EVENTS), (cmd) => ({ command: cmd.sh, timeout: 5 })),
+    trustHint: "Cursor reloads hooks.json on save; if the hooks do not show in its Hooks tab, restart Cursor.",
+  },
 };
