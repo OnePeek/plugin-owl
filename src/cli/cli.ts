@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// `owl <command>` (package `@onepeek/owl`): `setup` plus the ten commands of AIP-B2 and nothing else. Argument parsing is
+// `owl <command>` (package `@onepeek/owl`): `setup` plus the commands of AIP-B2 and nothing else. Argument parsing is
 // deliberately tiny: a command name plus the flags `--here`, `--reset` and `--tool=<id>`. Anything else is refused, so no
-// content can be typed in. The terminal asks nothing and never reads stdin: the summaries answer is given on the OnePeek
+// content can be typed in. The terminal asks nothing and never reads stdin: the consent answer is given on the OnePeek
 // "Connect this device?" page in the browser (decision 198, AIP-C1).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { cleanupPending, COMMANDS, connect, discard, finishCleanup, keyStoreMessage, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
+import { cleanupPending, COMMANDS, connect, finishCleanup, keyStoreMessage, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
+import { withLock } from "./lock.js";
+import { migrate } from "../state/migrate.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
-import { shippedTools } from "../adapters/index.js";
+import { adapterFor, shippedTools } from "../adapters/index.js";
 import { owlBase } from "../install/home.js";
 import { buildInfo } from "../config.js";
 import { defaultPaths } from "../paths.js";
@@ -78,12 +80,6 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
     case "off":
       setMode(ctx, out, "off", a.here ? cwd : undefined);
       return 0;
-    case "preview":
-      preview(ctx, out);
-      return 0;
-    case "discard":
-      await discard(ctx, out);
-      return 0;
     case "verify":
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":
@@ -107,7 +103,13 @@ export function runSetup(out: Out, only: ToolId | undefined, reset = false): Ret
     owlBase: owlBase(),
     open: async (tool) => {
       await finishCleanup({ tool, paths: defaultPaths(tool) }, out);
-      return openCtx({ tool });
+      const r = await withLock(defaultPaths(tool).lockFile, async () => {
+        const c = await openCtx({ tool });
+        migrate(c.paths, c.spool);
+        return c;
+      });
+      if (!r.ok) throw new Error("the helper is busy");
+      return r.value;
     },
     ...(only ? { only } : {}),
     ...(reset ? { reset } : {}),
@@ -175,6 +177,7 @@ async function main(): Promise<void> {
     process.exitCode = setupExit(await runSetup(out, tool, a.reset));
     return;
   }
+  if (!("error" in a) && a.cmd === "connect" && !adapterFor(tool ?? DEFAULT_TOOL)?.on) throw new ToolNotShipped(tool);
   const at = (t: ToolId): Leftover => ({ tool: t, paths: defaultPaths(t) });
   if (!("error" in a) && a.cmd === "uninstall") {
     process.exitCode = await disconnect(tool, out, { open: (t) => openCtx({ tool: t }), at, unhook });
@@ -187,7 +190,19 @@ async function main(): Promise<void> {
   }
   // a disconnect that was cut off is finished first
   if (!("error" in a) && a.cmd === "connect") await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
-  const ctx = await openCtx(tool !== undefined ? { tool } : {});
+  const paths = at(tool ?? DEFAULT_TOOL).paths;
+  // opened under the lock: of two first commands at once only one makes the key
+  const r = await withLock(paths.lockFile, async () => {
+    const c = await openCtx(tool !== undefined ? { tool } : {});
+    migrate(paths, c.spool);
+    return c;
+  }, 20_000);
+  if (!r.ok) {
+    out.line("The helper is busy; try again in a moment.");
+    process.exitCode = 1;
+    return;
+  }
+  const ctx = r.value;
   process.exitCode = await runCommand(ctx, argv, out, process.cwd());
 }
 

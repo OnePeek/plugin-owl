@@ -1,4 +1,4 @@
-// The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
+// The commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,6 +15,7 @@ import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
+import { dropUnsent } from "../state/migrate.js";
 import type { Paths } from "../paths.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
@@ -34,7 +35,7 @@ export function shownEmail(v: unknown): string | undefined {
 }
 const EMAIL_SHAPE = /^[A-Za-z0-9.!#$%&'*+=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/;
 
-export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "preview", "discard", "verify", "uninstall"] as const;
+export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "verify", "uninstall"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 export interface Out {
@@ -81,6 +82,33 @@ const ANSWER_EVERY_MS = 100;
 const ASK_LOOKS = 30;
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/** A run can write a question file while the folder goes (ENOTEMPTY): Node then tries again. */
+function removeDir(d: string): void {
+  rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
+}
+
+const ENDED = ".ended";
+/** Why a run ended without an install, for a connect that waited for it: only one of our own fixed phrases is shown. */
+const REASONS_SHOWN: readonly string[] = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out"];
+
+function tellWaiting(paths: Paths, attempt: string, r: ConnectResult): void {
+  if (r.ok || !r.why || !REASONS_SHOWN.includes(r.why)) return;
+  try {
+    if (readFileSync(paths.askedFile, "utf8") === attempt) writeFileSync(join(paths.connectingDir, `${attempt}${ENDED}`), r.why, { mode: 0o600 });
+  } catch {
+    // a disconnect removed the folder: the other connect says only that this one did not finish
+  }
+}
+
+function endedWhy(paths: Paths, attempt: string): string | undefined {
+  try {
+    const why = readFileSync(join(paths.connectingDir, `${attempt}${ENDED}`), "utf8");
+    return REASONS_SHOWN.includes(why) ? why : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * A connect run that waits for the browser: one file named after its attempt, holding only its page's URL. Another connect
  * puts a question file next to it, and the run takes it away: only a live process whose own listener can still end in an
@@ -89,7 +117,7 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
  */
 function announce(paths: Paths, attempt: string, url: string, listen: () => Promise<Callback>): { waiting: Promise<Callback>; close: () => void } {
   const file = join(paths.connectingDir, attempt);
-  rmSync(paths.connectingDir, { recursive: true, force: true }); // a dead run's, or the one --reset replaces
+  removeDir(paths.connectingDir); // a dead run's, or the one --reset replaces
   mkdirSync(paths.connectingDir, { recursive: true, mode: 0o700 });
   writeFileSync(file, url, { mode: 0o600 });
   const asks = (): string[] => {
@@ -174,7 +202,15 @@ async function joinOpenPage(ctx: Ctx, out: Out, page: OpenPage): Promise<Connect
   out.line(`The connect page for ${TOOL_NAMES[ctx.tool]} is already open in your browser. If you closed it, open it again: ${page.url}`);
   while (await stillWaiting(ctx.paths, page.attempt)) await pause(300);
   const v = ctx.vault();
-  if (!v.install) return { ok: false, tool: ctx.tool, why: "the open page did not finish connecting; try /onepeek-connect again" };
+  if (!v.install) {
+    // the run's file goes just before its reason is written
+    let why = endedWhy(ctx.paths, page.attempt);
+    for (let n = 0; n < 5 && why === undefined; n++) {
+      await pause(ANSWER_EVERY_MS);
+      why = endedWhy(ctx.paths, page.attempt);
+    }
+    return { ok: false, tool: ctx.tool, why: `${why ?? "the open page did not finish connecting"}; try /onepeek-connect again` };
+  }
   const email = shownEmail(v.account_email);
   return { ok: true, tool: ctx.tool, ...(email ? { email } : {}) };
 }
@@ -210,7 +246,9 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   if (!begun.value.run) return fail(ALREADY);
   const { waiting, close } = begun.value.run;
   try {
-    return await signIn(ctx, out, o, { attempt, signer, software, pkce, port, url, waiting });
+    const r = await signIn(ctx, out, o, { attempt, signer, software, pkce, port, url, waiting });
+    tellWaiting(ctx.paths, attempt, r); // before the run's own file goes
+    return r;
   } finally {
     close();
   }
@@ -264,7 +302,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
-  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; summaries_consent?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
   /**
    * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
@@ -282,8 +320,6 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
   }
   if (!software) throw new Error("hardware keys need the platform helper");
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
-  // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
-  const summaries = rb.summaries_consent === true;
   const saved = await withLock(ctx.paths.lockFile, async () => {
     // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
     if (!existsSync(ctx.paths.askedFile) || readFileSync(ctx.paths.askedFile, "utf8") !== attempt) return "stale";
@@ -291,6 +327,9 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     const key = await ctx.masterStore.read();
     if (key.kind !== "found" || !key.key.equals(ctx.master)) return "stale";
     if (!cb.claim()) return false;
+    // nothing made under another install or account may ever be sent under this one; an account we cannot name counts as other
+    const before = ctx.vault().account_email;
+    dropUnsent(ctx.paths, ctx.spool, before !== undefined && before !== email || email === undefined);
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
       refresh_token: tb.refresh_token,
@@ -299,7 +338,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
       ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
       ...(email ? { account_email: email } : {}),
     });
-    ctx.saveControls({ summaries_consent: summaries });
+    ctx.saveControls({});
     rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);
@@ -348,7 +387,6 @@ export function status(ctx: Ctx, out: Out): void {
   const count = (s: string): number => items.filter((i) => i.state === s).length;
   out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
   out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${Object.keys(st.projects).length ? `, ${Object.keys(st.projects).length} project override(s)` : ""}.`);
-  out.line(`Summaries: ${c.summaries_consent === true ? "yes (you agreed on the OnePeek page)" : "no (numbers only)"}.`);
   const hint = ctx.adapter.hookFile?.trustHint;
   if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
@@ -378,47 +416,6 @@ export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined)
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
 
-export function preview(ctx: Ctx, out: Out): void {
-  const pending = ctx.spool.items().filter((i) => i.state === "pending" || i.state === "discard" || i.state === "held" || (i.state === "signed" && !i.receipt));
-  if (pending.length === 0) out.line("Nothing is waiting to be sent.");
-  for (const it of pending) {
-    const d = it.draft;
-    const wait = Math.max(0, Math.ceil((it.eligibleAt - ctx.now()) / 60_000));
-    out.line(`- ${it.state === "discard" ? "discarded (a content-free entry will be sent)" : it.state === "held" ? `held (${it.reason ?? "cleaner_hit"}): only a content-free entry will be sent` : it.state === "signed" ? "being sent (retrying after a network error)" : wait > 0 ? `sends in ${wait} min` : "sends at the next send"}`);
-    if (d && it.state !== "discard" && it.state !== "held") {
-      const na = (v: number | undefined): string => (v === undefined ? "n/a" : String(v)); // left out by the tool, never 0 (AIP-J3)
-      out.line(`  numbers: ${d.usage.active_seconds}s active, ${d.usage.prompt_count} prompts, ${na(d.usage.turn_count)} turns, +${na(d.usage.ai_lines_added)}/-${na(d.usage.ai_lines_removed)} lines, ${d.commits.length} commits`);
-      if (d.insight) {
-        out.line(`  summary: ${d.insight.summary}`);
-        out.line(`  type: ${d.insight.task_type}; skills: ${d.insight.skills.join(", ")}`);
-        for (const x of d.insight.decisions) out.line(`  decision: ${x}`);
-      } else out.line("  no summary text");
-    }
-  }
-}
-
-/**
- * DISCARD (AIP-B5, D12): every unsent draft becomes a content-free `discarded` chain entry: drafts in the hold window,
- * drafts held back while capture is paused or off, and drafts the cleaner held. Drafts are unsigned until the real send,
- * so nothing that is waiting can escape a discard.
- */
-export async function discard(ctx: Ctx, out: Out): Promise<number> {
-  const r = await withLock(ctx.paths.lockFile, () => {
-    let n = 0;
-    for (const it of ctx.spool.items()) if (it.draft && (it.state === "pending" || it.state === "held")) {
-      ctx.spool.append({ t: "discard", id: it.id, at: ctx.now() });
-      n++;
-    }
-    return n;
-  }, 10_000);
-  if (!r.ok) {
-    out.line("The helper is busy; try again in a moment.");
-    return 0;
-  }
-  out.line(r.value === 0 ? "Nothing pending to discard." : `Discarded ${r.value} pending record(s). Only a content-free entry will be sent, so the gap stays visible.`);
-  return r.value;
-}
-
 export function verify(ctx: Ctx, out: Out): boolean {
   const v = ctx.vault();
   const signer: Signer | undefined = ctx.signer();
@@ -432,7 +429,7 @@ export function verify(ctx: Ctx, out: Out): boolean {
     return false;
   }
   const chain = ctx.spool.chain(v.install.install_id);
-  const bad = firstBadSeq(chain, signer.publicJwk);
+  const bad = firstBadSeq(chain, signer.publicJwk, ctx.spool.stored(v.install.install_id));
   if (bad !== undefined) {
     out.line(`The chain breaks at seq ${bad}.`);
     return false;
@@ -462,7 +459,7 @@ export const NOT_REVOKED = "The earlier sign-in could not be revoked from this c
 function wipe(paths: Paths, now: number): void {
   writeFileSync(paths.disconnectedFile, String(now), { mode: 0o600 });
   for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
-  for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) rmSync(d, { recursive: true, force: true });
+  for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
   rmSync(paths.keyStoreFile, { force: true });
   rmSync(paths.removingFile, { force: true });

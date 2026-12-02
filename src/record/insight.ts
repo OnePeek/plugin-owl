@@ -2,7 +2,9 @@
 // parsed strictly, every string is cleaned and then checked with the contract's text rules; one remaining hit holds the
 // whole record. Nothing is ever "fixed up" beyond the typographic cleaner.
 import { checkText, cleanText, typographic, sentenceCount, type Hit, type Names } from "../clean/filter.js";
-import { TASK_TYPES, type TaskType } from "../summarise/prompt.js";
+
+export const TASK_TYPES = ["bugfix", "feature", "refactor", "tests", "infra", "debugging", "review", "docs", "data", "migration"] as const;
+export type TaskType = (typeof TASK_TYPES)[number];
 
 export interface Insight {
   summary: string;

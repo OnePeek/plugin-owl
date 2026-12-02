@@ -13,13 +13,10 @@ import { Spool } from "../spool/index.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import type { FetchLike } from "../send/http.js";
-import { realSummariser, type Summariser } from "../summarise/run.js";
 
 /** What the server last told the device to obey (apply `controls` of every reply), plus local send bookkeeping. */
 export interface Controls {
   server_state?: "active" | "paused";
-  /** AIP-C1: the person's written-summaries answer, from the install registration and every records answer; only true sends text. */
-  summaries_consent?: boolean;
   build_status?: string;
   blocked?: "revoked" | "expired" | "reconnect" | "needs_reset" | "scope" | "bug";
   blocked_until?: number;
@@ -38,7 +35,6 @@ export interface Ctx {
   info: BuildInfo;
   now: () => number;
   fetchImpl?: FetchLike;
-  summariser: Summariser;
   /** The tool this install collects from (decision 196) and its adapter. */
   tool: ToolId;
   adapter: Adapter;
@@ -60,7 +56,7 @@ export function keyAccount(tool: ToolId): string {
 
 export class ToolNotShipped extends Error {}
 
-export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchImpl" | "summariser" | "toolHome" | "info" | "tool">> & { platform?: NodeJS.Platform; exec?: Exec } = {}): Promise<Ctx> {
+export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchImpl" | "toolHome" | "info" | "tool">> & { platform?: NodeJS.Platform; exec?: Exec } = {}): Promise<Ctx> {
   const tool = over.tool ?? DEFAULT_TOOL;
   const adapter = adapterFor(tool);
   if (!adapter) throw new ToolNotShipped(tool);
@@ -76,7 +72,6 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
     info: over.info ?? buildInfo(),
     now: over.now ?? Date.now,
     ...(over.fetchImpl ? { fetchImpl: over.fetchImpl } : {}),
-    summariser: over.summariser ?? realSummariser(paths.workDir),
     tool,
     adapter,
     toolHome: over.toolHome ?? adapter.defaultHome(pickEnv(TOOL_HOME_ENV)),

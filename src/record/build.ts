@@ -1,8 +1,7 @@
 // Allow-list construction (AIP-A1, A2, E1): a record is assembled field by field from measured usage, commit hashes and
 // the cleaned insight. Nothing is copied from the transcript wholesale, so a field that is not named here cannot leave.
-import type { Commit } from "../usage/git.js";
 import type { ToolId } from "../adapters/types.js";
-import type { Usage } from "../usage/types.js";
+import type { Commit, Usage } from "./usage.js";
 import type { KeyStoreKind } from "../sign/keys.js";
 import type { Insight } from "./insight.js";
 import type { Record_ } from "./schema.js";

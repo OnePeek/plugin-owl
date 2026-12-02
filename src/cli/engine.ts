@@ -1,191 +1,34 @@
-// The helper's pipeline: queue -> usage + commits -> (consent) summary -> cleaner -> draft (hold 2 min) -> sign under the
-// lock -> send. Hooks only enqueue; every step here runs in the background helper (AIP-B1). Pure parts live in their own
-// modules; this file is the shell that orders them.
-import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { finalizeInsight } from "../record/insight.js";
+// The helper's pipeline: draft -> sign under the lock -> send. Nothing in this build makes a draft: the old log reading is gone
+// and asking Claude comes with the save-insight tool. A draft of another install, or of none (v2), is never sent.
 import { buildGap, buildSession, type BuildMeta } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
-import { learnNames, readBlocklist } from "../clean/learned.js";
-import { commitsDuring } from "../usage/git.js";
-import { OPTIONAL_FIELDS, type Usage } from "../usage/types.js";
-import { condense } from "../summarise/condense.js";
-import { promptSha256 } from "../summarise/prompt.js";
+import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
 import { Api } from "../send/http.js";
 import { PATHS } from "../send/contract.js";
 import type { Reason } from "../send/contract.js";
-import type { Receipt } from "../spool/index.js";
-import { captureAllowed, projectKey, readState } from "../state/store.js";
+import type { Head, Receipt } from "../spool/index.js";
+import { captureAllowed, readState } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
 const HOLD_DEFAULT_S = 120;
 const AGE_DEFAULT_DAYS = 7;
-const IDLE_SWEEP_MS = 30 * 60_000;
-/** A tool with a session-end hook: a quiet session is far more likely still open than crashed, so wait this long. */
-const HOOK_END_SWEEP_MS = 6 * 60 * 60_000;
 const BATCH_BYTES = 60_000;
 const TOKEN_SLACK_MS = 60_000;
 
-interface QueueLine {
-  e: string;
-  ts: number;
-  cwd: string;
-  tp: string;
-  /** The model the hook named (adapter-cleaned), when the tool's log names none. */
-  m?: string;
-}
-
-export interface IngestReport {
-  processed: number;
-  skipped: number;
-  held: number;
-}
-
-/** Turn finished (or crashed and idle) sessions into pending drafts. The slow work (summariser) runs outside the lock. */
-export async function ingest(ctx: Ctx): Promise<IngestReport> {
-  const rep: IngestReport = { processed: 0, skipped: 0, held: 0 };
-  if (isOff(ctx.paths)) return rep;
-  let files: string[] = [];
-  try {
-    files = readdirSync(ctx.paths.queueDir).filter((f) => f.endsWith(".jsonl"));
-  } catch {
-    return rep;
-  }
-  const install = ctx.vault().install;
-  if (!install) return rep; // not connected: the queue is left alone
-  const hold = (install.limits.hold_seconds ?? HOLD_DEFAULT_S) * 1000;
-  for (const f of files) {
-    const file = join(ctx.paths.queueDir, f);
-    let rawQueue: string;
-    try {
-      rawQueue = readFileSync(file, "utf8");
-    } catch {
-      continue; // another helper already took it
-    }
-    const lines: QueueLine[] = rawQueue.split("\n").filter(Boolean).flatMap((l) => {
-      try {
-        return [JSON.parse(l) as QueueLine];
-      } catch {
-        return [];
-      }
-    });
-    if (lines.length === 0) continue;
-    const last = lines[lines.length - 1] as QueueLine;
-    const ended = lines.some((l) => l.e === "end" || l.e === "SessionEnd"); // "SessionEnd": a queue line from before decision 196
-    const idle = ctx.now() - last.ts > (ctx.adapter.sessionEndHook ? HOOK_END_SWEEP_MS : IDLE_SWEEP_MS);
-    if (!ended && !idle) continue; // still running
-    const withTp = [...lines].reverse().find((l) => l.tp !== "");
-    const cwd = [...lines].reverse().find((l) => l.cwd !== "")?.cwd ?? "";
-    // consume the queue file first: a session is recovered exactly once (E8)
-    try {
-      renameSync(file, file.replace(/\.jsonl$/, ".done")); // an atomic claim: only one helper wins
-    } catch {
-      continue;
-    }
-    const sessionId = f.replace(/\.jsonl$/, "");
-    const logPath = withTp?.tp ?? ctx.adapter.locateLog(ctx.toolHome, sessionId);
-    // AIP-H2.8: only the tool's own log for this session is read, and only once
-    if (!logPath || !captureAllowed(readState(ctx.paths.stateFile), projectKey(cwd)) || !ctx.adapter.logAllowed(logPath, ctx.toolHome, sessionId)) {
-      rep.skipped++;
-      continue;
-    }
-    const hooks = lines.filter((l) => Number.isFinite(l.ts)).map((l) => ({ event: l.e, ts: l.ts, ...(typeof l.m === "string" ? { model: l.m } : {}) }));
-    const result = ctx.adapter.parse(readFileSync(logPath, "utf8"), hooks);
-    if (!result.ok) {
-      // AIP-J4: a log format the adapter does not know is never guessed at; only a content-free `held` entry takes its seq
-      if (await holdUnreadable(ctx, install.install_id, hold, cwd, result.reason)) {
-        rep.processed++;
-        rep.held++;
-      } else rep.skipped++;
-      continue;
-    }
-    const parsed = result.parsed;
-    if (!parsed.usage || parsed.usage.prompt_count === 0) {
-      rep.skipped++;
-      continue;
-    }
-    const commits = await commitsDuring(cwd, parsed.usage.started_at_device, parsed.usage.ended_at_device);
-    let insight;
-    let holdReason: string | undefined;
-    // AIP-J7: only a tool with a tool-free headless mode writes summary text; every other tool sends usage only
-    const wantsText = ctx.adapter.writesSummary && ctx.controls().summaries_consent === true;
-    if (wantsText) {
-      const names = await learnNames(cwd, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")));
-      const input = condense(parsed.steps);
-      const raw = await ctx.summariser(input.text);
-      if (raw !== undefined) {
-        const r = finalizeInsight(raw, { ...names, taint: input.taint });
-        if (r.ok) insight = r.insight;
-        else if (r.reason === "leak") holdReason = "cleaner_hit"; // AIP-E2: a leak hit after cleaning holds the record (device code)
-        else if (r.reason === "caps") holdReason = "schema_invalid"; // AIP-E3: over a cap is not sent
-      }
-    }
-    const now = ctx.now();
-    const draft = { session_ref: randomUUID(), created_at_device: new Date(now).toISOString(), tool_version: parsed.version ?? "unknown", usage: parsed.usage, commits, ...(insight ? { insight } : {}) };
-    const kept = await withInstall(ctx, install.install_id, () => {
-      ctx.spool.append({ t: "pending", id: draft.session_ref, at: now, eligible_at: now + hold, draft, project: projectKey(cwd) });
-      if (holdReason) ctx.spool.append({ t: "held", id: draft.session_ref, at: now, reason: holdReason });
-    });
-    if (!kept) {
-      rep.skipped++;
-      continue;
-    }
-    rep.processed++;
-    if (holdReason) rep.held++;
-  }
-  // forget old markers
-  try {
-    for (const f of readdirSync(ctx.paths.queueDir)) if (f.endsWith(".done") && ctx.now() - statSync(join(ctx.paths.queueDir, f)).mtimeMs > 14 * 86_400_000) rmSync(join(ctx.paths.queueDir, f));
-  } catch {
-    // nothing to prune
-  }
-  return rep;
-}
-
-/**
- * Runs `write` under the lock, only while the install this helper started with is still the one on the device. After an
- * `uninstall` (the key is gone) or a reconnect, a write would leave data that no key can open. False: nothing was written.
- */
-async function withInstall(ctx: Ctx, installId: string, write: () => void): Promise<boolean> {
-  const r = await withLock(ctx.paths.lockFile, () => {
-    if (ctx.vault().install?.install_id !== installId) return false;
-    write();
-    return true;
-  });
-  return r.ok && r.value;
-}
-
-/**
- * A session whose log could not be read (AIP-J4). The spool keeps a draft for every item, so this one carries a draft that
- * holds no measured value: it is `held` from the start and only the content-free gap entry is ever signed for it.
- */
-async function holdUnreadable(ctx: Ctx, installId: string, hold: number, cwd: string, reason: string): Promise<boolean> {
-  const now = ctx.now();
-  const at = new Date(now).toISOString();
-  const usage: Usage = { started_at_device: at, ended_at_device: at, active_seconds: 0, prompt_count: 0, tool_calls: { read: 0, edit: 0, write: 0, shell: 0, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 }, unsupported: [...OPTIONAL_FIELDS] };
-  const draft = { session_ref: randomUUID(), created_at_device: at, tool_version: "unknown", usage, commits: [] };
-  return withInstall(ctx, installId, () => {
-    ctx.spool.append({ t: "pending", id: draft.session_ref, at: now, eligible_at: now + hold, draft, project: projectKey(cwd) });
-    ctx.spool.append({ t: "held", id: draft.session_ref, at: now, reason });
-  });
-}
-
 function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv: string): BuildMeta {
-  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), prompt_sha256: promptSha256(), tool_version: tv.slice(0, 32) };
+  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), prompt_sha256: rulesSha256(), tool_version: tv.slice(0, 32) };
 }
 
 export type SendOutcome = "idle" | "sent" | "wait" | "stopped";
 
 function applyControls(ctx: Ctx, body: unknown): void {
-  const c = (body as { controls?: { state?: string; summaries_consent?: boolean; build_status?: string } } | undefined)?.controls;
+  const c = (body as { controls?: { state?: string; build_status?: string } } | undefined)?.controls;
   if (!c) return;
   const cur = ctx.controls();
   if (c.state === "active" || c.state === "paused") cur.server_state = c.state;
-  if (typeof c.summaries_consent === "boolean") cur.summaries_consent = c.summaries_consent;
   if (typeof c.build_status === "string") cur.build_status = c.build_status;
   ctx.saveControls(cur);
 }
@@ -240,6 +83,8 @@ export async function send(ctx: Ctx): Promise<SendOutcome> {
   return r.ok ? r.value : "wait";
 }
 
+const headOf = (e: SignedRecord): Head => ({ seq: e.record.seq, record_hash: e.record_hash });
+
 function byteFit(sz: number, bytes: number, n: number): boolean {
   return n === 0 || bytes + sz <= BATCH_BYTES;
 }
@@ -259,9 +104,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   let any = false;
   let resynced = false;
 
-  /** Void every signed, unsent record of this install (any server answer other than a receipt re-derives them). */
+  /** Void every signed, unsent record of this install (any server answer other than a receipt re-derives them). The question about a lost receipt keeps its bytes: a second question at that seq could not be told from the lost record. */
   const unsignAll = (): void => {
-    for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId) ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now() });
+    for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now() });
   };
 
   for (let round = 0; round < 64; round++) {
@@ -271,13 +116,24 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const picked = items.filter((i) => i.state === "signed" && i.installId === installId && i.signed).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
     // 2. drafts that are due: signed now, at send time, from the current head
-    let head = picked.length > 0 ? picked[picked.length - 1]!.signed : ctx.spool.head(installId);
+    let head: Head | undefined = picked.length > 0 ? headOf(picked[picked.length - 1]!.signed!) : ctx.spool.head(installId);
+    // a v2 record may have been sent with its receipt lost: before its seq is used, a content-free entry at that seq asks
+    // the server, which takes it (it had nothing there) or answers `seq_conflict` (it holds the lost record)
+    const lost = items.filter((i) => i.state === "lost" && i.installId === installId && i.lost).sort((a, b) => a.lost!.seq - b.lost!.seq);
+    if (picked.length === 0 && lost.length > 0) {
+      const it = lost[0]!;
+      const env = signRecord(buildGap(meta(ctx, it.lost!.seq, it.lost!.prev_hash, new Date(ctx.now()).toISOString(), install.key_store, "unknown"), "held", "receipt_lost"), signer);
+      ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
+      picked.push({ ...it, state: "signed", signed: env });
+    }
+    const asking = picked.some((i) => i.lost);
     for (const it of items) {
-      if (picked.length >= perRequest) break;
+      if (asking || picked.length >= perRequest) break;
+      if (it.boundTo !== installId) continue; // another install's, or a v2 draft: never sent
       if (!it.draft || (it.state !== "pending" && it.state !== "discard" && it.state !== "held")) continue;
       if (it.state !== "discard" && it.eligibleAt > ctx.now()) continue; // still in the hold window
       if (it.project !== undefined && !captureAllowed(st, it.project)) continue; // that project is paused or off: stays a draft
-      const seq = (head?.record.seq ?? 0) + 1;
+      const seq = (head?.seq ?? 0) + 1;
       const m = meta(ctx, seq, head?.record_hash ?? GENESIS, it.draft.created_at_device, install.key_store, it.draft.tool_version);
       // a content-free gap entry is dated when it is signed: it passes the server's age and clock checks like any record
       const gm = { ...m, created_at_device: new Date(ctx.now()).toISOString() };
@@ -296,7 +152,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
       picked.push({ ...it, state: "signed", signed: env, installId });
       bytes += sz;
-      head = env;
+      head = headOf(env);
     }
     if (picked.length === 0) return any ? "sent" : "idle";
 
@@ -334,6 +190,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         const rc = receipts.find((x) => x.record_hash === it.signed!.record_hash);
         if (rc) ctx.spool.append({ t: "sent", id: it.id, at: ctx.now(), receipt: rc });
       }
+      // the server took the question at that seq, so it holds none of the lost records
+      if (asking) for (const x of lost) if (x.id !== picked[0]!.id) ctx.spool.append({ t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
       unsignAll(); // a record the server did not receipt is re-derived next time, never left signed
       applyControls(ctx, reply.body);
       const cur = ctx.controls();
@@ -372,7 +230,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     if (reply.status === 409 && (why === "seq_gap" || why === "seq_conflict" || why === "prev_hash_mismatch")) {
       // UC-PLG-004: read expected_seq; when it is the seq after our last receipt, re-derive from there once; else the chain is lost
       const expected = (reply.body as { expected_seq?: number } | undefined)?.expected_seq;
-      const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed!.record.seq));
+      const asked = picked[0]!;
+      if (asked.lost && typeof expected === "number" && expected > asked.lost.seq) {
+        // every lost record before `expected` is stored there; the ones from it on are not
+        for (const x of [asked, ...lost.filter((l) => l.id !== asked.id)]) ctx.spool.append(x.lost!.seq < expected ? { t: "stored", id: x.id, at: ctx.now() } : { t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
+        ctx.saveControls(c);
+        any = true;
+        continue;
+      }
+      const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed!.record.seq), ...ctx.spool.items().filter((i) => i.state === "stored" && i.installId === installId).map((i) => i.lost!.seq));
       unsignAll();
       if (!resynced && typeof expected === "number" && expected === lastSent + 1 && picked[0]!.signed!.record.seq !== expected) {
         resynced = true;
@@ -413,12 +279,11 @@ function untilMidnightUtc(now: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - now;
 }
 
-/** One background run: ingest, release, send; then wait out the hold of anything still pending (never longer than the hold plus a minute). */
+/** One background run: send; then wait out the hold of anything still pending (never longer than the hold plus a minute). */
 export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
   const deadline = ctx.now() + (ctx.vault().install?.limits.hold_seconds ?? HOLD_DEFAULT_S) * 1000 + 60_000;
   for (;;) {
     try {
-      await ingest(ctx);
       await send(ctx);
     } catch {
       return; // never in the way: stay silent
@@ -427,11 +292,4 @@ export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms
     if (next === undefined || next > deadline) return;
     await sleep(Math.max(1000, next - ctx.now() + 500));
   }
-}
-
-export function markExists(f: string): boolean {
-  return existsSync(f);
-}
-export function touch(f: string): void {
-  writeFileSync(f, "");
 }

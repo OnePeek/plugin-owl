@@ -3,6 +3,7 @@
 import { isMain } from "../entry.js";
 import { existsSync } from "node:fs";
 import { defaultPaths } from "../paths.js";
+import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { openCtx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { drain } from "./engine.js";
@@ -13,9 +14,18 @@ async function main(): Promise<void> {
   const adapter = toolAdapter(process.argv.slice(2));
   if (!adapter) return;
   const paths = defaultPaths(adapter.id);
-  if (!existsSync(paths.vaultFile)) return; // never connected: nothing to build, and no key store is touched
+  if (!adapter.on) return;
+  if (!existsSync(paths.vaultFile)) {
+    // never connected: no key store is touched; only what 0.1.0 left here is wiped
+    if (existsSync(paths.queueDir)) await withLock(paths.lockFile, () => wipeOldFiles(paths));
+    return;
+  }
   // looked at again under the lock: an `uninstall` in between would make openCtx mint a new key
-  const r = await withLock(paths.lockFile, () => (existsSync(paths.vaultFile) ? openCtx({ tool: adapter.id }) : undefined), 120_000);
+  const r = await withLock(paths.lockFile, async () => {
+    const ctx = existsSync(paths.vaultFile) ? await openCtx({ tool: adapter.id }) : undefined;
+    if (ctx) migrate(paths, ctx.spool);
+    return ctx;
+  }, 120_000);
   if (r.ok && r.value) await drain(r.value);
 }
 

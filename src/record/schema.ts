@@ -1,8 +1,7 @@
 // The `Record` of contracts/openapi/ai-plugin.yaml as types plus a strict validator (allow-list: any unknown field fails).
 // The validator mirrors the server's field codes so a record that would be rejected is never sent (AIP-E3).
-import type { Commit } from "../usage/git.js";
 import { GIVES_EVERY_FIELD, isToolId, type ToolId } from "../adapters/types.js";
-import { OPTIONAL_FIELDS, type Usage } from "../usage/types.js";
+import { OPTIONAL_FIELDS, type Commit, type Usage } from "./usage.js";
 import type { Insight } from "./insight.js";
 import type { KeyStoreKind } from "../sign/keys.js";
 

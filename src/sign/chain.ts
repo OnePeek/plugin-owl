@@ -26,11 +26,17 @@ export function verifyEnvelope(e: SignedRecord, jwk: PublicJwk): boolean {
 }
 
 /** Walk a chain in order; return the seq of the first bad entry, or undefined when the whole chain holds. */
-export function firstBadSeq(chain: SignedRecord[], jwk: PublicJwk): number | undefined {
+/** `stored`: places whose record only the server holds (a lost receipt); their hash still links the chain. */
+export function firstBadSeq(chain: SignedRecord[], jwk: PublicJwk, stored: ReadonlyMap<number, { prev_hash: string; record_hash: string }> = new Map()): number | undefined {
   let prev = GENESIS;
   let seq = 0;
   for (const e of chain) {
     seq += 1;
+    for (let gap = stored.get(seq); gap && e.record.seq !== seq; gap = stored.get(seq)) {
+      if (gap.prev_hash !== prev) return seq;
+      prev = gap.record_hash;
+      seq += 1;
+    }
     if (e.record.seq !== seq || e.record.prev_hash !== prev || !verifyEnvelope(e, jwk)) return e.record.seq;
     prev = e.record_hash;
   }

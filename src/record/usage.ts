@@ -1,5 +1,4 @@
-// The shapes every adapter produces and the core consumes (LLD section 5, AIP-J2). Local only; the record is built from
-// these field by field (record/build.ts).
+// The v2 usage shapes. Nothing measures them any more; they stay because stored v2 records are still read.
 
 /** Usage fields a tool may be unable to give (contract `Usage.unsupported`). */
 export const OPTIONAL_FIELDS = ["turn_count", "ai_lines_added", "ai_lines_removed", "models", "tests", "builds", "subagents_used"] as const;
@@ -39,13 +38,9 @@ export interface Usage {
   unsupported?: OptionalField[];
 }
 
-/** One block of the session as the summariser and the usage code see it. Local only; never serialised into a record. */
-export type ToolStep = { kind: "tool"; ts: number; name: string; target: string; command?: string; ok?: boolean; note?: string; out?: string; added?: number; removed?: number };
-export type Step = { kind: "prompt"; ts: number; text: string } | { kind: "reply"; ts: number; text: string } | ToolStep;
-
-export interface Parsed {
-  /** The tool's own version, read from its session log. */
-  version?: string;
-  usage: Usage | undefined;
-  steps: Step[];
+export interface Commit {
+  hash: string;
+  files_changed: number;
+  insertions: number;
+  deletions: number;
 }
