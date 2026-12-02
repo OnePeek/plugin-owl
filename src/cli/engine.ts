@@ -33,6 +33,8 @@ interface QueueLine {
   ts: number;
   cwd: string;
   tp: string;
+  /** The model the hook named (adapter-cleaned), when the tool's log names none. */
+  m?: string;
 }
 
 export interface IngestReport {
@@ -88,7 +90,8 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
       rep.skipped++;
       continue;
     }
-    const result = ctx.adapter.parse(readFileSync(logPath, "utf8"));
+    const hooks = lines.filter((l) => Number.isFinite(l.ts)).map((l) => ({ event: l.e, ts: l.ts, ...(typeof l.m === "string" ? { model: l.m } : {}) }));
+    const result = ctx.adapter.parse(readFileSync(logPath, "utf8"), hooks);
     if (!result.ok) {
       // AIP-J4: a log format the adapter does not know is never guessed at; only a content-free `held` entry takes its seq
       await holdUnreadable(ctx, hold, cwd, result.reason);

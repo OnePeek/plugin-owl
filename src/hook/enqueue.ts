@@ -44,7 +44,7 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
     return undefined;
   }
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
-  const hook = adapter.hookInput(ev); // drops every field but these four (AIP-J5)
+  const hook = adapter.hookInput(ev); // drops every field but these (AIP-J5)
   if (!hook) return undefined;
   const { event: name, sessionId: sid, cwd, transcriptPath: transcript } = hook;
 
@@ -54,7 +54,7 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
 
   mkdirSync(home.queueDir, { recursive: true, mode: 0o700 });
   const file = join(home.queueDir, `${sid}.jsonl`);
-  appendFileSync(file, JSON.stringify({ e: name, ts: Date.now(), cwd, tp: transcript }) + "\n", { mode: 0o600 });
+  appendFileSync(file, JSON.stringify({ e: name, ts: Date.now(), cwd, tp: transcript, ...(hook.model ? { m: hook.model } : {}) }) + "\n", { mode: 0o600 });
   chmodSync(file, 0o600);
 
   if (CLOSING.has(name)) {
