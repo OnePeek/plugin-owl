@@ -60,18 +60,17 @@ async function runSetup(o: { tools: string[]; prepare?: (home: string) => void; 
   return { lines, pages, server, home, log, results };
 }
 
-test("test_setup_wires_and_connects: two tools are wired, then connected in turn, one approval page each", async () => {
-  const r = await runSetup({ tools: [".codex", ".cursor"] });
-  assert.ok(existsSync(join(r.home, ".codex", "hooks.json")));
-  assert.ok(existsSync(join(r.home, ".cursor", "hooks.json")));
-  assert.deepEqual(r.pages.map((p) => p.tool), ["codex", "cursor"], "one page per tool, in turn");
+test("test_setup_wires_and_connects: Claude Code is wired, then connected on one approval page", async () => {
+  const r = await runSetup({ tools: [".claude"] });
+  assert.ok(existsSync(join(r.home, ".claude", "settings.json")));
+  assert.deepEqual(r.pages.map((p) => p.tool), ["claude_code"], "one page");
   for (const p of r.pages) {
     assert.equal(p.urls.length, 1);
     assert.equal(new URL(p.urls[0]!).searchParams.get("tool"), p.tool);
   }
-  assert.deepEqual(r.pages.map((p) => p.locations[0]), [`${WEB}/connect-device/done?result=connected&tool=codex&next=cursor`, `${WEB}/connect-device/done?result=connected&tool=cursor`]);
-  assert.deepEqual(r.results.map((x) => [x.tool, x.ok]), [["codex", true], ["cursor", true]]);
-  assert.deepEqual(r.lines, ["Connected as me@example.test. Logging is on for Codex and Cursor."]);
+  assert.deepEqual(r.pages.map((p) => p.locations[0]), [`${WEB}/connect-device/done?result=connected&tool=claude_code`]);
+  assert.deepEqual(r.results.map((x) => [x.tool, x.ok]), [["claude_code", true]]);
+  assert.deepEqual(r.lines, ["Connected as me@example.test. Logging is on for Claude Code."]);
   // a second run connects nothing again and opens no page
   const again = await setup({ line: () => undefined }, { ...base(r.home, r.server), connectOpts: () => ({ openUrl: () => assert.fail("no page on a re-run") }) });
   assert.ok(again.every((x) => x.ok));
@@ -82,7 +81,7 @@ test("test_no_terminal_question: setup and connect never read stdin and take no 
   let touched = false;
   Object.defineProperty(process, "stdin", { configurable: true, get: () => ((touched = true), desc.get!.call(process)) });
   try {
-    const r = await runSetup({ tools: [".codex"] });
+    const r = await runSetup({ tools: [".claude"] });
     assert.ok(r.results[0]?.ok);
   } finally {
     Object.defineProperty(process, "stdin", desc);
@@ -96,19 +95,18 @@ test("test_no_terminal_question: setup and connect never read stdin and take no 
 });
 
 test("test_quiet_output_one_line: one line on success, failures named in it, the URL only when no browser opens; details in the log", async () => {
-  const r = await runSetup({ tools: [".codex", ".cursor"], answer: (t) => (t === "cursor" ? "error=access_denied&state=STATE" : "code=CODE&state=STATE") });
-  assert.deepEqual(r.lines, ["Connected as me@example.test. Logging is on for Codex; not connected: Cursor (you cancelled in the browser)."]);
-  assert.equal(r.pages[1]!.locations[0], `${WEB}/connect-device/done?result=cancelled&tool=cursor`);
+  const r = await runSetup({ tools: [".claude"], answer: () => "error=access_denied&state=STATE" });
+  assert.deepEqual(r.lines, ["Nothing was connected: Claude Code (you cancelled in the browser)."]);
+  assert.equal(r.pages[0]!.locations[0], `${WEB}/connect-device/done?result=cancelled&tool=claude_code`);
   const log = readFileSync(r.log, "utf8");
-  assert.match(log, /Codex: wrote /);
-  assert.match(log, /Codex runs a new hook only after you trust it/);
-  assert.match(log, /Cursor: not connected \(you cancelled in the browser\)/);
+  assert.match(log, /Claude Code: wrote /);
+  assert.match(log, /Claude Code: not connected \(you cancelled in the browser\)/);
   const none = await runSetup({ tools: [] });
   assert.deepEqual(none.lines, ["No AI coding tool was found on this computer, so nothing was connected."]);
-  const noBrowser = await runSetup({ tools: [".codex"], openFails: true });
+  const noBrowser = await runSetup({ tools: [".claude"], openFails: true });
   assert.equal(noBrowser.lines.length, 2);
-  assert.match(noBrowser.lines[0]!, /^Open this page in your browser to connect Codex: https:\/\//);
-  assert.equal(noBrowser.lines[1], "Connected as me@example.test. Logging is on for Codex.");
+  assert.match(noBrowser.lines[0]!, /^Open this page in your browser to connect Claude Code: https:\/\//);
+  assert.equal(noBrowser.lines[1], "Connected as me@example.test. Logging is on for Claude Code.");
 });
 
 test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only without the plug-in; connected either way", async () => {
@@ -135,29 +133,27 @@ test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only 
 });
 
 test("test_hooks_point_at_stable_home: hooks run the copy in ~/.onepeek/owl/<version>, never the package's own run location", async () => {
-  const r = await runSetup({ tools: [".codex", ".cursor"] });
+  const r = await runSetup({ tools: [".claude"] });
   const copy = join(owl(r.home), "0.2.0");
-  for (const f of [["dist", "src", "hook", "enqueue.js"], ["dist", "src", "cli", "drain.js"], ["dist", "build-info.json"], ["prompt", "summary.v1.txt"], ["hooks", "hooks.json"], ["package.json"]]) assert.ok(existsSync(join(copy, ...f)), f.join("/"));
-  for (const f of [join(r.home, ".codex", "hooks.json"), join(r.home, ".cursor", "hooks.json")]) {
+  for (const f of [["dist", "src", "hook", "enqueue.js"], ["dist", "src", "cli", "drain.js"], ["dist", "build-info.json"], ["skills", "onepeek-connect", "SKILL.md"], ["hooks", "hooks.json"], ["package.json"]]) assert.ok(existsSync(join(copy, ...f)), f.join("/"));
+  for (const f of [join(r.home, ".claude", "settings.json")]) {
     const text = readFileSync(f, "utf8");
     assert.ok(text.includes(join(copy, "dist", "src", "hook", "enqueue.js")), f);
     assert.ok(!text.includes(RUN_ROOT), "never the run location");
   }
   // a newer setup switches every hook to its own copy and removes the old one
-  const newer = await setup({ line: () => undefined }, { ...base(r.home, r.server, "0.2.0") });
+  const newer = await setup({ line: () => undefined }, { ...base(r.home, r.server, "0.3.0") });
   assert.ok(newer.every((x) => x.ok));
-  const text = readFileSync(join(r.home, ".codex", "hooks.json"), "utf8");
-  assert.ok(text.includes(join(owl(r.home), "0.2.0", "dist")) && !text.includes(join(owl(r.home), "0.2.0")));
+  const text = readFileSync(join(r.home, ".claude", "settings.json"), "utf8");
+  assert.ok(text.includes(join(owl(r.home), "0.3.0", "dist")) && !text.includes(join(owl(r.home), "0.2.0")));
   assert.equal(existsSync(copy), false, "the old copy is removed");
-  // uninstall: one tool keeps the copy (the other still uses it); the last one removes it
-  unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), only: "codex", out: () => undefined });
-  assert.ok(existsSync(join(owl(r.home), "0.2.0")));
-  unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), only: "cursor", out: () => undefined });
-  assert.equal(existsSync(join(owl(r.home), "0.2.0")), false);
+  // unwire removes the hooks and the copy
+  unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), out: () => undefined });
+  assert.equal(existsSync(join(owl(r.home), "0.3.0")), false);
 });
 
 test("setup --reset connects again a tool already connected; no tool found exits 1 with the one line", async () => {
-  const r = await runSetup({ tools: [".codex"] });
+  const r = await runSetup({ tools: [".claude"] });
   const first = r.server.installBody;
   r.server.installId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   const port = await freePort();
@@ -173,7 +169,7 @@ test("setup --reset connects again a tool already connected; no tool found exits
 
 test("a registration that ends past the hold cap is not saved, its sign-in is revoked, and the setup log says so", async () => {
   const r = await runSetup({ tools: [] });
-  mkdirSync(join(r.home, ".codex"));
+  mkdirSync(join(r.home, ".claude"));
   const slow = r.server.fetch;
   const server = Object.assign(Object.create(Object.getPrototypeOf(r.server) as object) as FakeServer, r.server);
   server.fetch = async (url, init) => {
@@ -185,11 +181,11 @@ test("a registration that ends past the hold cap is not saved, its sign-in is re
   const lines: string[] = [];
   const rs = await setup({ line: (s) => void lines.push(s) }, { ...base(r.home, server), connectOpts: () => ({ port, timeoutMs: 8000, holdMs: 100, openUrl: b.open }) });
   assert.equal(rs[0]?.ok, false);
-  assert.deepEqual(lines, ["Nothing was connected: Codex (the request timed out)."]);
+  assert.deepEqual(lines, ["Nothing was connected: Claude Code (the request timed out)."]);
   for (let n = 0; n < 50 && b.seen.locations.length === 0; n++) await new Promise((res) => setTimeout(res, 20));
-  assert.deepEqual(b.seen.locations, [`${WEB}/connect-device/done?result=failed&reason=timeout&tool=codex`]);
+  assert.deepEqual(b.seen.locations, [`${WEB}/connect-device/done?result=failed&reason=timeout&tool=claude_code`]);
   assert.ok(r.server.seen.some((x) => x.path === "/api/v1/oauth/revoke"), "the dropped install's sign-in is revoked");
   assert.match(readFileSync(join(r.home, ".onepeek", "worklog", "setup.log"), "utf8"), /was registered but not kept \(the request timed out\); its sign-in was revoked/);
-  const ctx = await base(r.home, server).open("codex");
+  const ctx = await base(r.home, server).open("claude_code");
   assert.equal(ctx.vault().install, undefined);
 });

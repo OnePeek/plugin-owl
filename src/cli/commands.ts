@@ -16,6 +16,7 @@ import { withLock } from "./lock.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
 import { dropUnsent } from "../state/migrate.js";
+import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
@@ -81,11 +82,6 @@ const ANSWER_EVERY_MS = 100;
 /** 30 looks, 100 ms apart (looks, not clock time: a laptop that slept has not given the run time to answer). */
 const ASK_LOOKS = 30;
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
-/** A run can write a question file while the folder goes (ENOTEMPTY): Node then tries again. */
-function removeDir(d: string): void {
-  rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 });
-}
 
 const ENDED = ".ended";
 /** Why a run ended without an install, for a connect that waited for it: only one of our own fixed phrases is shown. */

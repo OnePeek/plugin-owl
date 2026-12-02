@@ -30,12 +30,11 @@ const signedEvents = (env: Env) => env.ctx.spool.events().events.filter((e) => e
 
 test("test_five_parallel_sessions_strict_seq", async () => {
   const env = await makeEnv();
-  for (let i = 0; i < 5; i++) await env.add("p" + i);
   const http = await serveFake(env.server);
   try {
     const script = join(repoRoot(), "dist", "tests", "helpers", "helper-proc.js");
     const args = [env.ctx.paths.root, env.ctx.toolHome, http.base, String(env.clock.now), String(env.clock.now + 11 * MIN)];
-    // five REAL helper processes started together, each ingesting and then sending (AIP-D10: one lock per person)
+    // five REAL helper processes started together, each adding a draft and then sending (AIP-D10: one lock per person)
     const runs = await Promise.all(
       [0, 1, 2, 3, 4].map(
         () =>

@@ -4,11 +4,12 @@
 import { rmSync } from "node:fs";
 import type { Event, Spool } from "../spool/index.js";
 import type { Paths } from "../paths.js";
+import { removeDir } from "./remove.js";
 import { readJson, writeJsonPrivate } from "./store.js";
 
 /** The old files that need no key. Safe before sign-in. */
 export function wipeOldFiles(paths: Paths): void {
-  for (const d of [paths.queueDir, paths.workDir]) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  for (const d of [paths.queueDir, paths.workDir]) removeDir(d);
   rmSync(paths.consentFile, { force: true });
 }
 

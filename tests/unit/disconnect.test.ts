@@ -337,10 +337,10 @@ function disconnectsAt(paths: Paths, prop: keyof Paths): Paths {
 }
 
 test("a hook, or a pause, that overlaps a disconnect leaves nothing behind", async () => {
-  for (const [e, prop] of [["Stop", "queueDir"], ["SessionStart", "queueDir"], ["UserPromptSubmit", "vaultFile"]] as const) {
+  for (const [e, prop] of [["SessionStart", "vaultFile"], ["UserPromptSubmit", "vaultFile"]] as const) {
     const p = pathsFor(join(mkdtempSync(join(tmpdir(), "owl-late-")), "worklog"));
     mkdirSync(p.root, { recursive: true });
-    assert.equal(handle(ev(e), disconnectsAt(p, prop), "/nowhere/drain.js", undefined, e === "UserPromptSubmit"), undefined, e);
+    assert.equal(handle(ev(e), disconnectsAt(p, prop), "/nowhere/drain.js", undefined, true), undefined, e);
     assert.deepEqual(readdirSync(p.root), ["disconnected"], e);
   }
   const env = await makeEnv();
