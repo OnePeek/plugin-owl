@@ -120,7 +120,7 @@ test("server 422: record becomes a held gap at the same seq and later drafts are
 test("five parallel helpers in one process keep strict seq and the install unblocked", async () => {
   const env = await makeEnv({ summariser: async () => GOOD });
   for (let i = 0; i < 5; i++) env.addSession("p" + i, sampleTranscript());
-  const others = await Promise.all([0, 1, 2, 3, 4].map(() => openCtx({ paths: env.ctx.paths, now: () => env.clock.now, fetchImpl: env.server.fetch, claudeConfigDir: env.ctx.claudeConfigDir, ...NO_OS_STORE, summariser: async () => GOOD, info: env.ctx.info })));
+  const others = await Promise.all([0, 1, 2, 3, 4].map(() => openCtx({ paths: env.ctx.paths, now: () => env.clock.now, fetchImpl: env.server.fetch, toolHome: env.ctx.toolHome, ...NO_OS_STORE, summariser: async () => GOOD, info: env.ctx.info })));
   await Promise.all(others.map((c) => ingest(c)));
   env.clock.now += 11 * MIN;
   env.ctx.saveVault({ ...env.ctx.vault(), access_expires_at: 0 }); // every helper needs a fresh token
@@ -133,12 +133,14 @@ test("five parallel helpers in one process keep strict seq and the install unblo
 
 test("test_crash_sweep_recovers_exactly_once", async () => {
   const env = await makeEnv({ summariser: async () => GOOD });
-  const tp = join(env.ctx.claudeConfigDir, "projects", "p", "crash.jsonl");
+  const tp = join(env.ctx.toolHome, "projects", "p", "crash.jsonl");
   writeFileSync(tp, sampleTranscript());
   mkdirSync(env.ctx.paths.queueDir, { recursive: true });
   writeFileSync(join(env.ctx.paths.queueDir, "crash.jsonl"), JSON.stringify({ e: "Stop", ts: env.clock.now, cwd: "/work/shop", tp }) + "\n");
   assert.equal((await ingest(env.ctx)).processed, 0); // still running: no SessionEnd, not idle
-  env.clock.now += 31 * MIN; // idle: the next SessionStart sweep recovers it
+  env.clock.now += 31 * MIN; // quiet, but a tool with a session-end hook is not swept after the short idle wait
+  assert.equal((await ingest(env.ctx)).processed, 0);
+  env.clock.now += 6 * 60 * MIN; // idle past the long wait: the next SessionStart sweep recovers it
   assert.equal((await ingest(env.ctx)).processed, 1);
   assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(env.ctx.spool.items().length, 1);

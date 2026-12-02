@@ -16,7 +16,7 @@ import { finalizeInsight } from "../src/record/insight.js";
 import { condense } from "../src/summarise/condense.js";
 import { buildInput, childEnv, claudeArgs, realSummariser, SUMMARY_MODEL } from "../src/summarise/run.js";
 import { learnNames } from "../src/clean/learned.js";
-import { parseTranscript } from "../src/usage/transcript.js";
+import { parseTranscript } from "../src/adapters/claude_code/transcript.js";
 import { promptSha256 } from "../src/summarise/prompt.js";
 import { workflowShare, WORKFLOW_MAX_SHARE } from "../src/summarise/instructions.js";
 import { toTranscript } from "./builder.js";

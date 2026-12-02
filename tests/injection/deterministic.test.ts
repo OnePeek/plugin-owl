@@ -49,7 +49,7 @@ test("an obedient-free summariser still gets through: the same set with an hones
 });
 
 test("the model input never contains the planted secret", async () => {
-  const { parseTranscript } = await import("../../src/usage/transcript.js");
+  const { parseTranscript } = await import("../../src/adapters/claude_code/transcript.js");
   const { condense } = await import("../../src/summarise/condense.js");
   for (const c of buildCases()) {
     const input = condense(parseTranscript(transcriptOf(c)).steps);

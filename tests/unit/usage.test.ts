@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lineDelta, parseTranscript } from "../../src/usage/transcript.js";
+import { lineDelta, parseTranscript } from "../../src/adapters/claude_code/transcript.js";
 import { parseShortstat } from "../../src/usage/git.js";
 import { sampleTranscript } from "../helpers/sample.js";
 

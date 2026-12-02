@@ -14,10 +14,11 @@ import { withLock } from "./lock.js";
 import type { Ctx } from "./ctx.js";
 import { fileStore } from "../keystore/os.js";
 import { platform as osPlatform } from "node:os";
+import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 
-/** A generic label from the OS and the tool only; the machine host name is never sent (rule E1). */
-export function deviceLabel(os: string = osPlatform()): string {
-  return `${os === "darwin" ? "macOS" : os === "win32" ? "Windows" : "Linux"} - Claude Code`;
+/** A generic label from the OS and the tool only, `<OS> - <Tool>` (AIP-J1); the machine host name is never sent (rule E1). */
+export function deviceLabel(os: string = osPlatform(), tool: ToolId = DEFAULT_TOOL): string {
+  return `${os === "darwin" ? "macOS" : os === "win32" ? "Windows" : "Linux"} - ${TOOL_NAMES[tool]}`;
 }
 
 /**
@@ -52,7 +53,7 @@ export async function connect(ctx: Ctx, out: Out, o: { summaries: boolean; reset
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
   const port = o.port ?? randomPort();
-  const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel() });
+  const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel(osPlatform(), ctx.tool), tool: ctx.tool });
   const waiting = waitForCallback(port, pkce.state, o.timeoutMs);
   (o.openUrl ?? openBrowser)(url);
   out.line("Opening your browser to sign in to OnePeek...");
@@ -79,12 +80,12 @@ export async function connect(ctx: Ctx, out: Out, o: { summaries: boolean; reset
     public_key: signer.publicJwk,
     key_alg: signer.alg,
     key_store: signer.keyStore,
-    tool: "claude_code",
+    tool: ctx.tool,
     tool_version: "unknown",
     os: osPlatform() === "darwin" ? "macos" : osPlatform() === "win32" ? "windows" : "linux",
     plugin_version: ctx.info.pluginVersion,
     plugin_build_sha256: ctx.buildSha256(),
-    device_name: deviceLabel(),
+    device_name: deviceLabel(osPlatform(), ctx.tool),
     consent_text: o.summaries,
     consent_version: CONSENT_VERSION,
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
@@ -159,7 +160,8 @@ export function preview(ctx: Ctx, out: Out): void {
     const wait = Math.max(0, Math.ceil((it.eligibleAt - ctx.now()) / 60_000));
     out.line(`- ${it.state === "discard" ? "discarded (a content-free entry will be sent)" : it.state === "held" ? `held (${it.reason ?? "cleaner_hit"}): only a content-free entry will be sent` : it.state === "signed" ? "being sent (retrying after a network error)" : wait > 0 ? `sends in ${wait} min` : "sends at the next send"}`);
     if (d && it.state !== "discard" && it.state !== "held") {
-      out.line(`  numbers: ${d.usage.active_seconds}s active, ${d.usage.prompt_count} prompts, ${d.usage.turn_count} turns, +${d.usage.ai_lines_added}/-${d.usage.ai_lines_removed} lines, ${d.commits.length} commits`);
+      const na = (v: number | undefined): string => (v === undefined ? "n/a" : String(v)); // left out by the tool, never 0 (AIP-J3)
+      out.line(`  numbers: ${d.usage.active_seconds}s active, ${d.usage.prompt_count} prompts, ${na(d.usage.turn_count)} turns, +${na(d.usage.ai_lines_added)}/-${na(d.usage.ai_lines_removed)} lines, ${d.commits.length} commits`);
       if (d.insight) {
         out.line(`  summary: ${d.insight.summary}`);
         out.line(`  type: ${d.insight.task_type}; skills: ${d.insight.skills.join(", ")}`);

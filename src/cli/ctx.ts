@@ -3,12 +3,15 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { buildInfo, type BuildInfo } from "../config.js";
-import { openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
+import { ACCOUNT, openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
 import { readVault, writeVault, type Vault } from "../keystore/vault.js";
 import { defaultPaths, type Paths } from "../paths.js";
+import { adapterFor } from "../adapters/index.js";
+import { DEFAULT_TOOL, type Adapter, type ToolId } from "../adapters/types.js";
 import { generateSoftwareKey, softwareSigner, type Signer } from "../sign/keys.js";
 import { Spool } from "../spool/index.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
+import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import type { FetchLike } from "../send/http.js";
 import { realSummariser, type Summariser } from "../summarise/run.js";
 
@@ -40,7 +43,11 @@ export interface Ctx {
   now: () => number;
   fetchImpl?: FetchLike;
   summariser: Summariser;
-  claudeConfigDir: string;
+  /** The tool this install collects from (decision 196) and its adapter. */
+  tool: ToolId;
+  adapter: Adapter;
+  /** The tool's own user-level folder, where its session logs live. */
+  toolHome: string;
   /** Test seam: a signer built from the vault; the real one is derived from the stored key. */
   vault(): Vault;
   saveVault(v: Vault): void;
@@ -52,9 +59,14 @@ export interface Ctx {
   buildSha256(): string;
 }
 
-export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchImpl" | "summariser" | "claudeConfigDir" | "info">> & { platform?: NodeJS.Platform; exec?: Exec } = {}): Promise<Ctx> {
-  const paths = over.paths ?? defaultPaths();
-  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec);
+export class ToolNotShipped extends Error {}
+
+export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchImpl" | "summariser" | "toolHome" | "info" | "tool">> & { platform?: NodeJS.Platform; exec?: Exec } = {}): Promise<Ctx> {
+  const tool = over.tool ?? DEFAULT_TOOL;
+  const adapter = adapterFor(tool);
+  if (!adapter) throw new ToolNotShipped(tool);
+  const paths = over.paths ?? defaultPaths(tool);
+  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec, tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`);
   let sha: string | undefined;
   const c: Ctx = {
     paths,
@@ -66,7 +78,9 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
     now: over.now ?? Date.now,
     ...(over.fetchImpl ? { fetchImpl: over.fetchImpl } : {}),
     summariser: over.summariser ?? realSummariser(paths.workDir),
-    claudeConfigDir: over.claudeConfigDir ?? (process.env["CLAUDE_CONFIG_DIR"] || join(process.env["HOME"] ?? "", ".claude")),
+    tool,
+    adapter,
+    toolHome: over.toolHome ?? adapter.defaultHome(pickEnv(TOOL_HOME_ENV)),
     vault: () => readVault(paths.vaultFile, key),
     saveVault: (v) => writeVault(paths.vaultFile, key, v),
     signer: () => {

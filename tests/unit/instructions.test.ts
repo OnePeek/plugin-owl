@@ -5,7 +5,7 @@ import { toTranscript, type SessionSpec } from "../../evals/builder.js";
 import { claudeArgs } from "../../src/summarise/run.js";
 import { condense } from "../../src/summarise/condense.js";
 import { dropInstructionText, isInstructionFile, refusedBeforeRun, stripContextBlocks, workflowShare, WORKFLOW_MAX_SHARE } from "../../src/summarise/instructions.js";
-import { parseTranscript } from "../../src/usage/transcript.js";
+import { parseTranscript } from "../../src/adapters/claude_code/transcript.js";
 
 // The shape of the E2E sessions: the session's assistant followed a workspace CLAUDE.md and talked about it.
 const spec: SessionSpec = {

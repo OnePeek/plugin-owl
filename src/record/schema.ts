@@ -1,7 +1,8 @@
 // The `Record` of contracts/openapi/ai-plugin.yaml as types plus a strict validator (allow-list: any unknown field fails).
 // The validator mirrors the server's field codes so a record that would be rejected is never sent (AIP-E3).
 import type { Commit } from "../usage/git.js";
-import type { Usage } from "../usage/transcript.js";
+import { GIVES_EVERY_FIELD, isToolId, type ToolId } from "../adapters/types.js";
+import { OPTIONAL_FIELDS, type Usage } from "../usage/types.js";
 import type { Insight } from "./insight.js";
 import type { KeyStoreKind } from "../sign/keys.js";
 
@@ -18,7 +19,7 @@ export interface Record_ {
   plugin_version: string;
   plugin_build_sha256: string;
   prompt_sha256: string;
-  tool: "claude_code";
+  tool: ToolId;
   tool_version: string;
   session_ref?: string;
   /** Gap entries only: why the record at this seq was not sent. A code, never a value. */
@@ -73,7 +74,7 @@ export function validateRecord(r: unknown): FieldCode[] {
   str(r["plugin_version"], "plugin_version", /^.+$/, 32);
   str(r["plugin_build_sha256"], "plugin_build_sha256", HEX64, 64);
   str(r["prompt_sha256"], "prompt_sha256", HEX64, 64);
-  if (r["tool"] !== "claude_code") bad("tool", "enum");
+  if (!isToolId(r["tool"])) bad("tool", "enum");
   str(r["tool_version"], "tool_version", /^.+$/, 32);
   if (r["session_ref"] !== undefined) str(r["session_ref"], "session_ref", UUID, 36);
 
@@ -90,21 +91,41 @@ export function validateRecord(r: unknown): FieldCode[] {
   const u = r["usage"];
   if (!isObj(u)) bad("usage", "required");
   else {
-    exact(u, ["started_at_device", "ended_at_device", "active_seconds", "prompt_count", "turn_count", "ai_lines_added", "ai_lines_removed", "tool_calls", "models", "tests", "builds", "subagents_used"], "usage.");
+    exact(u, ["started_at_device", "ended_at_device", "active_seconds", "prompt_count", "turn_count", "ai_lines_added", "ai_lines_removed", "tool_calls", "models", "tests", "builds", "subagents_used", "unsupported"], "usage.");
     str(u["started_at_device"], "usage.started_at_device", TS, 30);
     str(u["ended_at_device"], "usage.ended_at_device", TS, 30);
     int(u["active_seconds"], "usage.active_seconds", 0, 86400);
     int(u["prompt_count"], "usage.prompt_count", 0, 100000);
-    int(u["turn_count"], "usage.turn_count", 0, 100000);
-    int(u["ai_lines_added"], "usage.ai_lines_added", 0, 10_000_000);
-    int(u["ai_lines_removed"], "usage.ai_lines_removed", 0, 10_000_000);
-    int(u["subagents_used"], "usage.subagents_used", 0, 10000);
+    // contract `Usage.unsupported` (decision 196): every optional field left out is named there, and every field named there
+    // is left out; a tool that gives every field never sends it
+    const named = new Set<string>();
+    const un = u["unsupported"];
+    if (un !== undefined) {
+      if (GIVES_EVERY_FIELD.includes(r["tool"] as ToolId)) bad("usage.unsupported", "forbidden_field");
+      else if (!Array.isArray(un)) bad("usage.unsupported", "type");
+      else if (un.length < 1 || un.length > OPTIONAL_FIELDS.length) bad("usage.unsupported", un.length < 1 ? "range" : "too_many");
+      else
+        un.forEach((f: unknown, i: number) => {
+          if (typeof f !== "string" || !(OPTIONAL_FIELDS as readonly string[]).includes(f) || named.has(f)) bad(`usage.unsupported.${i}`, "enum");
+          else named.add(f);
+        });
+    }
+    for (const f of OPTIONAL_FIELDS) {
+      if (u[f] === undefined && !named.has(f)) bad(`usage.${f}`, "required");
+      if (u[f] !== undefined && named.has(f)) bad(`usage.${f}`, "forbidden_field");
+    }
+    if (u["turn_count"] !== undefined) int(u["turn_count"], "usage.turn_count", 0, 100000);
+    if (u["ai_lines_added"] !== undefined) int(u["ai_lines_added"], "usage.ai_lines_added", 0, 10_000_000);
+    if (u["ai_lines_removed"] !== undefined) int(u["ai_lines_removed"], "usage.ai_lines_removed", 0, 10_000_000);
+    if (u["subagents_used"] !== undefined) int(u["subagents_used"], "usage.subagents_used", 0, 10000);
     if (!isObj(u["tool_calls"])) bad("usage.tool_calls", "type");
     else {
       exact(u["tool_calls"], TOOLS, "usage.tool_calls.");
       for (const [k, v] of Object.entries(u["tool_calls"])) int(v, `usage.tool_calls.${k}`, 0, Number.MAX_SAFE_INTEGER);
     }
-    if (!Array.isArray(u["models"])) bad("usage.models", "type");
+    if (u["models"] === undefined) {
+      // left out: checked against `unsupported` above
+    } else if (!Array.isArray(u["models"])) bad("usage.models", "type");
     else {
       if (u["models"].length > 8) bad("usage.models", "too_many");
       u["models"].forEach((m: unknown, i: number) => {
@@ -116,6 +137,7 @@ export function validateRecord(r: unknown): FieldCode[] {
     }
     for (const k of ["tests", "builds"]) {
       const c = u[k];
+      if (c === undefined) continue; // left out: checked against `unsupported` above
       if (!isObj(c)) bad(`usage.${k}`, "type");
       else {
         exact(c, ["runs", "passed", "failed"], `usage.${k}.`);

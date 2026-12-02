@@ -37,7 +37,7 @@ test("test_five_parallel_sessions_strict_seq", async () => {
   const http = await serveFake(env.server);
   try {
     const script = join(repoRoot(), "dist", "tests", "helpers", "helper-proc.js");
-    const args = [env.ctx.paths.root, env.ctx.claudeConfigDir, http.base, String(env.clock.now), String(env.clock.now + 11 * MIN)];
+    const args = [env.ctx.paths.root, env.ctx.toolHome, http.base, String(env.clock.now), String(env.clock.now + 11 * MIN)];
     // five REAL helper processes started together, each ingesting and then sending (AIP-D10: one lock per person)
     const runs = await Promise.all(
       [0, 1, 2, 3, 4].map(
@@ -458,14 +458,14 @@ test("key store: the background drain gets the session bus, so Linux secret-tool
 test("test_record_built_only_from_hook_events", async () => {
   const env = await makeEnv({ summariser: async () => GOOD });
   // a transcript with no hook queue entry is never read
-  writeFileSync(join(env.ctx.claudeConfigDir, "projects", "p", "nohook.jsonl"), sampleTranscript());
+  writeFileSync(join(env.ctx.toolHome, "projects", "p", "nohook.jsonl"), sampleTranscript());
   assert.equal((await ingest(env.ctx)).processed, 0);
   // events other than the four are not enqueued at all
   for (const name of ["Notification", "UserPromptSubmit", "PreToolUse", "PostToolUse"]) assert.equal(handle(JSON.stringify({ hook_event_name: name, session_id: "x1", cwd: "/w", transcript_path: "/t.jsonl" }), env.ctx.paths, "/nonexistent.js"), undefined);
   assert.equal(existsSync(join(env.ctx.paths.queueDir, "x1.jsonl")), false);
   // a queue with only Stop (session still running) builds nothing; SessionEnd builds exactly one record
   mkdirSync(env.ctx.paths.queueDir, { recursive: true });
-  const tp = join(env.ctx.claudeConfigDir, "projects", "p", "h1.jsonl");
+  const tp = join(env.ctx.toolHome, "projects", "p", "h1.jsonl");
   writeFileSync(tp, sampleTranscript());
   writeFileSync(join(env.ctx.paths.queueDir, "h1.jsonl"), JSON.stringify({ e: "Stop", ts: env.clock.now, cwd: "/work/shop", tp }) + "\n");
   assert.equal((await ingest(env.ctx)).processed, 0);
@@ -512,8 +512,8 @@ test("test_project_hook_cannot_sign", async () => {
   await ingest(env.ctx);
   assert.equal(existsSync(env.ctx.paths.spoolFile) ? readFileSync(env.ctx.paths.spoolFile, "utf8") : "", before);
   // a transcript inside the projects folder but not named after the session is refused too
-  writeFileSync(join(env.ctx.claudeConfigDir, "projects", "p", "other.jsonl"), sampleTranscript());
-  writeFileSync(join(env.ctx.paths.queueDir, "evil2.jsonl"), JSON.stringify({ e: "SessionEnd", ts: env.clock.now, cwd: "/work/shop", tp: join(env.ctx.claudeConfigDir, "projects", "p", "other.jsonl") }) + "\n");
+  writeFileSync(join(env.ctx.toolHome, "projects", "p", "other.jsonl"), sampleTranscript());
+  writeFileSync(join(env.ctx.paths.queueDir, "evil2.jsonl"), JSON.stringify({ e: "SessionEnd", ts: env.clock.now, cwd: "/work/shop", tp: join(env.ctx.toolHome, "projects", "p", "other.jsonl") }) + "\n");
   assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(signedEvents(env).length, 0);
 });

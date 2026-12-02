@@ -13,6 +13,9 @@ export const SUMMARISER_ENV = [
  * DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR to reach the login keyring), and the off switches. */
 export const DRAIN_ENV = [...SUMMARISER_ENV, "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DO_NOT_TRACK", "ONEPEEK_WORKLOG"] as const;
 
+/** What an adapter reads to find its tool's own folder (Claude Code honours CLAUDE_CONFIG_DIR). */
+export const TOOL_HOME_ENV = ["HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"] as const;
+
 /** OS key store commands (`security`, `secret-tool`, PowerShell DPAPI). */
 export const KEYSTORE_ENV = ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] as const;
 
