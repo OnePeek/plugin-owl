@@ -1,6 +1,6 @@
-// `onepeek-worklog <command>`: the ten commands of AIP-B2 and nothing else. Argument parsing is deliberately tiny: a command
+// `onepeek-owl <command>`: the ten commands of AIP-B2 and nothing else. Argument parsing is deliberately tiny: a command
 // name plus the flags `--here` and `--reset`. Anything else is refused, so no content can be typed in. The one question the
-// plug-in asks (share summaries?) is asked by the helper itself on a real terminal: never from an argument, never via the model.
+// plugin asks (share summaries?) is asked by the helper itself on a real terminal: never from an argument, never via the model.
 import { fileURLToPath } from "node:url";
 import { COMMANDS, connect, discard, preview, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
 import { createInterface } from "node:readline";
@@ -64,7 +64,7 @@ const FLAGS = new Set(["--here", "--reset"]);
 
 export function parseArgs(argv: string[]): { cmd: CommandName; here: boolean; reset: boolean } | { error: string } {
   const [name, ...rest] = argv;
-  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: onepeek-worklog <${COMMANDS.join("|")}> [--here] [--reset]` };
+  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: onepeek-owl <${COMMANDS.join("|")}> [--here] [--reset]` };
   for (const f of rest) if (!FLAGS.has(f)) return { error: `Unknown argument. This tool takes no content.` };
   return { cmd: name as CommandName, here: rest.includes("--here"), reset: rest.includes("--reset") };
 }

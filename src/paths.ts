@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-/** Every local path the plug-in uses, under one user-only root (LLD §7). `root` is injectable for tests. */
+/** Every local path the plugin uses, under one user-only root (LLD §7). `root` is injectable for tests. */
 export interface Paths {
   root: string;
   queueDir: string;

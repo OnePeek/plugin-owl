@@ -1,7 +1,7 @@
 {
-  "name": "onepeek-worklog",
+  "name": "onepeek-owl",
   "version": "0.1.0",
-  "description": "OnePeek AI work log: sends exact usage numbers and, only if you say yes, short cleaned summaries of your AI-assisted sessions. A collector only; hooks just enqueue.",
+  "description": "OnePeek Owl, the OnePeek plugin for Claude Code: sends exact usage numbers and, only if you say yes, short cleaned summaries of your AI-assisted sessions. A collector only; hooks just enqueue.",
   "author": {
     "name": "OnePeek"
   },

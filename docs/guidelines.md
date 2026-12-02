@@ -1,8 +1,8 @@
 # Coding guide: plugin-owl (v2)
 
-How code in this repo is structured and written. It applies `onepeek-docs/standards/code-guidelines.md` to the Claude Code plug-in. The spec is the LLD `onepeek-docs/architecture/lld/clients/worklog-plugin.md` and the contract `contracts/openapi/ai-plugin.yaml`. This repo is **public**: everything here can be read by anyone.
+How code in this repo is structured and written. It applies `onepeek-docs/standards/code-guidelines.md` to the Claude Code plugin. The spec is the LLD `onepeek-docs/architecture/lld/clients/worklog-plugin.md` and the contract `contracts/openapi/ai-plugin.yaml`. This repo is **public**: everything here can be read by anyone.
 
-## 1. What the plug-in does (and never does)
+## 1. What the plugin does (and never does)
 - Hooks only enqueue. A background helper (started detached by the hook) turns each finished session into one record: exact usage numbers, commit hashes with diff stats, and (only with the person's yes) a cleaned summary written by the person's own Claude Code under a fixed prompt. It signs, chains, holds 10 minutes, then sends over HTTPS.
 - It never sends source code, diffs, commands, prompts, raw replies, secrets, paths, repository or host names, emails or names. Free text exists in exactly one place: `insight`.
 - No command, skill or hook accepts content from the person. The controls are ON, OFF, PAUSE, RESUME and DISCARD, global or per project.

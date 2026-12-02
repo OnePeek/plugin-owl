@@ -133,8 +133,8 @@ export function status(ctx: Ctx, out: Out): void {
   else if (c.blocked === "expired") out.line("This device's key expired. Run /onepeek-connect to connect again.");
   else if (c.blocked === "reconnect") out.line("Sign-in expired. Run /onepeek-connect to reconnect.");
   else if (c.blocked === "needs_reset") out.line("The server and this device disagree about the record chain. Run connect with --reset.");
-  else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plug-in.");
-  else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plug-in.`);
+  else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
+  else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
   if (c.last_error && !c.blocked) out.line(`Last problem: ${c.last_error} (will retry).`);
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }

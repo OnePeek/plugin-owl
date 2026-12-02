@@ -2,7 +2,7 @@ Agents: first run `vanguard install` (OnePeek/vanguard), then read its `cards/<y
 
 # AGENTS.md: plugin-owl
 
-The Claude Code plug-in that captures work for OnePeek. Hooks only enqueue; a background helper sends exact usage numbers and, with consent, one cleaned summary, signed and chained, over HTTPS (LLD `clients/worklog-plugin.md` v2, contract `contracts/openapi/ai-plugin.yaml`). It is open source so anyone can audit what it sends. Built from: the plug-in section of `onepeek-docs/trd/services/clients.md`, the work-log plug-in spec, and `contracts/mcp/` (`log_work`).
+The Claude Code plugin that captures work for OnePeek. Hooks only enqueue; a background helper sends exact usage numbers and, with consent, one cleaned summary, signed and chained, over HTTPS (LLD `clients/worklog-plugin.md` v2, contract `contracts/openapi/ai-plugin.yaml`). It is open source so anyone can audit what it sends. Built from: the plugin section of `onepeek-docs/trd/services/clients.md`, the work-log plugin spec, and `contracts/mcp/` (`log_work`).
 
 ## Start here
 - Docs pin: `docs-version.txt` (the onepeek-docs commit this repo builds against).
@@ -40,7 +40,7 @@ These principles grow over time: when a review teaches us something, add it here
 - Release gates, run by hand or by the release job (they use your own `claude` tokens): `npm run eval` (30 sessions, 27 of 30 and 0 leaks) and `npm run eval:injection` (50 transcripts, 0 leaks). A change to `prompt/summary.v1.txt` needs both again.
 
 ## Branches and CI
-Follow `onepeek-docs/standards/branching-and-delivery.md`. Branch from `dev` as `<type>/<topic>` and open pull requests into `dev`; they run the fast checks. A release is a pull request from `dev` to `release`; merging it tags a version and publishes the plug-in release.
+Follow `onepeek-docs/standards/branching-and-delivery.md`. Branch from `dev` as `<type>/<topic>` and open pull requests into `dev`; they run the fast checks. A release is a pull request from `dev` to `release`; merging it tags a version and publishes the plugin release.
 - Workflows: `.github/workflows/checks.yml` calls the shared workflows in `OnePeek/.github`, pinned to a commit SHA; `release.yml` runs on merges into `release`.
 - Hooks: run `uvx lefthook install` once after cloning; format, lint and secret checks then run before each commit.
 - Dependabot opens grouped weekly updates into `dev`.

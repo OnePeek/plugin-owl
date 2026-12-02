@@ -488,7 +488,7 @@ test("test_record_created_within_60s", async () => {
 });
 
 test("test_managed_block_registers_nothing", () => {
-  // when managed settings block the plug-in its hooks never run; the drain alone on a never-connected device touches
+  // when managed settings block the plugin its hooks never run; the drain alone on a never-connected device touches
   // nothing: no key store, no key file, no network, no files at all
   const home = mkdtempSync(join(tmpdir(), "owl-managed-"));
   const r = spawnSync(process.execPath, [join(repoRoot(), "dist", "src", "cli", "drain.js")], { env: { PATH: process.env["PATH"] ?? "", HOME: home, USERPROFILE: home }, timeout: 20_000 });

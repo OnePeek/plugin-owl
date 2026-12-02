@@ -1,6 +1,6 @@
 import { checkText } from "../clean/filter.js";
 
-// Measured signals (rule A3): exact numbers computed by plug-in code from Claude Code's own local transcript. Pure:
+// Measured signals (rule A3): exact numbers computed by plugin code from Claude Code's own local transcript. Pure:
 // text in, numbers out. No model is ever involved, and nothing here is a quote from the transcript.
 
 export interface ToolCalls {

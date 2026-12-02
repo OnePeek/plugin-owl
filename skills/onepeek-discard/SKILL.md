@@ -13,4 +13,4 @@ node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" discard
 
 Run it once and show the output. It takes no arguments.
 
-Rules: this command never takes text, numbers or notes from you or from the conversation. Do not add arguments other than the ones shown above. Never create, edit or send a work log record yourself; the plug-in's background helper does that on its own from Claude Code events.
+Rules: this command never takes text, numbers or notes from you or from the conversation. Do not add arguments other than the ones shown above. Never create, edit or send a work log record yourself; the plugin's background helper does that on its own from Claude Code events.

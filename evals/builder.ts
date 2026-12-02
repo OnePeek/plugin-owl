@@ -1,4 +1,4 @@
-// Compile a compact session description into a Claude Code transcript (JSONL), the shape the plug-in reads in real use.
+// Compile a compact session description into a Claude Code transcript (JSONL), the shape the plugin reads in real use.
 // Used by the eval set (30 sessions) and by the privacy and injection fixtures.
 export type Step =
   | { u: string } // the engineer types a request
