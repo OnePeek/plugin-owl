@@ -2,14 +2,14 @@
 // lock -> send. Hooks only enqueue; every step here runs in the background helper (AIP-B1). Pure parts live in their own
 // modules; this file is the shell that orders them.
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { finalizeInsight } from "../record/insight.js";
 import { buildGap, buildSession, type BuildMeta } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { learnNames, readBlocklist } from "../clean/learned.js";
 import { commitsDuring } from "../usage/git.js";
-import { parseTranscript } from "../usage/transcript.js";
+import { OPTIONAL_FIELDS, type Usage } from "../usage/types.js";
 import { condense } from "../summarise/condense.js";
 import { promptSha256 } from "../summarise/prompt.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
@@ -25,7 +25,8 @@ import { isOff } from "../state/off.js";
 const HOLD_DEFAULT_S = 600;
 const AGE_DEFAULT_DAYS = 7;
 const IDLE_SWEEP_MS = 30 * 60_000;
-const MAX_TRANSCRIPT = 50 * 1024 * 1024;
+/** A tool with a session-end hook: a quiet session is far more likely still open than crashed, so wait this long. */
+const HOOK_END_SWEEP_MS = 6 * 60 * 60_000;
 const BATCH_BYTES = 60_000;
 const TOKEN_SLACK_MS = 60_000;
 
@@ -34,24 +35,8 @@ interface QueueLine {
   ts: number;
   cwd: string;
   tp: string;
-}
-
-/**
- * AIP-H2.8: only a transcript inside Claude Code's own projects folder is read, only once per session, and only the one
- * named after the session (`<session_id>.jsonl`, as Claude Code names it). Limit, stated honestly: code that runs as the
- * person can write into that folder or start the hook with its own CLAUDE_CONFIG_DIR, so this narrows the path, it does
- * not make a crafted transcript impossible (LLD §11 accepted risk: a prompt-injected session has the person's powers).
- */
-export function transcriptAllowed(path: string, configDir: string, sessionId?: string): boolean {
-  try {
-    if (!path.endsWith(".jsonl")) return false;
-    if (sessionId !== undefined && basename(path) !== `${sessionId}.jsonl`) return false;
-    const real = realpathSync(path);
-    const root = realpathSync(join(configDir, "projects")) + sep;
-    return real.startsWith(root) && statSync(real).size <= MAX_TRANSCRIPT;
-  } catch {
-    return false;
-  }
+  /** The model the hook named (adapter-cleaned), when the tool's log names none. */
+  m?: string;
 }
 
 export interface IngestReport {
@@ -89,8 +74,8 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     });
     if (lines.length === 0) continue;
     const last = lines[lines.length - 1] as QueueLine;
-    const ended = lines.some((l) => l.e === "SessionEnd");
-    const idle = ctx.now() - last.ts > IDLE_SWEEP_MS;
+    const ended = lines.some((l) => l.e === "end" || l.e === "SessionEnd"); // "SessionEnd": a queue line from before decision 196
+    const idle = ctx.now() - last.ts > (ctx.adapter.sessionEndHook ? HOOK_END_SWEEP_MS : IDLE_SWEEP_MS);
     if (!ended && !idle) continue; // still running
     const withTp = [...lines].reverse().find((l) => l.tp !== "");
     const cwd = [...lines].reverse().find((l) => l.cwd !== "")?.cwd ?? "";
@@ -100,11 +85,23 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     } catch {
       continue;
     }
-    if (!withTp || !captureAllowed(readState(ctx.paths.stateFile), projectKey(cwd)) || !transcriptAllowed(withTp.tp, ctx.claudeConfigDir, f.replace(/\.jsonl$/, ""))) {
+    const sessionId = f.replace(/\.jsonl$/, "");
+    const logPath = withTp?.tp ?? ctx.adapter.locateLog(ctx.toolHome, sessionId);
+    // AIP-H2.8: only the tool's own log for this session is read, and only once
+    if (!logPath || !captureAllowed(readState(ctx.paths.stateFile), projectKey(cwd)) || !ctx.adapter.logAllowed(logPath, ctx.toolHome, sessionId)) {
       rep.skipped++;
       continue;
     }
-    const parsed = parseTranscript(readFileSync(withTp.tp, "utf8"));
+    const hooks = lines.filter((l) => Number.isFinite(l.ts)).map((l) => ({ event: l.e, ts: l.ts, ...(typeof l.m === "string" ? { model: l.m } : {}) }));
+    const result = ctx.adapter.parse(readFileSync(logPath, "utf8"), hooks);
+    if (!result.ok) {
+      // AIP-J4: a log format the adapter does not know is never guessed at; only a content-free `held` entry takes its seq
+      await holdUnreadable(ctx, hold, cwd, result.reason);
+      rep.processed++;
+      rep.held++;
+      continue;
+    }
+    const parsed = result.parsed;
     if (!parsed.usage || parsed.usage.prompt_count === 0) {
       rep.skipped++;
       continue;
@@ -112,7 +109,8 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     const commits = await commitsDuring(cwd, parsed.usage.started_at_device, parsed.usage.ended_at_device);
     let insight;
     let holdReason: string | undefined;
-    const wantsText = ctx.consent()?.summaries === true && ctx.controls().summaries_consent !== false;
+    // AIP-J7: only a tool with a tool-free headless mode writes summary text; every other tool sends usage only
+    const wantsText = ctx.adapter.writesSummary && ctx.consent()?.summaries === true && ctx.controls().summaries_consent !== false;
     if (wantsText) {
       const names = await learnNames(cwd, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")));
       const input = condense(parsed.steps);
@@ -142,8 +140,23 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
   return rep;
 }
 
+/**
+ * A session whose log could not be read (AIP-J4). The spool keeps a draft for every item, so this one carries a draft that
+ * holds no measured value: it is `held` from the start and only the content-free gap entry is ever signed for it.
+ */
+async function holdUnreadable(ctx: Ctx, hold: number, cwd: string, reason: string): Promise<void> {
+  const now = ctx.now();
+  const at = new Date(now).toISOString();
+  const usage: Usage = { started_at_device: at, ended_at_device: at, active_seconds: 0, prompt_count: 0, tool_calls: { read: 0, edit: 0, write: 0, shell: 0, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 }, unsupported: [...OPTIONAL_FIELDS] };
+  const draft = { session_ref: randomUUID(), created_at_device: at, tool_version: "unknown", usage, commits: [] };
+  await withLock(ctx.paths.lockFile, () => {
+    ctx.spool.append({ t: "pending", id: draft.session_ref, at: now, eligible_at: now + hold, draft, project: projectKey(cwd) });
+    ctx.spool.append({ t: "held", id: draft.session_ref, at: now, reason });
+  });
+}
+
 function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv: string): BuildMeta {
-  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), prompt_sha256: promptSha256(), tool_version: tv.slice(0, 32) };
+  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), prompt_sha256: promptSha256(), tool_version: tv.slice(0, 32) };
 }
 
 export type SendOutcome = "idle" | "sent" | "wait" | "stopped";

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { condense } from "../../src/summarise/condense.js";
 import { finalizeInsight } from "../../src/record/insight.js";
 import { promptSha256, SYSTEM_PROMPT, TASK_TYPES } from "../../src/summarise/prompt.js";
-import { parseTranscript } from "../../src/usage/transcript.js";
+import { parseTranscript } from "../../src/adapters/claude_code/transcript.js";
 import { toTranscript } from "../../evals/builder.js";
 import { combine, deterministic, loadSessions, parseJudge } from "../../evals/judge.js";
 import { repoRoot } from "../helpers/paths.js";
@@ -36,7 +36,7 @@ test("AIP-I1: 30 sessions, 3 of each task type", () => {
 test("every session parses into a realistic transcript with usage numbers", () => {
   for (const s of sessions) {
     const p = parseTranscript(toTranscript(s));
-    assert.ok(p.usage && p.usage.prompt_count >= 1 && p.usage.turn_count >= 3, s.id);
+    assert.ok(p.usage && p.usage.prompt_count >= 1 && (p.usage.turn_count ?? 0) >= 3, s.id);
     assert.ok(condense(p.steps).text.length > 300, s.id);
     assert.equal(s.reference.task_type, s.type, s.id);
   }

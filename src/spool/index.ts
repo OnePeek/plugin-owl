@@ -7,7 +7,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "
 import { dirname } from "node:path";
 import { open, seal } from "../keystore/crypto.js";
 import type { Commit } from "../usage/git.js";
-import type { Usage } from "../usage/transcript.js";
+import type { Usage } from "../usage/types.js";
 import type { Insight } from "../record/insight.js";
 import type { SignedRecord } from "../sign/chain.js";
 

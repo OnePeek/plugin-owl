@@ -33,7 +33,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
     paths: pathsFor(join(dir, "worklog")),
     now: () => clock.now,
     fetchImpl: server.fetch,
-    claudeConfigDir: cfg,
+    toolHome: cfg,
     ...NO_OS_STORE,
     ...(o.summariser ? { summariser: o.summariser } : { summariser: async () => undefined }),
     info: { env: "prod", apiBase: server.base, pluginVersion: "0.1.0" },

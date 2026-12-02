@@ -8,7 +8,7 @@ The Claude Code plugin that captures work for OnePeek. Hooks only enqueue; a bac
 - Docs pin: `docs-version.txt` (the onepeek-docs commit this repo builds against).
 - Layout:
   - `hooks/`: hook registration (enqueue only); `skills/onepeek-*`: the person-only commands.
-  - `src/`: hook, usage, summarise, clean, record, sign, keystore, spool, auth, send (the only network module), cli, state (LLD v2 §5); `prompt/summary.v1.txt` is the fixed summary prompt.
+  - `src/`: hook, usage, summarise, clean, record, sign, keystore, spool, auth, send (the only network module), cli, state (LLD v2 §5); `src/adapters/<tool>/` is the only place that knows a tool (hook input, session log, usage; decision 196, AIP-J); `prompt/summary.v1.txt` is the fixed summary prompt.
   - `evals/`: the 30 sessions, the judge and the runner. `tests/`: unit, privacy, injection (50 transcripts), latency and eval-harness proofs that no source code, file content or secret leaves the device.
 
 1. **Read this file.**

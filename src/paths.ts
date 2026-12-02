@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_TOOL, type ToolId } from "./adapters/types.js";
 
 /** Every local path the plugin uses, under one user-only root (LLD §7). `root` is injectable for tests. */
 export interface Paths {
@@ -15,9 +16,11 @@ export interface Paths {
   workDir: string;
   /** Which master-key store this device chose at first use (never a secret). */
   keyStoreFile: string;
+  /** AIP-C1: the one flag file that turns every tool's capture off (`~/.onepeek/worklog/off`), whichever root this is. */
+  sharedOffFile: string;
 }
 
-export function pathsFor(root: string): Paths {
+export function pathsFor(root: string, sharedOffFile: string = join(root, "off")): Paths {
   return {
     root,
     queueDir: join(root, "queue"),
@@ -30,9 +33,15 @@ export function pathsFor(root: string): Paths {
     lockFile: join(root, "helper.lock"),
     workDir: join(root, "work"),
     keyStoreFile: join(root, "keystore.json"),
+    sharedOffFile,
   };
 }
 
-export function defaultPaths(): Paths {
-  return pathsFor(join(homedir(), ".onepeek", "worklog"));
+/**
+ * One install is one tool on one device (decision 196): each tool has its own root, so its own key, vault, chain, spool and
+ * consent. The default tool keeps the root it had before decision 196, so an existing install carries on unchanged.
+ */
+export function defaultPaths(tool: ToolId = DEFAULT_TOOL): Paths {
+  const base = join(homedir(), ".onepeek", "worklog");
+  return pathsFor(tool === DEFAULT_TOOL ? base : join(base, "tools", tool), join(base, "off"));
 }
