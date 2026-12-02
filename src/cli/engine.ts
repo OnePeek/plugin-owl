@@ -25,6 +25,8 @@ import { isOff } from "../state/off.js";
 const HOLD_DEFAULT_S = 600;
 const AGE_DEFAULT_DAYS = 7;
 const IDLE_SWEEP_MS = 30 * 60_000;
+/** A tool with a session-end hook: a quiet session is far more likely still open than crashed, so wait this long. */
+const HOOK_END_SWEEP_MS = 6 * 60 * 60_000;
 const BATCH_BYTES = 60_000;
 const TOKEN_SLACK_MS = 60_000;
 
@@ -71,7 +73,7 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     if (lines.length === 0) continue;
     const last = lines[lines.length - 1] as QueueLine;
     const ended = lines.some((l) => l.e === "end" || l.e === "SessionEnd"); // "SessionEnd": a queue line from before decision 196
-    const idle = ctx.now() - last.ts > IDLE_SWEEP_MS;
+    const idle = ctx.now() - last.ts > (ctx.adapter.sessionEndHook ? HOOK_END_SWEEP_MS : IDLE_SWEEP_MS);
     if (!ended && !idle) continue; // still running
     const withTp = [...lines].reverse().find((l) => l.tp !== "");
     const cwd = [...lines].reverse().find((l) => l.cwd !== "")?.cwd ?? "";

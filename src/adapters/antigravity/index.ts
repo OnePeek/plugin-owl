@@ -143,6 +143,7 @@ export const antigravity: Adapter = {
     return APP_DIRS.map((app) => join(toolHome, app, "brain", LOG_TAIL(sessionId))).find((p) => existsSync(p));
   },
   parse: parseSteps,
+  sessionEndHook: false,
   writesSummary: false,
   testedOnRealLogs: false,
 };

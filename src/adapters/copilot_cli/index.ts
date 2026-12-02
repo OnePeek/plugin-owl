@@ -16,7 +16,7 @@ import type { Adapter, HookInput, ParseResult } from "../types.js";
  * test and build outcomes are not measured.
  */
 export const COPILOT_UNSUPPORTED: readonly OptionalField[] = ["tests", "builds"];
-const NAMED: Record<string, HookInput["event"]> = { sessionStart: "start", sessionEnd: "end" };
+const NAMED: Record<string, HookInput["event"]> = { sessionStart: "start", sessionEnd: "end", userPromptSubmitted: "turn", postToolUse: "turn" };
 
 export function copilotToolKind(name: string): keyof ToolCalls {
   switch (name) {
@@ -139,10 +139,12 @@ export function parseEvents(raw: string): ParseResult {
 export const copilotCli: Adapter = {
   id: "copilot_cli",
   hookInput(ev) {
-    // The hook input names no event; the installer registers the same command for sessionStart and sessionEnd, and the
-    // fields tell them apart (`reason` only on sessionEnd, `source` only on sessionStart). A named event wins.
+    // The hook input names no event; the installer registers the same command for sessionStart, sessionEnd and the
+    // per-activity hooks userPromptSubmitted and postToolUse, and the fields tell them apart (`reason` only on sessionEnd,
+    // `source` only on sessionStart, `prompt` only on userPromptSubmitted, `toolName` on postToolUse). A named event wins.
+    // The activity hooks are `turn` lines: they only keep the queue fresh, so a long session is never swept as idle.
     const named = typeof ev["hookEventName"] === "string" ? NAMED[ev["hookEventName"]] : undefined;
-    const event = named ?? ("reason" in ev ? "end" : "source" in ev ? "start" : undefined);
+    const event = named ?? ("reason" in ev ? "end" : "source" in ev ? "start" : "prompt" in ev || "toolName" in ev ? "turn" : undefined);
     const sid = str(ev["sessionId"]);
     if (!event || !SESSION_ID.test(sid)) return undefined;
     return { event, sessionId: sid, cwd: str(ev["cwd"]).slice(0, 1024), transcriptPath: "" }; // sessionEnd gives no path
@@ -153,6 +155,7 @@ export const copilotCli: Adapter = {
     SESSION_ID.test(sessionId) && basename(path) === "events.jsonl" && basename(dirname(path)) === sessionId && insideAndSmall(path, join(toolHome, "session-state")),
   locateLog: (toolHome, sessionId) => (SESSION_ID.test(sessionId) ? join(toolHome, "session-state", sessionId, "events.jsonl") : undefined),
   parse: parseEvents,
+  sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
 };

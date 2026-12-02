@@ -56,6 +56,12 @@ export interface Adapter {
   locateLog(toolHome: string, sessionId: string): string | undefined;
   /** Exact usage and steps from the log text; pure. */
   parse(raw: string): ParseResult;
+  /**
+   * True when the tool fires a hook as its session ends. The core then waits much longer before it treats a quiet session
+   * as crashed (a session left open past the short idle wait is still running, and would otherwise be counted twice);
+   * false: no closing hook, so the short idle wait is the only way a finished session is found.
+   */
+  sessionEndHook: boolean;
   /** AIP-J7: true only for a tool with a headless mode that runs with no tools, no file reads and no network. */
   writesSummary: boolean;
   /**

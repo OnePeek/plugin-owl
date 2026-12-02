@@ -138,7 +138,9 @@ test("test_crash_sweep_recovers_exactly_once", async () => {
   mkdirSync(env.ctx.paths.queueDir, { recursive: true });
   writeFileSync(join(env.ctx.paths.queueDir, "crash.jsonl"), JSON.stringify({ e: "Stop", ts: env.clock.now, cwd: "/work/shop", tp }) + "\n");
   assert.equal((await ingest(env.ctx)).processed, 0); // still running: no SessionEnd, not idle
-  env.clock.now += 31 * MIN; // idle: the next SessionStart sweep recovers it
+  env.clock.now += 31 * MIN; // quiet, but a tool with a session-end hook is not swept after the short idle wait
+  assert.equal((await ingest(env.ctx)).processed, 0);
+  env.clock.now += 6 * 60 * MIN; // idle past the long wait: the next SessionStart sweep recovers it
   assert.equal((await ingest(env.ctx)).processed, 1);
   assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(env.ctx.spool.items().length, 1);

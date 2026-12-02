@@ -190,6 +190,7 @@ export const codex: Adapter = {
     return undefined;
   },
   parse: parseRollout,
+  sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
 };
