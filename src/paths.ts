@@ -21,6 +21,8 @@ export interface Paths {
   keyStoreFile: string;
   /** AIP-C3: exists once sign-in was started for this install, so the browser never opens by itself again. */
   askedFile: string;
+  /** One file per connect run that waits for the browser: named after its attempt, holding only its page's URL. */
+  connectingDir: string;
   /** Exists after `uninstall` (holds only the time): nothing is recorded or opened until a reconnect or a reinstall. */
   disconnectedFile: string;
   /** Exists (empty) while `uninstall` deletes the key; if it was cut off there, the next disconnect or connect finishes it. */
@@ -44,6 +46,7 @@ export function pathsFor(root: string, sharedOffFile: string = join(root, "off")
     workDir: join(root, "work"),
     keyStoreFile: join(root, "keystore.json"),
     askedFile: join(root, "asked"),
+    connectingDir: join(root, "connecting"),
     disconnectedFile: join(root, "disconnected"),
     removingFile: join(root, "removing"),
     sharedOffFile,

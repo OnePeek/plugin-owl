@@ -1,14 +1,14 @@
 // The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
+import { authorizeUrl, newPkce, randomPort, type Pkce } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
 import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
 import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
-import { openBrowser, waitForCallback, type Done, type DoneReason } from "../send/loopback.js";
+import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { projectKey, readJson, readState, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
@@ -73,31 +73,164 @@ const WHY: Record<DoneReason, string> = {
   timeout: "the request timed out",
 };
 
+const ALREADY = "already connected (run connect with --reset to replace it)";
+const ATTEMPT = /^[0-9a-f-]{36}$/;
+const ASK = ".ask";
+const ANSWER_EVERY_MS = 100;
+/** 30 looks, 100 ms apart (looks, not clock time: a laptop that slept has not given the run time to answer). */
+const ASK_LOOKS = 30;
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * A connect run that waits for the browser: one file named after its attempt, holding only its page's URL. Another connect
+ * puts a question file next to it, and the run takes it away: only a live process whose own listener can still end in an
+ * install does that, so a killed run, a reused pid or another program on its port never counts. Nothing touches the
+ * loopback, so its one callback is never used up. Called with the lock held; `close` touches only this run's own files.
+ */
+function announce(paths: Paths, attempt: string, url: string, listen: () => Promise<Callback>): { waiting: Promise<Callback>; close: () => void } {
+  const file = join(paths.connectingDir, attempt);
+  rmSync(paths.connectingDir, { recursive: true, force: true }); // a dead run's, or the one --reset replaces
+  mkdirSync(paths.connectingDir, { recursive: true, mode: 0o700 });
+  writeFileSync(file, url, { mode: 0o600 });
+  const asks = (): string[] => {
+    try {
+      return readdirSync(paths.connectingDir).filter((n) => n.startsWith(`${attempt}.`) && n.endsWith(ASK));
+    } catch {
+      return []; // a disconnect removed the folder
+    }
+  };
+  let ended: Callback | undefined;
+  const clear = (): void => {
+    for (const n of asks()) rmSync(join(paths.connectingDir, n), { force: true });
+  };
+  const waiting = listen();
+  const answering = setInterval(() => {
+    if (ended?.expired()) close(); // the browser was sent to the timeout page: nothing is saved any more
+    else if (existsSync(file)) clear();
+  }, ANSWER_EVERY_MS);
+  const onSignal = (sig: NodeJS.Signals): void => {
+    close();
+    process.kill(process.pid, sig);
+  };
+  const close = (): void => {
+    clearInterval(answering);
+    for (const s of SIGNALS) process.off(s, onSignal);
+    rmSync(file, { force: true }); // first: a question taken away without its run's file is no answer
+    clear();
+  };
+  for (const s of SIGNALS) process.once(s, onSignal);
+  void waiting.then((cb) => {
+    ended = cb;
+    if (!cb.code) close(); // cancelled, timed out or never listened
+  });
+  return { waiting, close };
+}
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+/** True when the run of this attempt is alive and can still end in an install (see announce). */
+async function stillWaiting(paths: Paths, attempt: string): Promise<boolean> {
+  const file = join(paths.connectingDir, attempt);
+  if (!existsSync(file)) return false;
+  const ask = join(paths.connectingDir, `${attempt}.${randomUUID()}${ASK}`);
+  try {
+    writeFileSync(ask, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    return false; // the run or a disconnect removed the folder
+  }
+  try {
+    for (let n = 0; n < ASK_LOOKS; n++) {
+      await pause(ANSWER_EVERY_MS);
+      if (!existsSync(file)) return false;
+      if (!existsSync(ask)) return existsSync(file);
+    }
+    return false;
+  } finally {
+    rmSync(ask, { force: true });
+  }
+}
+
+interface OpenPage {
+  attempt: string;
+  url: string;
+}
+
+/** The page of the run that holds the current attempt, when that run is proven alive. Called with the lock held. */
+async function openPage(ctx: Ctx): Promise<OpenPage | undefined> {
+  const { askedFile, connectingDir } = ctx.paths;
+  try {
+    const attempt = readFileSync(askedFile, "utf8");
+    if (!ATTEMPT.test(attempt)) return undefined;
+    const url = readFileSync(join(connectingDir, attempt), "utf8");
+    // printed later: only a plain address of this build's own sign-in page, never terminal escapes
+    if (!url.startsWith(`${ctx.info.apiBase}${PATHS.authorize}?`) || !/^[\x21-\x7e]+$/.test(url)) return undefined;
+    return (await stillWaiting(ctx.paths, attempt)) ? { attempt, url } : undefined;
+  } catch {
+    return undefined; // no attempt, or no run waits
+  }
+}
+
+/** Another connect's page is open: no second one. Waits until that run has ended and says how. */
+async function joinOpenPage(ctx: Ctx, out: Out, page: OpenPage): Promise<ConnectResult> {
+  out.line(`The connect page for ${TOOL_NAMES[ctx.tool]} is already open in your browser. If you closed it, open it again: ${page.url}`);
+  while (await stillWaiting(ctx.paths, page.attempt)) await pause(300);
+  const v = ctx.vault();
+  if (!v.install) return { ok: false, tool: ctx.tool, why: "the open page did not finish connecting; try /onepeek-connect again" };
+  const email = shownEmail(v.account_email);
+  return { ok: true, tool: ctx.tool, ...(email ? { email } : {}) };
+}
+
 /**
  * Connects one tool (UC-PLG-001 steps 2 to 6). The terminal asks nothing (decision 198): the summaries answer is given on
  * the "Connect this device?" page and comes back as `summaries_consent` in the install registration answer. Prints nothing
- * itself except the URL when no browser can be opened; the caller prints the one result line.
+ * itself except the URL when no browser can be opened or another connect's page is already open; the caller prints the one result line.
  */
 export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<ConnectResult> {
   const tool = ctx.tool;
-  const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
-  if (ctx.vault().install && !o.reset) return fail("already connected (run connect with --reset to replace it)");
-  // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
-  // run's own id: a newer connect replaces it and `uninstall` deletes it, and then this run may no longer save anything.
-  const attempt = randomUUID();
-  const begun = await withLock(ctx.paths.lockFile, () => {
-    if (ctx.vault().install && !o.reset) return false; // another connect has finished meanwhile
-    writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
-    return true;
-  }, 20_000);
-  if (!begun.ok) return fail("the helper is busy; try again in a moment");
-  if (!begun.value) return fail("already connected (run connect with --reset to replace it)");
-  const prior = ctx.vault().install?.install_id;
+  const fail = (why: string): ConnectResult => ({ ok: false, tool, why });
+  if (ctx.vault().install && !o.reset) return fail(ALREADY);
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
   const port = o.port ?? randomPort();
   const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel(osPlatform(), tool), tool });
-  const waiting = waitForCallback(port, pkce.state, { webBase: ctx.info.webBase, tag: { tool, ...(o.next ? { next: o.next } : {}) }, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.holdMs !== undefined ? { holdMs: o.holdMs } : {}) });
+  // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
+  // run's own id: a newer run replaces it (--reset, or this one is gone) and `uninstall` deletes it, and then this run may
+  // no longer save anything. The lock is held until this run listens, so of two connects at once the second finds the first.
+  const attempt = randomUUID();
+  const begun = await withLock(ctx.paths.lockFile, async () => {
+    if (!o.reset) {
+      const page = await openPage(ctx);
+      if (page) return { page };
+      if (ctx.vault().install) return {}; // another connect has finished meanwhile
+    }
+    writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
+    return { run: announce(ctx.paths, attempt, url, () => waitForCallback(port, pkce.state, { webBase: ctx.info.webBase, tag: { tool, ...(o.next ? { next: o.next } : {}) }, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.holdMs !== undefined ? { holdMs: o.holdMs } : {}) })) };
+  }, 20_000);
+  if (!begun.ok) return fail("the helper is busy; try again in a moment");
+  if (begun.value.page) return joinOpenPage(ctx, out, begun.value.page);
+  if (!begun.value.run) return fail(ALREADY);
+  const { waiting, close } = begun.value.run;
+  try {
+    return await signIn(ctx, out, o, { attempt, signer, software, pkce, port, url, waiting });
+  } finally {
+    close();
+  }
+}
+
+interface Started {
+  attempt: string;
+  signer: Signer;
+  software: Awaited<ReturnType<typeof createInstallSigner>>["software"];
+  pkce: Pkce;
+  port: number;
+  url: string;
+  waiting: Promise<Callback>;
+}
+
+/** One run whose listener is up: opens its page, waits for the browser, then registers and saves the install. */
+async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, software, pkce, port, url, waiting }: Started): Promise<ConnectResult> {
+  const tool = ctx.tool;
+  const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
+  const prior = ctx.vault().install?.install_id;
   const opened = await (o.openUrl ?? openBrowser)(url);
   if (opened === false) out.line(`Open this page in your browser to connect ${TOOL_NAMES[tool]}: ${url}`);
   const cb = await waiting;
@@ -329,7 +462,7 @@ export const NOT_REVOKED = "The earlier sign-in could not be revoked from this c
 function wipe(paths: Paths, now: number): void {
   writeFileSync(paths.disconnectedFile, String(now), { mode: 0o600 });
   for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
-  for (const d of [paths.queueDir, paths.policyDir, paths.workDir, dirname(paths.spoolFile)]) rmSync(d, { recursive: true, force: true });
+  for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) rmSync(d, { recursive: true, force: true });
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
   rmSync(paths.keyStoreFile, { force: true });
   rmSync(paths.removingFile, { force: true });
