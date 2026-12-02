@@ -57,6 +57,21 @@ test("test_discard_sends_content_free_entry", async () => {
   assert.ok(!env.server.allBodies.includes("stale prices"));
 });
 
+test("test_expired_gap_after_7_days_offline_is_accepted", async () => {
+  // the fake server enforces record_too_old and clock_ahead: a gap dated with the old draft's time would be refused (422)
+  // and the refused gap would block the device with needs_reset
+  const env = await makeEnv({ summariser: async () => GOOD });
+  env.addSession("s1", sampleTranscript());
+  await ingest(env.ctx);
+  env.clock.now += 9 * 86_400_000; // offline for more than 7 days
+  assert.equal(await send(env.ctx), "sent");
+  assert.equal(env.server.accepted.length, 1);
+  const r = env.server.accepted[0]!.record;
+  assert.equal(r.kind, "expired");
+  assert.equal(r.created_at_device, new Date(env.clock.now).toISOString());
+  assert.equal(env.ctx.controls().blocked, undefined);
+});
+
 test("test_no_consent_no_text_on_wire", async () => {
   let called = 0;
   const env = await makeEnv({ summaries: false, summariser: async () => { called++; return GOOD; } });

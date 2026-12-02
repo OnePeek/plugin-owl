@@ -35,6 +35,10 @@ export class FakeServer {
   installBody: Record<string, unknown> | undefined;
   /** The token reply's account_email (contract optional); undefined leaves it out. */
   accountEmail: string | undefined = "me@example.test";
+  /** The server's clock (the test clock in makeEnv) and the install limits it enforces (contract step 4). */
+  now: () => number = () => Date.now();
+  maxAgeDays = 7;
+  maxClockAheadSeconds = 600;
   private nonce = "nonce-1";
   private refreshLive = new Set<string>();
   private tokens = new Map<string, string>(); // access token -> jkt
@@ -108,7 +112,7 @@ export class FakeServer {
     this.installJwk = b.public_key;
     this.installBody = b;
     this.consent = b.consent_text === true;
-    return json(201, { install_id: this.installId, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 600, max_record_age_days: 7, max_clock_ahead_seconds: 600 }, server_time: new Date().toISOString() });
+    return json(201, { install_id: this.installId, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 600, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
   }
 
   private records(body: string): ReturnType<FetchLike> {
@@ -137,6 +141,9 @@ export class FakeServer {
       if (e.record.seq < expected_seq) return problem(409, "seq_conflict", { failed_index: i, expected_seq });
       if (e.record.seq !== expected_seq) return problem(409, "seq_gap", { failed_index: i, expected_seq });
       if (e.record.prev_hash !== (last?.record_hash ?? "0".repeat(64))) return problem(409, "prev_hash_mismatch", { failed_index: i, expected_seq });
+      const created = Date.parse(e.record.created_at_device);
+      if (created > this.now() + this.maxClockAheadSeconds * 1000) return problem(422, "clock_ahead", { failed_index: i });
+      if (created < this.now() - this.maxAgeDays * 86_400_000) return problem(422, "record_too_old", { failed_index: i });
       const ins = e.record.insight;
       if (ins && !this.consent) return problem(422, "no_text_consent", { failed_index: i });
       if (ins && [ins.summary, ...ins.decisions, ...ins.skills].some((t) => checkText(t).length > 0)) return problem(422, "content_held", { failed_index: i });

@@ -26,6 +26,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
   const dir = mkdtempSync(join(tmpdir(), "owl-"));
   const clock = { now: T0 };
   const server = new FakeServer();
+  server.now = () => clock.now;
   const cfg = join(dir, "claude");
   mkdirSync(join(cfg, "projects", "p"), { recursive: true });
   const ctx = await openCtx({

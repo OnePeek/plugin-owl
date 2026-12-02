@@ -247,14 +247,16 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       if (it.project !== undefined && !captureAllowed(st, it.project)) continue; // that project is paused or off: stays a draft
       const seq = (head?.record.seq ?? 0) + 1;
       const m = meta(ctx, seq, head?.record_hash ?? GENESIS, it.draft.created_at_device, install.key_store, it.draft.tool_version);
+      // a content-free gap entry is dated when it is signed: it passes the server's age and clock checks like any record
+      const gm = { ...m, created_at_device: new Date(ctx.now()).toISOString() };
       let rec;
-      if (it.state === "discard") rec = buildGap(m, "discarded", "discarded_by_person");
-      else if (it.state === "held") rec = buildGap(m, "held", it.reason ?? "cleaner_hit");
-      else if (ctx.now() - it.created > age) rec = buildGap(m, "expired", "record_too_old"); // aged out: never the full record
+      if (it.state === "discard") rec = buildGap(gm, "discarded", "discarded_by_person");
+      else if (it.state === "held") rec = buildGap(gm, "held", it.reason ?? "cleaner_hit");
+      else if (ctx.now() - it.created > age) rec = buildGap(gm, "expired", "record_too_old"); // aged out: never the full record
       else rec = buildSession(m, it.draft.session_ref, it.draft.usage, it.draft.commits, it.draft.insight);
       if (validateRecord(rec).length > 0) {
         ctx.spool.append({ t: "held", id: it.id, at: ctx.now(), reason: "schema_invalid" });
-        rec = buildGap(m, "held", "schema_invalid");
+        rec = buildGap(gm, "held", "schema_invalid");
       }
       const env = signRecord(rec, signer);
       const sz = JSON.stringify(env).length + 1;
@@ -330,7 +332,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       }
       for (const later of picked.slice(at)) ctx.spool.append({ t: "unsigned", id: later.id, at: ctx.now() }); // re-chained on the next round
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
-      const m = meta(ctx, rec.seq, rec.prev_hash, rec.created_at_device, rec.key_store, rec.tool_version);
+      const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store, rec.tool_version); // dated when signed
       ctx.spool.append({ t: "signed", id: target.id, at: ctx.now(), install_id: installId, env: signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer) });
       ctx.saveControls(c);
       continue;
