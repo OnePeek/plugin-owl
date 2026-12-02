@@ -5,6 +5,7 @@
 // "Connect this device?" page in the browser (decision 198, AIP-C1).
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "../entry.js";
 import { COMMANDS, connect, discard, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
@@ -123,7 +124,7 @@ async function main(): Promise<void> {
   process.exitCode = await runCommand(ctx, argv, out, process.cwd());
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   main().catch((e: unknown) => {
     if (e instanceof ToolNotShipped) process.stdout.write(`This build of OnePeek Owl does not support ${isToolId(e.message) ? TOOL_NAMES[e.message] : "this tool"} yet. Nothing was changed.\n`);
     else if (e instanceof KeyStoreUnavailable) process.stdout.write(`The OS key store is unavailable (${e.store}). Nothing was changed and no new key was made: unlock the key store and run the command again.\n`);

@@ -1,6 +1,6 @@
 // The background drain, started detached by the hook when a session starts, compacts or ends. Its only argument is
 // `--tool=<id>` (which install to drain); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
-import { fileURLToPath } from "node:url";
+import { isMain } from "../entry.js";
 import { existsSync } from "node:fs";
 import { defaultPaths } from "../paths.js";
 import { openCtx } from "./ctx.js";
@@ -15,6 +15,6 @@ async function main(): Promise<void> {
   await drain(await openCtx({ tool: adapter.id }));
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   main().catch(() => undefined);
 }

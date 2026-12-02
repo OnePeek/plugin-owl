@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } fro
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "../entry.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL, isToolId, type Adapter } from "../adapters/types.js";
@@ -83,7 +84,7 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   main();
   process.exitCode = 0;
 }
