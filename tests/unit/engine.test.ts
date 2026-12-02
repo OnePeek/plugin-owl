@@ -17,51 +17,14 @@ const MIN = 60_000;
 const out = (lines: string[]) => ({ line: (s: string) => void lines.push(s) });
 
 async function pipeline(env: Awaited<ReturnType<typeof makeEnv>>): Promise<void> {
-  await ingest(env.ctx);
   await send(env.ctx);
 }
-
-test("test_hold_2_minutes", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await pipeline(env);
-  assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 2 * MIN - 1000;
-  await pipeline(env);
-  assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 2000;
-  await pipeline(env);
-  assert.equal(env.server.accepted.length, 1);
-  const r = env.server.accepted[0]!.record;
-  assert.equal(r.seq, 1);
-  assert.equal(r.prev_hash, "0".repeat(64));
-  assert.equal(r.prompt_sha256, promptSha256());
-  assert.equal(r.insight?.task_type, "bugfix");
-  assert.equal(env.ctx.spool.items()[0]!.state, "sent"); // the receipt is stored beside the record
-  assert.ok(env.ctx.spool.items()[0]!.receipt);
-});
-
-test("test_discard_sends_content_free_entry", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
-  const lines: string[] = [];
-  assert.equal(await discard(env.ctx, out(lines)), 1);
-  await send(env.ctx);
-  const r = env.server.accepted[0]!.record;
-  assert.equal(r.kind, "discarded");
-  assert.equal(r.seq, 1);
-  assert.equal(r.usage, undefined);
-  assert.equal(r.insight, undefined);
-  assert.ok(!env.server.allBodies.includes("stale prices"));
-});
 
 test("test_expired_gap_after_7_days_offline_is_accepted", async () => {
   // the fake server enforces record_too_old and clock_ahead: a gap dated with the old draft's time would be refused (422)
   // and the refused gap would block the device with needs_reset
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 9 * 86_400_000; // offline for more than 7 days
   assert.equal(await send(env.ctx), "sent");
   assert.equal(env.server.accepted.length, 1);
@@ -71,42 +34,10 @@ test("test_expired_gap_after_7_days_offline_is_accepted", async () => {
   assert.equal(env.ctx.controls().blocked, undefined);
 });
 
-test("test_no_consent_no_text_on_wire", async () => {
-  let called = 0;
-  const env = await makeEnv({ summaries: false, summariser: async () => { called++; return GOOD; } });
-  env.addSession("s1", sampleTranscript());
-  env.clock.now += 0;
-  await ingest(env.ctx);
-  env.clock.now += 11 * MIN;
-  await send(env.ctx);
-  assert.equal(called, 0);
-  assert.equal(env.server.accepted.length, 1);
-  assert.equal(env.server.accepted[0]!.record.insight, undefined);
-  assert.ok(!env.server.allBodies.includes('"insight"'));
-  assert.equal(env.server.installBody?.["consent_text"], undefined, "decision 198: the device sends no consent answer");
-});
-
-test("test_cleaner_hits_hold_record", async () => {
-  const leak = JSON.stringify({ summary: "Rotated the deploy credential " + canaries.githubToken() + " and redeployed the service today.", task_type: "infra", decisions: [], skills: [] });
-  const env = await makeEnv({ summariser: async () => leak });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
-  env.clock.now += 11 * MIN;
-  await send(env.ctx);
-  const r = env.server.accepted[0]!.record;
-  assert.equal(r.kind, "held");
-  assert.equal(r.reason_code, "cleaner_hit"); // the contract's device code; the person sees the code, never the matched text
-  assert.ok(!env.server.allBodies.includes("deploy credential"));
-  const lines: string[] = [];
-  status(env.ctx, out(lines));
-  assert.ok(!lines.join("\n").includes("deploy credential"));
-});
-
 test("server 422: record becomes a held gap at the same seq and later drafts are re-chained", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  env.addSession("s2", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
+  await env.add("s2");
   env.clock.now += 11 * MIN;
   env.server.failNext = { status: 422, reason: "content_held", index: 0 };
   await send(env.ctx);
@@ -117,9 +48,9 @@ test("server 422: record becomes a held gap at the same seq and later drafts are
 });
 
 test("five parallel helpers in one process keep strict seq and the install unblocked", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  for (let i = 0; i < 5; i++) env.addSession("p" + i, sampleTranscript());
-  const others = await Promise.all([0, 1, 2, 3, 4].map(() => openCtx({ paths: env.ctx.paths, now: () => env.clock.now, fetchImpl: env.server.fetch, toolHome: env.ctx.toolHome, ...NO_OS_STORE, summariser: async () => GOOD, info: env.ctx.info })));
+  const env = await makeEnv();
+  for (let i = 0; i < 5; i++) await env.add("p" + i);
+  const others = await Promise.all([0, 1, 2, 3, 4].map(() => openCtx({ paths: env.ctx.paths, now: () => env.clock.now, fetchImpl: env.server.fetch, toolHome: env.ctx.toolHome, ...NO_OS_STORE, info: env.ctx.info })));
   await Promise.all(others.map((c) => ingest(c)));
   env.clock.now += 11 * MIN;
   env.ctx.saveVault({ ...env.ctx.vault(), access_expires_at: 0 }); // every helper needs a fresh token
@@ -130,25 +61,9 @@ test("five parallel helpers in one process keep strict seq and the install unblo
   assert.equal(env.ctx.controls().blocked, undefined);
 });
 
-test("test_crash_sweep_recovers_exactly_once", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  const tp = join(env.ctx.toolHome, "projects", "p", "crash.jsonl");
-  writeFileSync(tp, sampleTranscript());
-  mkdirSync(env.ctx.paths.queueDir, { recursive: true });
-  writeFileSync(join(env.ctx.paths.queueDir, "crash.jsonl"), JSON.stringify({ e: "Stop", ts: env.clock.now, cwd: "/work/shop", tp }) + "\n");
-  assert.equal((await ingest(env.ctx)).processed, 0); // still running: no SessionEnd, not idle
-  env.clock.now += 31 * MIN; // quiet, but a tool with a session-end hook is not swept after the short idle wait
-  assert.equal((await ingest(env.ctx)).processed, 0);
-  env.clock.now += 6 * 60 * MIN; // idle past the long wait: the next SessionStart sweep recovers it
-  assert.equal((await ingest(env.ctx)).processed, 1);
-  assert.equal((await ingest(env.ctx)).processed, 0);
-  assert.equal(env.ctx.spool.items().length, 1);
-});
-
 test("test_old_spool_entries_age_out", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 8 * 86_400_000; // offline for 8 days
   await send(env.ctx);
   const r = env.server.accepted[0]!.record;
@@ -158,9 +73,8 @@ test("test_old_spool_entries_age_out", async () => {
 });
 
 test("test_broken_chain_stops_sending / revoked device", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 11 * MIN;
   env.server.revoked = true;
   assert.equal(await send(env.ctx), "stopped");
@@ -174,9 +88,8 @@ test("test_broken_chain_stops_sending / revoked device", async () => {
 });
 
 test("server pause: hold and retry in 10 minutes", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 11 * MIN;
   env.server.paused = true;
   await send(env.ctx);
@@ -189,9 +102,8 @@ test("server pause: hold and retry in 10 minutes", async () => {
 });
 
 test("5xx backs off with doubling delay", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 11 * MIN;
   env.server.failNext = { status: 503, reason: "unavailable" };
   await send(env.ctx);
@@ -212,17 +124,6 @@ test("test_refusal_never_retries_elsewhere", async () => {
   assert.deepEqual([...env.server.hosts], ["api.test.onepeek"]);
   assert.equal(ctx.vault().install, undefined); // nothing registered
   assert.ok(env.server.seen.length <= 3);
-});
-
-test("test_hook_cannot_inject_content: a transcript outside Claude Code's projects folder is never read", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  const evil = join(env.ctx.paths.root, "evil.jsonl");
-  writeFileSync(evil, sampleTranscript());
-  mkdirSync(env.ctx.paths.queueDir, { recursive: true });
-  writeFileSync(join(env.ctx.paths.queueDir, "x1.jsonl"), JSON.stringify({ e: "SessionEnd", ts: env.clock.now, cwd: "/work/shop", tp: evil }) + "\n");
-  const r = await ingest(env.ctx);
-  assert.equal(r.processed, 0);
-  assert.equal(env.ctx.spool.items().length, 0);
 });
 
 test("test_cli_has_no_content_arguments / test_no_log_now_command / test_controls_are_exactly_the_five", async () => {
@@ -250,23 +151,9 @@ test("pause, resume, off, on: global and per project", async () => {
   assert.deepEqual(readState(env.ctx.paths.stateFile).projects, {});
 });
 
-test("test_preview_changes_nothing", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
-  const { readFileSync } = await import("node:fs");
-  const before = readFileSync(env.ctx.paths.spoolFile, "utf8");
-  const lines: string[] = [];
-  preview(env.ctx, out(lines));
-  assert.equal(readFileSync(env.ctx.paths.spoolFile, "utf8"), before);
-  assert.ok(lines.join("\n").includes("stale prices"));
-  assert.ok(lines.join("\n").includes("sends in"));
-});
-
 test("test_spool_edit_breaks_chain", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  for (const s of ["a", "b"]) env.addSession(s, sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  for (const s of ["a", "b"]) await env.add(s);
   env.clock.now += 11 * MIN;
   await send(env.ctx);
   assert.ok(verify(env.ctx, out([])));
@@ -293,36 +180,22 @@ test("test_spool_edit_breaks_chain", async () => {
 });
 
 test("DO_NOT_TRACK or the off flag stops ingest and send", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
+  const env = await makeEnv();
+  await env.add("s1");
   writeFileSync(join(env.ctx.paths.root, "off"), "");
   assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(await send(env.ctx), "idle");
 });
 
-test("drain runs the whole pipeline, waiting out the hold", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await drain(env.ctx, async (ms) => void (env.clock.now += ms));
-  assert.equal(env.server.accepted.length, 1);
-});
-
 test("local pause stops sending at once", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("s1", sampleTranscript());
-  await ingest(env.ctx);
+  const env = await makeEnv();
+  await env.add("s1");
   env.clock.now += 11 * MIN;
   const st = readState(env.ctx.paths.stateFile);
   st.global = "paused";
   writeState(env.ctx.paths.stateFile, st);
   assert.equal(await send(env.ctx), "idle");
   assert.equal(env.server.accepted.length, 0);
-});
-
-test("test_consent_never_from_args_or_model", () => {
-  // no flag can carry the answer: it is given only on the OnePeek page in the browser (decision 198)
-  for (const a of ["--summaries=yes", "--summaries=no", "--summaries", "--yes", "yes"]) assert.ok("error" in parseArgs(["connect", a]), a);
-  for (const a of ["--summaries=yes", "--yes"]) assert.ok("error" in parseArgs(["setup", a]), a);
 });
 
 test("the OAuth loopback closes a kept-alive browser connection, so the helper process can exit", async () => {

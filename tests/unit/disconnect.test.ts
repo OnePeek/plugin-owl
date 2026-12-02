@@ -83,7 +83,7 @@ async function device(...tools: ToolId[]): Promise<Device> {
   const listFile = join(home, ".onepeek", "worklog", "installed-hooks.json");
   const root = join(home, ".onepeek", "worklog");
   const at = (tool: ToolId): Leftover => ({ tool, paths: pathsFor(tool === CLAUDE ? root : join(root, "tools", tool)), platform: "darwin", exec: k.exec });
-  const open = (tool: ToolId): Promise<Ctx> => openCtx({ ...at(tool), fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" } });
+  const open = (tool: ToolId): Promise<Ctx> => openCtx({ ...at(tool), fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" } });
   const d: Device = {
     home, k, server, lines, at, open,
     connect: async (tool) => {

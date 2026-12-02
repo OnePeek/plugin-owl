@@ -1,19 +1,19 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
 import { pathsFor } from "../../src/paths.js";
-import type { Summariser } from "../../src/summarise/run.js";
+import { addDrafts } from "./draft.js";
 import { FakeServer } from "./fake.js";
 
 export interface Env {
   ctx: Ctx;
   server: FakeServer;
   clock: { now: number };
-  /** Write a transcript under the fake Claude config dir and a queue with a SessionEnd for it; returns its session id. */
-  addSession(sid: string, transcript: string, cwd?: string): string;
+  /** An invented draft, bound to the connected install. */
+  add(...ids: string[]): Promise<void>;
   lines: string[];
 }
 
@@ -24,7 +24,7 @@ export const WEB = "https://web.test.onepeek";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 
-export async function makeEnv(o: { summariser?: Summariser; connected?: boolean; summaries?: boolean } = {}): Promise<Env> {
+export async function makeEnv(o: { connected?: boolean; summaries?: boolean } = {}): Promise<Env> {
   const dir = mkdtempSync(join(tmpdir(), "owl-"));
   const clock = { now: T0 };
   const server = new FakeServer();
@@ -37,8 +37,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
     fetchImpl: server.fetch,
     toolHome: cfg,
     ...NO_OS_STORE,
-    ...(o.summariser ? { summariser: o.summariser } : { summariser: async () => undefined }),
-    info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" },
+    info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" },
   });
   const lines: string[] = [];
   const env: Env = {
@@ -46,13 +45,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
     server,
     clock,
     lines,
-    addSession(sid, transcript, cwd = "/work/shop") {
-      const tp = join(cfg, "projects", "p", `${sid}.jsonl`);
-      writeFileSync(tp, transcript);
-      mkdirSync(ctx.paths.queueDir, { recursive: true });
-      writeFileSync(join(ctx.paths.queueDir, `${sid}.jsonl`), [{ e: "Stop", ts: clock.now, cwd, tp }, { e: "SessionEnd", ts: clock.now, cwd, tp }].map((l) => JSON.stringify(l)).join("\n") + "\n");
-      return sid;
-    },
+    add: (...ids) => addDrafts(ctx, ids),
   };
   if (o.connected !== false) {
     const ok = await connectViaLoopback(env, o.summaries ?? true);

@@ -39,7 +39,7 @@ interface Run {
 
 async function start(paths: Paths, o: ConnectOpts = {}): Promise<Run> {
   const server = new FakeServer();
-  const ctx = await openCtx({ paths, fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" }, ...NO_OS_STORE });
+  const ctx = await openCtx({ paths, fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" }, ...NO_OS_STORE });
   const port = await freePort();
   const opened: string[] = [];
   const lines: string[] = [];
@@ -124,7 +124,7 @@ test("a second connect after the click, while the first run still registers, ope
   const server = new FakeServer();
   let go = (): void => undefined;
   const held = new Promise<void>((r) => (go = r));
-  const ctx = await openCtx({ paths, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" }, ...NO_OS_STORE, fetchImpl: async (...a: Parameters<typeof server.fetch>) => {
+  const ctx = await openCtx({ paths, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" }, ...NO_OS_STORE, fetchImpl: async (...a: Parameters<typeof server.fetch>) => {
     await held;
     return server.fetch(...a);
   } });
@@ -154,7 +154,7 @@ test("a killed run is replaced, even when another program took its port", async 
     import { NO_OS_STORE, WEB } from ${at("tests/helpers/env.js")};
     import { FakeServer } from ${at("tests/helpers/fake.js")};
     const s = new FakeServer();
-    const ctx = await openCtx({ paths: pathsFor(${JSON.stringify(paths.root)}), fetchImpl: s.fetch, info: { env: "prod", apiBase: s.base, webBase: WEB, pluginVersion: "0.1.0" }, ...NO_OS_STORE });
+    const ctx = await openCtx({ paths: pathsFor(${JSON.stringify(paths.root)}), fetchImpl: s.fetch, info: { env: "prod", apiBase: s.base, webBase: WEB, pluginVersion: "0.2.0" }, ...NO_OS_STORE });
     await connect(ctx, { line: () => undefined }, { port: ${port}, timeoutMs: 60000, openUrl: () => void process.stdout.write("open") });
   `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "inherit"] });
   let said = "";

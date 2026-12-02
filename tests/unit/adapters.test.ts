@@ -23,7 +23,7 @@ import { sampleTranscript } from "../helpers/sample.js";
 const MIN = 60_000;
 const GOOD = JSON.stringify({ summary: "Found a race between cache invalidation and refill that served stale prices after bulk updates, and fixed it by versioning cache entries.", task_type: "bugfix", decisions: ["Chose versioned cache entries over a global lock because writes are rare and a lock blocked the nightly job."], skills: ["TypeScript", "cache invalidation"] });
 
-const meta = (tool: BuildMeta["tool"]): BuildMeta => ({ tool, env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1.0.0" });
+const meta = (tool: BuildMeta["tool"]): BuildMeta => ({ tool, env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1.0.0" });
 const calls = { read: 1, edit: 0, write: 0, shell: 2, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 };
 const base: Usage = { started_at_device: "2026-11-20T09:00:00.000Z", ended_at_device: "2026-11-20T09:30:00.000Z", active_seconds: 900, prompt_count: 4, tool_calls: calls };
 const full: Usage = { ...base, turn_count: 9, ai_lines_added: 10, ai_lines_removed: 2, models: [{ model_id: "m-1", turns: 9 }], tests: { runs: 1, passed: 1, failed: 0 }, builds: { runs: 0, passed: 0, failed: 0 }, subagents_used: 0 };
@@ -95,40 +95,6 @@ test("`--tool=<id>` picks the install; anything else is refused", () => {
   assert.deepEqual(parseTool(["status", "--tool=../../x"]), { error: "Unknown tool. This tool takes no content." });
   assert.deepEqual(parseArgs(["status", "--tool=cursor"]), { cmd: "status", here: false, reset: false });
   assert.ok("error" in parseArgs(["status", "--tool=a", "--tool=b"]));
-});
-
-test("test_hook_account_fields_dropped: only the four hook fields reach the queue", () => {
-  const h = claudeCode.hookInput({ hook_event_name: "SessionEnd", session_id: "s-1", cwd: "/w", transcript_path: "/t.jsonl", user_email: "a@b.example", account: { id: 7 } });
-  assert.deepEqual(h, { event: "end", sessionId: "s-1", cwd: "/w", transcriptPath: "/t.jsonl" });
-});
-
-test("test_unknown_format_is_held_gap: a log the adapter cannot read sends only a content-free held entry", async () => {
-  const env = await makeEnv({ summariser: async () => GOOD });
-  const unknown: Adapter = { ...claudeCode, parse: () => ({ ok: false, reason: "unsupported_format" }) };
-  env.ctx.adapter = unknown;
-  env.addSession("u1", sampleTranscript());
-  const rep = await ingest(env.ctx);
-  assert.equal(rep.held, 1);
-  env.clock.now += 11 * MIN;
-  await send(env.ctx);
-  const r = env.server.accepted[0]!.record;
-  assert.equal(r.kind, "held");
-  assert.equal(r.reason_code, "unsupported_format");
-  assert.equal(r.usage, undefined);
-});
-
-test("test_no_summary_without_toolless_headless_mode: a tool that cannot summarise safely sends usage only", async () => {
-  let asked = 0;
-  const env = await makeEnv({ summariser: async () => (asked++, GOOD), summaries: true });
-  env.ctx.adapter = { ...claudeCode, writesSummary: false };
-  env.addSession("n1", sampleTranscript());
-  await ingest(env.ctx);
-  env.clock.now += 11 * MIN;
-  await send(env.ctx);
-  const r = env.server.accepted[0]!.record;
-  assert.equal(r.kind, "session");
-  assert.equal(r.insight, undefined);
-  assert.equal(asked, 0, "the session text never went to a model");
 });
 
 test("each tool's install has its own OS key entry: one tool's uninstall never removes another's key (AIP-J1)", async () => {

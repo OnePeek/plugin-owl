@@ -12,7 +12,7 @@ import { open, seal } from "../../src/keystore/crypto.js";
 import { openMasterKey } from "../../src/keystore/os.js";
 import { randomBytes } from "node:crypto";
 
-const meta = (seq: number, prev: string) => ({ tool: "claude_code" as const, env: "prod" as const, install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq, prev_hash: prev, created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software" as const, plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "2.1.332" });
+const meta = (seq: number, prev: string) => ({ tool: "claude_code" as const, env: "prod" as const, install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq, prev_hash: prev, created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software" as const, plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "2.1.332" });
 
 test("test_rfc8785_vectors", () => {
   // RFC 8785 section 3.2.3: members sort by UTF-16 code units of their names

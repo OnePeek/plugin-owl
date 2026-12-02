@@ -22,9 +22,9 @@ const NODE = "/usr/local/bin/node";
 /** The package root of this test build (dist/tests/unit -> the repo): it stands for npm's cache under npx. */
 const RUN_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
 const owl = (home: string): string => join(home, ".onepeek", "owl");
-const cmdIn = (home: string, tool: ToolId, version = "0.1.0") => hookCommand(NODE, join(owl(home), version, "dist", "src", "hook", "enqueue.js"), tool)!;
+const cmdIn = (home: string, tool: ToolId, version = "0.2.0") => hookCommand(NODE, join(owl(home), version, "dist", "src", "hook", "enqueue.js"), tool)!;
 const cmd = (tool: ToolId) => hookCommand(NODE, "/opt/owl/dist/src/hook/enqueue.js", tool)!;
-const base = (home: string, server: FakeServer, version = "0.1.0") => ({ env: { HOME: home }, listFile: join(home, ".onepeek", "worklog", "installed-hooks.json"), logFile: join(home, ".onepeek", "worklog", "setup.log"), node: NODE, runRoot: RUN_ROOT, version, owlBase: owl(home), open: (tool: ToolId) => openCtx({ tool, paths: pathsFor(join(home, ".onepeek", "worklog", "tools", tool)), fetchImpl: server.fetch, toolHome: join(home, "none"), summariser: async () => undefined, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: version }, ...NO_OS_STORE }) });
+const base = (home: string, server: FakeServer, version = "0.2.0") => ({ env: { HOME: home }, listFile: join(home, ".onepeek", "worklog", "installed-hooks.json"), logFile: join(home, ".onepeek", "worklog", "setup.log"), node: NODE, runRoot: RUN_ROOT, version, owlBase: owl(home), open: (tool: ToolId) => openCtx({ tool, paths: pathsFor(join(home, ".onepeek", "worklog", "tools", tool)), fetchImpl: server.fetch, toolHome: join(home, "none"), info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: version }, ...NO_OS_STORE }) });
 
 interface Run {
   lines: string[];
@@ -136,7 +136,7 @@ test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only 
 
 test("test_hooks_point_at_stable_home: hooks run the copy in ~/.onepeek/owl/<version>, never the package's own run location", async () => {
   const r = await runSetup({ tools: [".codex", ".cursor"] });
-  const copy = join(owl(r.home), "0.1.0");
+  const copy = join(owl(r.home), "0.2.0");
   for (const f of [["dist", "src", "hook", "enqueue.js"], ["dist", "src", "cli", "drain.js"], ["dist", "build-info.json"], ["prompt", "summary.v1.txt"], ["hooks", "hooks.json"], ["package.json"]]) assert.ok(existsSync(join(copy, ...f)), f.join("/"));
   for (const f of [join(r.home, ".codex", "hooks.json"), join(r.home, ".cursor", "hooks.json")]) {
     const text = readFileSync(f, "utf8");
@@ -147,7 +147,7 @@ test("test_hooks_point_at_stable_home: hooks run the copy in ~/.onepeek/owl/<ver
   const newer = await setup({ line: () => undefined }, { ...base(r.home, r.server, "0.2.0") });
   assert.ok(newer.every((x) => x.ok));
   const text = readFileSync(join(r.home, ".codex", "hooks.json"), "utf8");
-  assert.ok(text.includes(join(owl(r.home), "0.2.0", "dist")) && !text.includes(join(owl(r.home), "0.1.0")));
+  assert.ok(text.includes(join(owl(r.home), "0.2.0", "dist")) && !text.includes(join(owl(r.home), "0.2.0")));
   assert.equal(existsSync(copy), false, "the old copy is removed");
   // uninstall: one tool keeps the copy (the other still uses it); the last one removes it
   unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), only: "codex", out: () => undefined });

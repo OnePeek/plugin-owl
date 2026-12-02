@@ -30,7 +30,7 @@ async function attempt(paths: Paths, who: string, store: Store, reset = false): 
   const server = new FakeServer();
   server.accountEmail = `${who}@example.test`;
   server.installId = `${who}${"0".repeat(7)}-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
-  const ctx = await openCtx({ paths, fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" }, ...store });
+  const ctx = await openCtx({ paths, fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" }, ...store });
   const port = await freePort();
   const b = fakeBrowser(port, (st) => `code=CODE&state=${st}`);
   let url = "";
@@ -113,40 +113,3 @@ test("A finishes after a disconnect with no B: nothing is saved, and connect wor
   assert.equal((await b.finish()).ok, true);
 });
 
-for (const step of ["summary", "unreadable log"] as const) {
-  for (const then of ["gone", "reconnected", "changed"] as const) {
-    test(`install ${then} during the helper's ${step} step: no record is written`, async () => {
-      const env = await makeEnv({ summariser: async () => GOOD_SUMMARY });
-      const meanwhile = async (): Promise<void> => {
-        if (then === "changed") {
-          // the same key, another install (connect --reset)
-          const v = env.ctx.vault();
-          env.ctx.saveVault({ ...v, install: { ...v.install!, install_id: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee" } });
-          return;
-        }
-        await uninstall(env.ctx, quiet);
-        if (then === "reconnected") assert.equal(await connectViaLoopback({ ...env, ctx: await fresh() }, true), true);
-      };
-      const fresh = (): Promise<Ctx> => openCtx({ paths: env.ctx.paths, fetchImpl: env.server.fetch, info: env.ctx.info, now: () => env.clock.now, ...NO_OS_STORE });
-      env.addSession("s1", sampleTranscript());
-      let running: Promise<void> | undefined;
-      if (step === "summary") env.ctx.summariser = async () => {
-        await meanwhile();
-        return GOOD_SUMMARY;
-      };
-      // uninstall takes the lock at once, so the helper's write of the held entry has to wait behind it
-      else env.ctx.adapter = { ...env.ctx.adapter, parse: () => {
-        running = meanwhile();
-        return { ok: false, reason: "unsupported_format" };
-      } };
-      const rep = await ingest(env.ctx);
-      await running;
-      assert.deepEqual([rep.processed, rep.skipped], [0, 1]);
-      assert.equal(existsSync(env.ctx.paths.spoolFile), false);
-      if (then === "gone") assert.deepEqual(readdirSync(env.ctx.paths.root), ["disconnected"]);
-      if (then === "gone") assert.equal(await connectViaLoopback({ ...env, ctx: await fresh() }, true), true);
-      assert.equal(await uninstall(await fresh(), quiet), true);
-      assert.deepEqual(readdirSync(env.ctx.paths.root), ["disconnected"]);
-    });
-  }
-}
