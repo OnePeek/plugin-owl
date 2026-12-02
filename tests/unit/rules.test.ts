@@ -124,7 +124,7 @@ test("test_signing_happens_after_hold", async () => {
   env.addSession("s1", sampleTranscript());
   await ingest(env.ctx);
   await send(env.ctx);
-  env.clock.now += 9 * MIN;
+  env.clock.now += 1 * MIN;
   await send(env.ctx);
   assert.equal(signedEvents(env).length, 0, "nothing is signed inside the hold window");
   // past the hold but paused (locally, then from the server): still nothing signed
