@@ -1,0 +1,14 @@
+{
+  "name": "onepeek",
+  "description": "The OnePeek plug-ins for AI coding tools.",
+  "owner": {
+    "name": "OnePeek"
+  },
+  "plugins": [
+    {
+      "name": "onepeek-owl",
+      "description": "OnePeek Owl: exact usage numbers and, only if you say yes, short cleaned summaries of your AI-assisted sessions.",
+      "source": "./"
+    }
+  ]
+}
