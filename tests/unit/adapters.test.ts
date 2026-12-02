@@ -87,7 +87,7 @@ test("sign-in names the tool: device label `<OS> - <Tool>` and the authorize `to
 });
 
 test("`--tool=<id>` picks the install; anything else is refused", () => {
-  assert.equal(toolAdapter([]), claudeCode);
+  assert.equal(toolAdapter([]), claudeCode); // through the registry
   assert.equal(toolAdapter(["--tool=claude_code"]), claudeCode);
   assert.equal(toolAdapter(["--tool=nope"]), undefined);
   assert.equal(toolAdapter(["--tool=codex"]), adapterFor("codex")); // a known tool this build has no adapter for yet: undefined, so the hook stays silent
@@ -129,4 +129,45 @@ test("test_no_summary_without_toolless_headless_mode: a tool that cannot summari
   assert.equal(r.kind, "session");
   assert.equal(r.insight, undefined);
   assert.equal(asked, 0, "the session text never went to a model");
+});
+
+test("each tool's install has its own OS key entry: one tool's uninstall never removes another's key (AIP-J1)", async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { openMasterKey } = await import("../../src/keystore/os.js");
+  const keys = new Map<string, string>();
+  const exec = async (_c: string, args: string[], stdin?: string) => {
+    if (args[0] === "find-generic-password") {
+      const k = keys.get(args[4]!);
+      return k ? { ok: true, out: k + "\n" } : { ok: false, out: "", code: 44 };
+    }
+    if (args[0] === "-i") {
+      const m = /-a (\S+) -w ([0-9a-f]{64})/.exec(stdin ?? "")!;
+      keys.set(m[1]!, m[2]!);
+      return { ok: true, out: "" };
+    }
+    if (args[0] === "delete-generic-password") {
+      keys.delete(args[4]!);
+      return { ok: true, out: "" };
+    }
+    return { ok: false, out: "" };
+  };
+  const a = await openMasterKey(mkdtempSync(join(tmpdir(), "owl-k-")), "darwin", exec);
+  const b = await openMasterKey(mkdtempSync(join(tmpdir(), "owl-k-")), "darwin", exec, "master-key-codex");
+  assert.ok(!a.key.equals(b.key));
+  await b.store.remove();
+  assert.equal((await a.store.read()).kind, "found", "the Claude Code key survives the Codex uninstall");
+});
+
+test("the shared off flag turns every tool's capture off (AIP-C1)", async () => {
+  const { mkdtempSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { pathsFor } = await import("../../src/paths.js");
+  const { isOff } = await import("../../src/state/off.js");
+  const base = mkdtempSync(join(tmpdir(), "owl-off-"));
+  const codex = pathsFor(join(base, "tools", "codex"), join(base, "off"));
+  assert.equal(isOff(codex, {}), false);
+  writeFileSync(join(base, "off"), "");
+  assert.equal(isOff(codex, {}), true);
+  assert.equal(defaultPaths("codex").sharedOffFile, defaultPaths().sharedOffFile);
 });

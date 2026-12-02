@@ -8,7 +8,7 @@ import { isatty } from "node:tty";
 import { randomInt } from "node:crypto";
 import { CONSENT_QUESTION } from "../send/contract.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
-import { isToolId, type ToolId } from "../adapters/types.js";
+import { isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
 
 export interface Io {
@@ -130,7 +130,7 @@ async function main(): Promise<void> {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   main().catch((e: unknown) => {
-    if (e instanceof ToolNotShipped) process.stdout.write(`This build of OnePeek Owl does not support ${e.message} yet. Nothing was changed.\n`);
+    if (e instanceof ToolNotShipped) process.stdout.write(`This build of OnePeek Owl does not support ${isToolId(e.message) ? TOOL_NAMES[e.message] : "this tool"} yet. Nothing was changed.\n`);
     else if (e instanceof KeyStoreUnavailable) process.stdout.write(`The OS key store is unavailable (${e.store}). Nothing was changed and no new key was made: unlock the key store and run the command again.\n`);
     else process.stdout.write("Something went wrong. Nothing was changed.\n");
     process.exitCode = 1;

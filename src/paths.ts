@@ -16,9 +16,11 @@ export interface Paths {
   workDir: string;
   /** Which master-key store this device chose at first use (never a secret). */
   keyStoreFile: string;
+  /** AIP-C1: the one flag file that turns every tool's capture off (`~/.onepeek/worklog/off`), whichever root this is. */
+  sharedOffFile: string;
 }
 
-export function pathsFor(root: string): Paths {
+export function pathsFor(root: string, sharedOffFile: string = join(root, "off")): Paths {
   return {
     root,
     queueDir: join(root, "queue"),
@@ -31,6 +33,7 @@ export function pathsFor(root: string): Paths {
     lockFile: join(root, "helper.lock"),
     workDir: join(root, "work"),
     keyStoreFile: join(root, "keystore.json"),
+    sharedOffFile,
   };
 }
 
@@ -40,5 +43,5 @@ export function pathsFor(root: string): Paths {
  */
 export function defaultPaths(tool: ToolId = DEFAULT_TOOL): Paths {
   const base = join(homedir(), ".onepeek", "worklog");
-  return pathsFor(tool === DEFAULT_TOOL ? base : join(base, "tools", tool));
+  return pathsFor(tool === DEFAULT_TOOL ? base : join(base, "tools", tool), join(base, "off"));
 }

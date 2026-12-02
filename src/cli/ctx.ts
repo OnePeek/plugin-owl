@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { buildInfo, type BuildInfo } from "../config.js";
-import { openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
+import { ACCOUNT, openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
 import { readVault, writeVault, type Vault } from "../keystore/vault.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
@@ -66,7 +66,7 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
   const adapter = adapterFor(tool);
   if (!adapter) throw new ToolNotShipped(tool);
   const paths = over.paths ?? defaultPaths(tool);
-  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec);
+  const { store, key } = await openMasterKey(paths.root, over.platform, over.exec, tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`);
   let sha: string | undefined;
   const c: Ctx = {
     paths,

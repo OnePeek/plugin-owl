@@ -8,8 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
-import { claudeCode } from "../adapters/claude_code/index.js";
-import { isToolId, type Adapter } from "../adapters/types.js";
+import { DEFAULT_TOOL, isToolId, type Adapter } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
 import { DRAIN_ENV, pickEnv } from "../state/env.js";
 import { captureAllowed, projectKey, readState, writeState } from "../state/store.js";
@@ -31,12 +30,13 @@ function readStdin(): string {
 /** The hook names its tool with one `--tool=<id>` argument (the installer writes it); none means the default tool. */
 export function toolAdapter(argv: string[]): Adapter | undefined {
   const flag = argv.find((a) => a.startsWith("--tool="));
-  if (flag === undefined) return claudeCode;
+  if (flag === undefined) return adapterFor(DEFAULT_TOOL);
   const id = flag.slice("--tool=".length);
   return isToolId(id) ? adapterFor(id) : undefined;
 }
 
-export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter = claudeCode): string | undefined {
+export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter | undefined = adapterFor(DEFAULT_TOOL)): string | undefined {
+  if (!adapter) return undefined;
   let ev: Record<string, unknown>;
   try {
     ev = JSON.parse(raw) as Record<string, unknown>;

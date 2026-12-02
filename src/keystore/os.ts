@@ -42,11 +42,12 @@ export const realExec: Exec = (cmd, args, stdin) =>
   });
 
 const SERVICE = "onepeek-worklog";
-const ACCOUNT = "master-key";
+/** The key entry of the default tool's install. Every other install has its own entry (`master-key-<tool>`, AIP-J1). */
+export const ACCOUNT = "master-key";
 const hex32 = (s: string): Buffer | undefined => (/^[0-9a-f]{64}$/.test(s.trim()) ? Buffer.from(s.trim(), "hex") : undefined);
 const found = (b: Buffer | undefined): ReadResult => (b ? { kind: "found", key: b } : { kind: "error" });
 
-function macos(exec: Exec): MasterKeyStore {
+function macos(exec: Exec, ACCOUNT: string): MasterKeyStore {
   return {
     name: "macos-keychain",
     read: async () => {
@@ -60,7 +61,7 @@ function macos(exec: Exec): MasterKeyStore {
   };
 }
 
-function linux(exec: Exec): MasterKeyStore {
+function linux(exec: Exec, ACCOUNT: string): MasterKeyStore {
   const attrs = ["service", SERVICE, "account", ACCOUNT];
   return {
     name: "secret-service",
@@ -126,8 +127,8 @@ export function fileStore(root: string): MasterKeyStore {
   };
 }
 
-function osStore(root: string, platform: NodeJS.Platform, exec: Exec): MasterKeyStore | undefined {
-  return platform === "darwin" ? macos(exec) : platform === "linux" ? linux(exec) : platform === "win32" ? windowsDpapi(root, exec) : undefined;
+function osStore(root: string, platform: NodeJS.Platform, exec: Exec, account: string): MasterKeyStore | undefined {
+  return platform === "darwin" ? macos(exec, account) : platform === "linux" ? linux(exec, account) : platform === "win32" ? windowsDpapi(root, exec) : undefined;
 }
 
 /** True when this device already holds worklog state that only the existing master key can open. */
@@ -140,10 +141,14 @@ function hasState(root: string): boolean {
  * the OS store or (macOS, Linux) the user-only file; else, only on a device with no state, mint one in the OS store, or
  * (macOS, Linux) the user-only file when no OS store works. Windows never falls back to a plain file.
  */
-export async function openMasterKey(root: string, platform: NodeJS.Platform = process.platform, exec: Exec = realExec): Promise<{ store: MasterKeyStore; key: Buffer }> {
+/**
+ * `account` names the key entry on macOS and Linux: one per install, so one tool's uninstall never removes another tool's
+ * key (decision 196, AIP-J1). Windows DPAPI and the user-only file already live under the install's own root.
+ */
+export async function openMasterKey(root: string, platform: NodeJS.Platform = process.platform, exec: Exec = realExec, account: string = ACCOUNT): Promise<{ store: MasterKeyStore; key: Buffer }> {
   const recordFile = join(root, "keystore.json");
   const recorded = readJson<{ store?: KeyStoreName }>(recordFile, {}).store;
-  const os = osStore(root, platform, exec);
+  const os = osStore(root, platform, exec, account);
   const file = platform === "win32" ? undefined : fileStore(root);
   const byName = [os, file].find((s) => s && s.name === recorded);
   if (recorded) {
