@@ -23,7 +23,10 @@ export class FakeServer {
   base = "https://api.test.onepeek";
   seen: Seen[] = [];
   accepted: SignedRecord[] = [];
+  /** The person's stored summaries answer (given on the web page); the register answer carries it as summaries_consent. */
   consent = true;
+  /** When true, registration answers 409 install_limit. */
+  installLimit = false;
   revoked = false;
   paused = false;
   /** When set, the next POST /records fails with this status and reason (once); `network` makes fetch throw instead. */
@@ -105,14 +108,14 @@ export class FakeServer {
   }
 
   private register(body: string, jkt: string): ReturnType<FetchLike> {
-    const b = JSON.parse(body) as { public_key: PublicJwk; consent_text: boolean } & Record<string, unknown>;
+    const b = JSON.parse(body) as { public_key: PublicJwk } & Record<string, unknown>;
     if (thumbprint(b.public_key) !== jkt) return problem(403, "key_mismatch");
-    const need = ["public_key", "key_alg", "key_store", "tool", "tool_version", "os", "plugin_version", "plugin_build_sha256", "device_name", "consent_text", "consent_version"];
+    const need = ["public_key", "key_alg", "key_store", "tool", "tool_version", "os", "plugin_version", "plugin_build_sha256", "device_name"];
     for (const k of need) if (b[k] === undefined) return problem(422, "schema_invalid");
     this.installJwk = b.public_key;
     this.installBody = b;
-    this.consent = b.consent_text === true;
-    return json(201, { install_id: this.installId, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 600, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
+    if (this.installLimit) return problem(409, "install_limit");
+    return json(201, { install_id: this.installId, summaries_consent: this.consent, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 600, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
   }
 
   private records(body: string): ReturnType<FetchLike> {

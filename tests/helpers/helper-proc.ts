@@ -11,7 +11,7 @@ export const GOOD_SUMMARY = JSON.stringify({ summary: "Found a race between cach
 async function main(): Promise<void> {
   const [root, cfg, base, ingestAt, sendAt] = process.argv.slice(2) as [string, string, string, string, string];
   const clock = { now: Number(ingestAt) };
-  const ctx = await openCtx({ paths: pathsFor(root), now: () => clock.now, toolHome: cfg, info: { env: "prod", apiBase: base, pluginVersion: "0.1.0" }, summariser: async () => GOOD_SUMMARY, ...NO_OS_STORE });
+  const ctx = await openCtx({ paths: pathsFor(root), now: () => clock.now, toolHome: cfg, info: { env: "prod", apiBase: base, webBase: "https://web.test.onepeek", pluginVersion: "0.1.0" }, summariser: async () => GOOD_SUMMARY, ...NO_OS_STORE });
   await ingest(ctx);
   clock.now = Number(sendAt);
   process.stdout.write(JSON.stringify({ send: await send(ctx) }) + "\n");

@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { discard, status, verify } from "../../src/cli/commands.js";
-import { askConsentWith, MIN_HUMAN_MS, type Prompter } from "../../src/cli/cli.js";
 import { ingest, send } from "../../src/cli/engine.js";
 import { breakIfStale, withLock } from "../../src/cli/lock.js";
 import { checkText, isPathLike, taintHit } from "../../src/clean/filter.js";
@@ -516,17 +515,6 @@ test("test_project_hook_cannot_sign", async () => {
   writeFileSync(join(env.ctx.paths.queueDir, "evil2.jsonl"), JSON.stringify({ e: "SessionEnd", ts: env.clock.now, cwd: "/work/shop", tp: join(env.ctx.toolHome, "projects", "p", "other.jsonl") }) + "\n");
   assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(signedEvents(env).length, 0);
-});
-
-test("consent needs a real terminal, an explicit yes and a typed confirmation word; typeahead never counts", async () => {
-  const script = (answers: { text: string; afterMs: number }[], interactive = true): Prompter => ({ interactive, ask: async () => answers.shift() ?? { text: "", afterMs: 9999 } });
-  const human = MIN_HUMAN_MS + 500;
-  assert.equal(await askConsentWith(script([{ text: "yes", afterMs: human }, { text: "orbit42", afterMs: human }], false), "orbit42"), false, "no terminal");
-  assert.equal(await askConsentWith(script([{ text: "yes", afterMs: 3 }, { text: "orbit42", afterMs: 3 }]), "orbit42"), false, "typed ahead (piped)");
-  assert.equal(await askConsentWith(script([{ text: "y", afterMs: human }, { text: "orbit42", afterMs: human }]), "orbit42"), false, "only yes");
-  assert.equal(await askConsentWith(script([{ text: "yes", afterMs: human }, { text: "yes", afterMs: human }]), "orbit42"), false, "wrong word");
-  assert.equal(await askConsentWith(script([{ text: "yes", afterMs: human }, { text: "orbit42", afterMs: 10 }]), "orbit42"), false, "word typed ahead");
-  assert.equal(await askConsentWith(script([{ text: "yes", afterMs: human }, { text: " orbit42 ", afterMs: human }]), "orbit42"), true);
 });
 
 test("status shows the device's own reason codes, never matched text", async () => {

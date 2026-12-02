@@ -28,6 +28,8 @@ export interface InstallOpts {
   /** Only this tool, when given. */
   only?: ToolId;
   out: (line: string) => void;
+  /** Told of a found tool whose hooks come from its own OnePeek Owl plug-in (setup still connects it). */
+  viaPlugin?: (tool: ToolId) => void;
 }
 
 function readList(file: string): Written[] {
@@ -71,6 +73,11 @@ export function install(o: InstallOpts): Written[] {
       o.out(`${TOOL_NAMES[tool]}: not found on this computer, skipped.`);
       continue;
     }
+    if (hf.ownPlugin?.(home)) {
+      o.out(`${TOOL_NAMES[tool]}: the OnePeek Owl plug-in is enabled, so its hooks come from there; nothing was written.`);
+      o.viaPlugin?.(tool);
+      continue;
+    }
     const file = hf.path(home);
     const existed = existsSync(file);
     const doc = readDoc(file);
@@ -98,7 +105,7 @@ export function install(o: InstallOpts): Written[] {
   return done;
 }
 
-export function uninstall(o: Omit<InstallOpts, "command">): Written[] {
+export function uninstall(o: Omit<InstallOpts, "command" | "viaPlugin">): Written[] {
   const list = readList(o.listFile);
   const removed: Written[] = [];
   const kept: Written[] = [];

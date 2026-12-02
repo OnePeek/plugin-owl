@@ -1,7 +1,9 @@
-// The Claude Code adapter: its hooks (plug-in manifest, hooks/hooks.json), its transcript under the projects folder, and the
+// The Claude Code adapter: its hooks (the onepeek-owl plug-in's hooks/hooks.json, or the user-level settings.json that setup
+// writes when that plug-in is not enabled), its transcript under the projects folder, and the
 // headless summary run (AIP-J7: `claude -p` with tools turned off). Claude Code gives every usage field.
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, join, sep } from "node:path";
+import { matcherGroups } from "../hookfiles.js";
 import type { Adapter, HookInput } from "../types.js";
 import { parseTranscript } from "./transcript.js";
 
@@ -39,4 +41,25 @@ export const claudeCode: Adapter = {
   sessionEndHook: true,
   writesSummary: true,
   testedOnRealLogs: true,
+  hookFile: {
+    path: (toolHome) => join(toolHome, "settings.json"),
+    installed: (toolHome) => existsSync(toolHome),
+    ...matcherGroups({ SessionStart: 5, Stop: 5, PreCompact: 5, SessionEnd: 5 }),
+    ownPlugin: (toolHome) => pluginEnabled(join(toolHome, "settings.json")),
+  },
 };
+
+/** The plug-in's name in `.claude-plugin/plugin.json`; Claude Code keys enabled plug-ins as `<name>@<marketplace>`. */
+const PLUGIN = "onepeek-owl";
+
+/** True when the user-level settings enable the onepeek-owl plug-in from any marketplace. */
+export function pluginEnabled(settingsFile: string): boolean {
+  try {
+    const v: unknown = JSON.parse(readFileSync(settingsFile, "utf8"));
+    const on = v && typeof v === "object" ? (v as Record<string, unknown>)["enabledPlugins"] : undefined;
+    if (!on || typeof on !== "object" || Array.isArray(on)) return false;
+    return Object.entries(on as Record<string, unknown>).some(([k, x]) => x === true && (k === PLUGIN || k.startsWith(`${PLUGIN}@`)));
+  } catch {
+    return false;
+  }
+}

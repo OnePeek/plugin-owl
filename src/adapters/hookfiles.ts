@@ -22,6 +22,8 @@ export interface HookFile {
   remove(doc: Json, cmd: HookCommand): Json;
   /** True when the document holds no hook entry at all (so a file the installer created may be deleted). */
   empty(doc: Json): boolean;
+  /** True when the tool's own OnePeek Owl plug-in is enabled: its hooks come from there, so none are written (no double counting). */
+  ownPlugin?(toolHome: string): boolean;
   /** What the person does so the tool runs new hooks, when the tool asks for it. */
   trustHint?: string;
 }

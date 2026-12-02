@@ -1,65 +1,18 @@
-// `onepeek-owl <command>`: the ten commands of AIP-B2 and nothing else. Argument parsing is deliberately tiny: a command
-// name plus the flags `--here` and `--reset`. Anything else is refused, so no content can be typed in. The one question the
-// plugin asks (share summaries?) is asked by the helper itself on a real terminal: never from an argument, never via the model.
+#!/usr/bin/env node
+// `owl <command>` (package `@onepeek/owl`): `setup` plus the ten commands of AIP-B2 and nothing else. Argument parsing is
+// deliberately tiny: a command name plus the flags `--here`, `--reset` and `--tool=<id>`. Anything else is refused, so no
+// content can be typed in. The terminal asks nothing and never reads stdin: the summaries answer is given on the OnePeek
+// "Connect this device?" page in the browser (decision 198, AIP-C1).
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COMMANDS, connect, discard, preview, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
-import { createInterface } from "node:readline";
-import { isatty } from "node:tty";
-import { randomInt } from "node:crypto";
-import { CONSENT_QUESTION } from "../send/contract.js";
+import { COMMANDS, connect, discard, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
+import { setup } from "./setup.js";
+import { hookCommand } from "../install/main.js";
+import { defaultPaths } from "../paths.js";
+import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
-
-export interface Io {
-  /** Ask the person the consent question. Resolves true only for an explicit yes typed at a real terminal. */
-  askConsent: () => Promise<boolean>;
-}
-
-/** One prompt and the typed line, with how long after the prompt appeared the line arrived. */
-export interface Prompter {
-  interactive: boolean;
-  ask(question: string): Promise<{ text: string; afterMs: number }>;
-}
-
-/** A line that arrives sooner than this after its prompt was typed ahead (piped, scripted): it never counts as an answer. */
-export const MIN_HUMAN_MS = 400;
-const WORDS = ["harbor", "maple", "orbit", "lantern", "meadow", "cobalt", "willow", "summit", "pebble", "falcon", "canyon", "ember", "glacier", "juniper", "quartz", "tundra"];
-
-/**
- * The consent question (AIP-C1): an explicit "yes", then a confirmation word chosen at random and shown only now, typed
- * back exactly. Both lines must arrive after their prompt was shown (no typeahead). No terminal means no answer, which is NO.
- * Limit (documented in docs/guidelines.md): a program that drives a pseudo-terminal, reads the screen and types the word
- * can still answer; the server-side consent record, visible and changeable in the web app, is the backstop.
- */
-export async function askConsentWith(p: Prompter, word = `${WORDS[randomInt(WORDS.length)]}${randomInt(10, 100)}`): Promise<boolean> {
-  if (!p.interactive) return false;
-  const a = await p.ask(`${CONSENT_QUESTION} (type yes or no; no is the default): `);
-  if (a.afterMs < MIN_HUMAN_MS || !/^\s*yes\s*$/i.test(a.text)) return false;
-  const b = await p.ask(`To confirm, type the word ${word}: `);
-  return b.afterMs >= MIN_HUMAN_MS && b.text.trim() === word;
-}
-
-/** A real interactive terminal: stdin and stdout are TTYs and stdin can switch to raw mode (a pipe cannot). */
-export function ttyPrompter(): Prompter {
-  // process.stdin is only touched on a real terminal: opening it on a pipe (a hook, CI) can keep the process alive
-  const tty = isatty(0) && isatty(1);
-  const stdin = tty ? (process.stdin as NodeJS.ReadStream) : undefined;
-  return {
-    interactive: stdin !== undefined && stdin.isTTY === true && process.stdout.isTTY === true && typeof stdin.setRawMode === "function",
-    ask: (q) =>
-      new Promise((resolve) => {
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        const shown = Date.now();
-        rl.question(q, (text) => {
-          rl.close();
-          resolve({ text, afterMs: Date.now() - shown });
-        });
-      }),
-  };
-}
-
-export const terminalIo: Io = { askConsent: () => askConsentWith(ttyPrompter()) };
 
 const FLAGS = new Set(["--here", "--reset"]);
 
@@ -74,22 +27,32 @@ export function parseTool(argv: string[]): ToolId | undefined | { error: string 
 export function parseArgs(argv: string[]): { cmd: CommandName; here: boolean; reset: boolean } | { error: string } {
   const [name, ...all] = argv;
   const rest = all.filter((a) => !a.startsWith("--tool="));
-  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: onepeek-owl <${COMMANDS.join("|")}> [--here] [--reset] [--tool=<id>]` };
+  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: owl <${COMMANDS.join("|")}> [--here] [--reset] [--tool=<id>]` };
   for (const f of rest) if (!FLAGS.has(f)) return { error: `Unknown argument. This tool takes no content.` };
   const tool = parseTool(all);
   if (tool !== undefined && typeof tool === "object") return tool;
   return { cmd: name as CommandName, here: rest.includes("--here"), reset: rest.includes("--reset") };
 }
 
-export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string, io: Io = terminalIo): Promise<number> {
+export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string): Promise<number> {
   const a = parseArgs(argv);
   if ("error" in a) {
     out.line(a.error);
     return 2;
   }
   switch (a.cmd) {
-    case "connect":
-      return (await connect(ctx, out, { summaries: await io.askConsent(), reset: a.reset })) ? 0 : 1;
+    case "setup":
+      // setup opens one context per tool itself (main runs it without this one)
+      return (await runSetup(out, parseTool(argv) as ToolId | undefined)).every((r) => r.ok) ? 0 : 1;
+    case "connect": {
+      if (ctx.vault().install && !a.reset) {
+        out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
+        return 1;
+      }
+      const r = await connect(ctx, out, { reset: a.reset });
+      out.line(resultLine([r]));
+      return r.ok ? 0 : 1;
+    }
     case "status":
       status(ctx, out);
       return 0;
@@ -117,15 +80,36 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
   }
 }
 
+/** `setup` on this computer: the hook entry of this build, the person's own tool folders, the default paths. */
+export function runSetup(out: Out, only: ToolId | undefined): ReturnType<typeof setup> {
+  const script = fileURLToPath(new URL("../hook/enqueue.js", import.meta.url));
+  const root = defaultPaths();
+  return setup(out, {
+    env: pickEnv(TOOL_HOME_ENV),
+    listFile: join(root.root, "installed-hooks.json"),
+    logFile: root.setupLog,
+    command: (tool) => hookCommand(process.execPath, script, tool),
+    open: (tool) => openCtx({ tool }),
+    ...(only ? { only } : {}),
+  });
+}
+
 async function main(): Promise<void> {
-  const tool = parseTool(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const out: Out = { line: (s) => void process.stdout.write(s + "\n") };
+  const tool = parseTool(argv);
   if (tool !== undefined && typeof tool === "object") {
-    process.stdout.write(tool.error + "\n");
+    out.line(tool.error);
     process.exitCode = 2;
     return;
   }
+  const a = parseArgs(argv);
+  if (!("error" in a) && a.cmd === "setup") {
+    process.exitCode = (await runSetup(out, tool)).every((r) => r.ok) ? 0 : 1;
+    return;
+  }
   const ctx = await openCtx(tool !== undefined ? { tool } : {});
-  process.exitCode = await runCommand(ctx, process.argv.slice(2), { line: (s) => process.stdout.write(s + "\n") }, process.cwd());
+  process.exitCode = await runCommand(ctx, argv, out, process.cwd());
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

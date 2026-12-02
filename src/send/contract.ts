@@ -14,8 +14,6 @@ export const PATHS = {
 
 export const CLIENT_ID = "onepeek-worklog-plugin";
 export const SCOPE = "worklog.capture";
-export const CONSENT_QUESTION = "Share short summaries of my AI work with OnePeek?";
-export const CONSENT_VERSION = "2026-11-26.1";
 
 export const REASONS = [
   "oauth_bad_request", "invalid_cursor", "invalid_token", "dpop_invalid", "dpop_nonce_required", "token_scope", "stepup_required", "not_signed_in",

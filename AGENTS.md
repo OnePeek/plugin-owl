@@ -50,7 +50,7 @@ The v2 collector is built (PR plugin-owl#66): software keys only (hardware keys,
 
 ## Repo traps
 - `dist/` is a build output and is gitignored: a marketplace install needs a release build.
-- Consent for summaries is asked by the helper on a real terminal only; no flag, skill or model can answer it.
+- Consent for summaries is asked only on the OnePeek web page at connect (decision 198); the device takes it from the install answer (`summaries_consent`) and `controls`. No flag, skill, model or terminal answers it.
 - **Generated code** from `onepeek-docs/contracts/` is never edited by hand.
 
 ## Docs gaps

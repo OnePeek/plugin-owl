@@ -1,12 +1,12 @@
 // The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
-// scope flag (`--here`, meaning "this project"); the consent answer is typed by the person at a terminal, see cli.ts.
+// scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
 import { rmSync } from "node:fs";
 import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
 import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
 import { Api } from "../send/http.js";
-import { CLIENT_ID, CONSENT_QUESTION, CONSENT_VERSION, PATHS, SCOPE } from "../send/contract.js";
-import { openBrowser, waitForCallback } from "../send/loopback.js";
+import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
+import { openBrowser, waitForCallback, type Done, type DoneReason } from "../send/loopback.js";
 import { projectKey, readState, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
@@ -31,91 +31,132 @@ export function shownEmail(v: unknown): string | undefined {
 }
 const EMAIL_SHAPE = /^[A-Za-z0-9.!#$%&'*+=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/;
 
-const SIGNED_IN_NO_EMAIL = "Signed in to OnePeek (the server did not name the account; the device list in the web app shows it)";
-
-export const COMMANDS = ["connect", "status", "pause", "resume", "off", "on", "preview", "discard", "verify", "uninstall"] as const;
+export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "preview", "discard", "verify", "uninstall"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 export interface Out {
   line(s: string): void;
 }
 
-const EMPLOYER = "Your employer may not allow this. Check first.";
+/** How one tool's connect ended: what the terminal's one line and the done page say (UC-PLG-001 step 6). */
+export interface ConnectResult {
+  ok: boolean;
+  tool: ToolId;
+  /** The account email, only when it is a plain email (see shownEmail). */
+  email?: string;
+  /** Why it failed, in one plain phrase for the terminal line. */
+  why?: string;
+  /** True when the person pressed Cancel on the page. */
+  cancelled?: boolean;
+}
 
-export async function connect(ctx: Ctx, out: Out, o: { summaries: boolean; reset?: boolean; openUrl?: (u: string) => void; port?: number; timeoutMs?: number }): Promise<boolean> {
-  if (ctx.vault().install && !o.reset) {
-    out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
-    return false;
-  }
-  out.line(EMPLOYER);
-  out.line(o.summaries ? `You answered yes to: ${CONSENT_QUESTION} Short cleaned summaries may be sent after a 10 minute hold.` : `Summaries are off (no yes was given at a terminal). Only usage numbers will be sent. To turn summaries on, run this connect command in your own terminal and answer yes.`);
+export interface ConnectOpts {
+  reset?: boolean;
+  /** Opens the sign-in page; false means no browser could be opened, so the URL is printed (the only extra line). */
+  openUrl?: (u: string) => boolean | void | Promise<boolean | void>;
+  port?: number;
+  timeoutMs?: number;
+  holdMs?: number;
+  /** The tool setup connects after this one: the done page says the browser opens again for it. */
+  next?: ToolId;
+}
+
+const WHY: Record<DoneReason, string> = {
+  sign_in: "sign-in did not finish",
+  registration: "OnePeek could not register this device",
+  install_limit: "already connected on 3 computers",
+  timeout: "the request timed out",
+};
+
+/**
+ * Connects one tool (UC-PLG-001 steps 2 to 6). The terminal asks nothing (decision 198): the summaries answer is given on
+ * the "Connect this device?" page and comes back as `summaries_consent` in the install registration answer. Prints nothing
+ * itself except the URL when no browser can be opened; the caller prints the one result line.
+ */
+export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<ConnectResult> {
+  const tool = ctx.tool;
+  const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
+  if (ctx.vault().install && !o.reset) return fail("already connected (run connect with --reset to replace it)");
   const prior = ctx.vault().install?.install_id;
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
   const port = o.port ?? randomPort();
-  const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel(osPlatform(), ctx.tool), tool: ctx.tool });
-  const waiting = waitForCallback(port, pkce.state, o.timeoutMs);
-  (o.openUrl ?? openBrowser)(url);
-  out.line("Opening your browser to sign in to OnePeek...");
+  const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel(osPlatform(), tool), tool });
+  const waiting = waitForCallback(port, pkce.state, { webBase: ctx.info.webBase, tag: { tool, ...(o.next ? { next: o.next } : {}) }, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.holdMs !== undefined ? { holdMs: o.holdMs } : {}) });
+  const opened = await (o.openUrl ?? openBrowser)(url);
+  if (opened === false) out.line(`Open this page in your browser to connect ${TOOL_NAMES[tool]}: ${url}`);
   const cb = await waiting;
+  const page = (d: Done): void => cb.reply(d);
+  const failed = (reason: DoneReason): ConnectResult => {
+    page({ result: "failed", reason });
+    return fail(cb.expired() ? WHY.timeout : WHY[reason]);
+  };
   if (cb.error === "access_denied") {
     // the person pressed Cancel on the web page: a clear stop, no retry
-    out.line("Connection cancelled in the browser. Nothing was connected.");
-    return false;
+    page({ result: "cancelled" });
+    return fail("you cancelled in the browser", { cancelled: true });
   }
-  if (!cb.code) {
-    out.line("Sign-in did not finish. Nothing was connected.");
-    return false;
-  }
+  if (cb.error === "timeout") return fail("sign-in timed out");
+  if (!cb.code) return failed("sign_in");
   const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
   const tok = await api.call("POST", PATHS.token, { form: { grant_type: "authorization_code", code: cb.code, code_verifier: pkce.verifier, redirect_uri: `http://127.0.0.1:${port}/callback`, client_id: CLIENT_ID } });
   const tb = tok.body as { access_token?: string; refresh_token?: string; account_email?: string; expires_in?: number } | undefined;
-  if (tok.status !== 200 || !tb?.access_token || !tb.refresh_token) {
-    out.line("Sign-in was refused. Nothing was connected.");
-    return false;
-  }
+  if (tok.status !== 200 || !tb?.access_token || !tb.refresh_token) return failed("sign_in");
   const email = shownEmail(tb.account_email);
-  out.line(`${email ? `Signed in as ${email}` : SIGNED_IN_NO_EMAIL}. Registering this device...`);
   const body = {
     public_key: signer.publicJwk,
     key_alg: signer.alg,
     key_store: signer.keyStore,
-    tool: ctx.tool,
+    tool,
     tool_version: "unknown",
     os: osPlatform() === "darwin" ? "macos" : osPlatform() === "win32" ? "windows" : "linux",
     plugin_version: ctx.info.pluginVersion,
     plugin_build_sha256: ctx.buildSha256(),
-    device_name: deviceLabel(osPlatform(), ctx.tool),
-    consent_text: o.summaries,
-    consent_version: CONSENT_VERSION,
+    device_name: deviceLabel(osPlatform(), tool),
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
-  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
-  if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) {
-    out.line(`Registration was refused (${reg.reason ?? `http ${reg.status}`}). Nothing was connected.`);
-    return false;
-  }
+  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; summaries_consent?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
+  // the browser was already sent to the timed-out page: do not keep an install the person was told did not connect
+  if (cb.expired()) return fail(WHY.timeout);
   if (!software) throw new Error("hardware keys need the platform helper");
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
+  // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
+  const summaries = rb.summaries_consent === true;
   const saved = await withLock(ctx.paths.lockFile, () => {
     ctx.saveVault({
-    install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
-    refresh_token: tb.refresh_token,
-    access_token: tb.access_token,
-    access_expires_at: ctx.now() + (typeof tb.expires_in === "number" && tb.expires_in > 0 ? tb.expires_in * 1000 : 600_000),
-    ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
-    ...(email ? { account_email: email } : {}),
+      install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
+      refresh_token: tb.refresh_token,
+      access_token: tb.access_token,
+      access_expires_at: ctx.now() + (typeof tb.expires_in === "number" && tb.expires_in > 0 ? tb.expires_in * 1000 : 600_000),
+      ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
+      ...(email ? { account_email: email } : {}),
     });
-    ctx.saveConsent({ summaries: o.summaries, version: CONSENT_VERSION, at: new Date(ctx.now()).toISOString() });
-    ctx.saveControls({ summaries_consent: o.summaries });
-  }, 60_000);
-  if (!saved.ok) {
-    out.line("The helper is busy; nothing was saved. Run connect again in a moment.");
-    return false;
-  }
-  out.line(`Connected. Logging is on; session numbers are sent after a ${Math.round(rb.limits.hold_seconds / 60)} minute hold. Pause with /onepeek-pause.`);
-  return true;
+    ctx.saveControls({ summaries_consent: summaries });
+  }, 20_000);
+  if (!saved.ok) return failed("registration");
+  page({ result: "connected" });
+  return { ok: true, tool, ...(email ? { email } : {}) };
+}
+
+/** "A", "A and B", "A, B and C". */
+function list(names: string[]): string {
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The one terminal line (UC-PLG-001 step 6): `Connected as <email>. Logging is on for <tools>.`, a tool that failed named
+ * with one plain reason in the same line.
+ */
+export function resultLine(rs: ConnectResult[]): string {
+  const on = rs.filter((r) => r.ok);
+  const off = rs.filter((r) => !r.ok).map((r) => `${TOOL_NAMES[r.tool]} (${r.why ?? "not connected"})`);
+  if (rs.length === 0) return "No AI coding tool was found on this computer, so nothing was connected.";
+  if (on.length === 0) return `Nothing was connected: ${list(off)}.`;
+  const email = on.find((r) => r.email)?.email;
+  const head = `${email ? `Connected as ${email}` : "Connected to your OnePeek account"}. Logging is on for ${list(on.map((r) => TOOL_NAMES[r.tool]))}`;
+  return off.length ? `${head}; not connected: ${list(off)}.` : `${head}.`;
 }
 
 export function status(ctx: Ctx, out: Out): void {
@@ -126,7 +167,9 @@ export function status(ctx: Ctx, out: Out): void {
   const count = (s: string): number => items.filter((i) => i.state === s).length;
   out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
   out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${Object.keys(st.projects).length ? `, ${Object.keys(st.projects).length} project override(s)` : ""}.`);
-  out.line(`Summaries: ${ctx.consent()?.summaries ? "yes (you agreed)" : "no (numbers only)"}.`);
+  out.line(`Summaries: ${c.summaries_consent === true ? "yes (you agreed on the OnePeek page)" : "no (numbers only)"}.`);
+  const hint = ctx.adapter.hookFile?.trustHint;
+  if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
   out.line(`Pending ${count("pending")}, sent ${count("sent")}, held ${count("held")}${items.some((i) => i.state === "held") ? ` (${[...new Set(items.filter((i) => i.state === "held").map((i) => i.reason))].join(", ")})` : ""}, aged out ${count("dropped")}.`);
   if (c.server_state === "paused") out.line("Paused from the web app: nothing is sent until you resume there.");
@@ -222,7 +265,7 @@ export async function uninstall(ctx: Ctx, out: Out): Promise<void> {
     const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
     await api.call("POST", PATHS.revoke, { form: { token: v.refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
   }
-  for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.stateFile, ctx.paths.keyStoreFile]) rmSync(f, { force: true });
+  for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.keyStoreFile]) rmSync(f, { force: true });
   for (const d of [ctx.paths.queueDir, ctx.paths.policyDir]) rmSync(d, { recursive: true, force: true });
   await ctx.masterStore.remove();
   await fileStore(ctx.paths.root).remove();

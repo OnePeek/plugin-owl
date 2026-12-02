@@ -8,7 +8,10 @@ export interface Paths {
   queueDir: string;
   spoolFile: string;
   stateFile: string;
+  /** Written by builds before decision 198 (the terminal answer); only removed now, by uninstall. */
   consentFile: string;
+  /** What setup did (files written, per-tool notes), so the terminal stays at one line (UC-PLG-001 step 6). */
+  setupLog: string;
   controlsFile: string;
   vaultFile: string;
   policyDir: string;
@@ -27,6 +30,7 @@ export function pathsFor(root: string, sharedOffFile: string = join(root, "off")
     spoolFile: join(root, "spool", "spool.jsonl"),
     stateFile: join(root, "state.json"),
     consentFile: join(root, "consent.json"),
+    setupLog: join(root, "setup.log"),
     controlsFile: join(root, "controls.json"),
     vaultFile: join(root, "vault.enc"),
     policyDir: join(root, "policy"),

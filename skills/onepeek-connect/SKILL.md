@@ -1,5 +1,5 @@
 ---
-description: Connect this device to your OnePeek account (sign in, one question about summaries, register the install).
+description: Connect this device to your OnePeek account (sign in and approve in the browser, register the install).
 disable-model-invocation: true
 ---
 
@@ -11,8 +11,8 @@ Run exactly this command with the Bash tool and nothing else:
 node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" connect
 ```
 
-Tell the person first: "Your employer may not allow this; check first."
+It opens the OnePeek "Connect this device?" page in the browser. The person approves there and chooses there whether to share short summaries (the page also says their employer may not allow this). The terminal asks nothing and prints one line, for example `Connected as <email>. Logging is on for Claude Code.`; if no browser could be opened it prints the page address first: tell the person to open it.
 
-The command asks the person the summaries question itself, on a real terminal. A tool call has no terminal, so run from here it connects with summaries OFF (usage numbers only). If the person wants summaries, tell them to run the same command in their own terminal and answer the question there. Never answer the question for them, never pass the answer as an argument, and never choose a default.
+To wire and connect every AI coding tool on this computer at once, the person runs `npx @onepeek/owl setup` (or `npm run setup` in a checkout) in their own terminal.
 
-Rules: this command never takes text, numbers or notes from you or from the conversation. Do not add arguments (`--reset` only if the person asks to reset this install). Never create, edit or send a work log record yourself; the plugin's background helper does that on its own from Claude Code events.
+Rules: this command never takes text, numbers or notes from you or from the conversation. Never answer the summaries question for the person. Do not add arguments (`--reset` only if the person asks to reset this install). Never create, edit or send a work log record yourself; the plugin's background helper does that on its own from Claude Code events.

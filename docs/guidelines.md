@@ -42,9 +42,10 @@ scripts/  build.mjs (tsc + build-info), lint.mjs (CI rules)
   ids, CLI version, prompt, judge and set sha256 and the date.
 
 ## 5. Accepted limits (stated, not hidden)
-- Consent: the question needs a real interactive terminal, an explicit `yes` and a confirmation word chosen at random
-  and typed back; typed-ahead (piped) input never counts. A program that drives a pseudo-terminal, reads the screen and
-  types the word can still answer. The backstop is the server-side consent record, shown and changeable in the web app.
+- Consent (decision 198): the terminal asks nothing and never reads stdin. The summaries yes or no is given on the
+  OnePeek "Connect this device?" page, where the person is signed in; the install registration answer carries it as
+  `summaries_consent` and the device keeps it as its control (only an explicit `true` sends text). The server-side
+  consent record, shown and changeable in the web app, is the source; the device follows every `controls` update.
 - Transcript source (AIP-H2.8): only `<CLAUDE_CONFIG_DIR>/projects/**/<session_id>.jsonl` is read. Code that runs as
   the person can write there or start the hook with its own `CLAUDE_CONFIG_DIR`; this narrows the path, it does not
   make a crafted transcript impossible (LLD §11: a prompt-injected session has the person's powers).
