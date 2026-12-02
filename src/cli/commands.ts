@@ -1,6 +1,6 @@
 // The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
-import { rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
 import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
@@ -79,6 +79,9 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const tool = ctx.tool;
   const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
   if (ctx.vault().install && !o.reset) return fail("already connected (run connect with --reset to replace it)");
+  // asked now, however this run ends: the hook never opens the page by itself again (AIP-C3)
+  mkdirSync(ctx.paths.root, { recursive: true, mode: 0o700 });
+  writeFileSync(ctx.paths.askedFile, "", { mode: 0o600 });
   const prior = ctx.vault().install?.install_id;
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
@@ -140,6 +143,10 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const summaries = rb.summaries_consent === true;
   const saved = await withLock(ctx.paths.lockFile, () => {
     // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
+    // `uninstall` ran while the page was open: the marker and the keys are gone, so this sign-in is not kept
+    if (!existsSync(ctx.paths.askedFile)) return "gone";
+    // another connect of this tool finished first (a retry while the first page was open): that one is kept
+    if (ctx.vault().install && !o.reset) return "already";
     if (!cb.claim()) return false;
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
@@ -150,8 +157,18 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
       ...(email ? { account_email: email } : {}),
     });
     ctx.saveControls({ summaries_consent: summaries });
+    rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);
+  if (saved.ok && saved.value === "gone") {
+    await drop("this device was disconnected meanwhile");
+    return failed("registration");
+  }
+  if (saved.ok && saved.value === "already") {
+    await drop("this tool was already connected from another page");
+    page({ result: "connected" });
+    return { ok: true, tool, ...(email ? { email } : {}) };
+  }
   if (saved.ok && !saved.value) {
     await drop(WHY.timeout);
     return fail(WHY.timeout);
@@ -282,18 +299,25 @@ export function verify(ctx: Ctx, out: Out): boolean {
   return true;
 }
 
-export async function uninstall(ctx: Ctx, out: Out): Promise<void> {
-  const v = ctx.vault();
-  const signer = ctx.signer();
-  if (signer && v.refresh_token) {
-    const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
-    await api.call("POST", PATHS.revoke, { form: { token: v.refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
-  }
-  for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.keyStoreFile]) rmSync(f, { force: true });
-  for (const d of [ctx.paths.queueDir, ctx.paths.policyDir]) rmSync(d, { recursive: true, force: true });
-  await ctx.masterStore.remove();
-  await fileStore(ctx.paths.root).remove();
-  out.line("Uninstalled: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too.");
+/** False when a running helper kept the lock: nothing was changed then. */
+export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
+  const r = await withLock(ctx.paths.lockFile, async () => {
+    const v = ctx.vault();
+    const signer = ctx.signer();
+    if (signer && v.refresh_token) {
+      const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
+      await api.call("POST", PATHS.revoke, { form: { token: v.refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
+    }
+    // first: from here a hook of a plug-in that is still enabled records nothing and opens nothing
+    mkdirSync(ctx.paths.root, { recursive: true, mode: 0o700 });
+    writeFileSync(ctx.paths.disconnectedFile, String(ctx.now()), { mode: 0o600 });
+    for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.keyStoreFile, ctx.paths.askedFile]) rmSync(f, { force: true });
+    for (const d of [ctx.paths.queueDir, ctx.paths.policyDir]) rmSync(d, { recursive: true, force: true });
+    await ctx.masterStore.remove();
+    await fileStore(ctx.paths.root).remove();
+  }, 20_000);
+  out.line(r.ok ? "Disconnected: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too." : "The helper is busy, so nothing was changed. Try again in a moment.");
+  return r.ok;
 }
 
 export { accessToken };

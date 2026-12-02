@@ -1,4 +1,4 @@
-// The helper's pipeline: queue -> usage + commits -> (consent) summary -> cleaner -> draft (hold 10 min) -> sign under the
+// The helper's pipeline: queue -> usage + commits -> (consent) summary -> cleaner -> draft (hold 2 min) -> sign under the
 // lock -> send. Hooks only enqueue; every step here runs in the background helper (AIP-B1). Pure parts live in their own
 // modules; this file is the shell that orders them.
 import { randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
-const HOLD_DEFAULT_S = 600;
+const HOLD_DEFAULT_S = 120;
 const AGE_DEFAULT_DAYS = 7;
 const IDLE_SWEEP_MS = 30 * 60_000;
 /** A tool with a session-end hook: a quiet session is far more likely still open than crashed, so wait this long. */

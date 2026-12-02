@@ -9,7 +9,7 @@
 // nothing) once a store was chosen, or once a vault or spool exists, throws KeyStoreUnavailable: a new key would make the
 // vault and the spool unreadable for good.
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEYSTORE_ENV, pickEnv } from "../state/env.js";
@@ -103,7 +103,7 @@ export function windowsDpapi(root: string, exec: Exec): MasterKeyStore {
       writeFileSync(f, blob, { mode: 0o600 });
       return true;
     },
-    remove: async () => void (existsSync(f) && writeFileSync(f, "")),
+    remove: async () => rmSync(f, { force: true }), // gone, not emptied: an empty file would stop the next install
   };
 }
 
@@ -123,7 +123,7 @@ export function fileStore(root: string): MasterKeyStore {
       chmodSync(f, 0o600);
       return true;
     },
-    remove: async () => void (existsSync(f) && writeFileSync(f, "")),
+    remove: async () => rmSync(f, { force: true }), // gone, not emptied: an empty file would stop the next install
   };
 }
 

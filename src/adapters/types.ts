@@ -28,8 +28,8 @@ export function isToolId(v: unknown): v is ToolId {
 
 /** What a hook said, in the core's words. The queue stores exactly these fields. */
 export interface HookInput {
-  /** start: a session began; turn: one turn ended; compact: context is about to be compacted; end: the session ended. */
-  event: "start" | "turn" | "compact" | "end";
+  /** start: a session began; turn: one turn ended; compact: context is about to be compacted; end: the session ended; prompt: the person sent a message (starts Connect only, never queued, AIP-C4). */
+  event: "start" | "turn" | "compact" | "end" | "prompt";
   sessionId: string;
   /** Empty when the hook gives no path: the adapter's `locateLog` finds it later. */
   transcriptPath: string;
@@ -50,6 +50,8 @@ export interface HookEvent {
 export type ParseResult = { ok: true; parsed: Parsed } | { ok: false; reason: "unsupported_format" };
 
 export interface Adapter {
+  /** True when the plug-in starts sign-in by itself (AIP-C3). `installedAt` is when the person installed the plug-in, in ms. */
+  autoConnect?: { installedAt(toolHome: string): number | undefined };
   id: ToolId;
   /**
    * Read the hook's stdin JSON. Undefined for an event the plug-in ignores or a malformed input. Only the four fields of

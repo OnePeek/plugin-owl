@@ -3,17 +3,19 @@
 // deliberately tiny: a command name plus the flags `--here`, `--reset` and `--tool=<id>`. Anything else is refused, so no
 // content can be typed in. The terminal asks nothing and never reads stdin: the summaries answer is given on the OnePeek
 // "Connect this device?" page in the browser (decision 198, AIP-C1).
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
 import { COMMANDS, connect, discard, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
+import { shippedTools } from "../adapters/index.js";
 import { owlBase } from "../install/home.js";
 import { buildInfo } from "../config.js";
 import { defaultPaths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
-import { isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
+import { DEFAULT_TOOL, isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
 
 const FLAGS = new Set(["--here", "--reset"]);
@@ -51,7 +53,9 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
         out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
         return 1;
       }
-      const r = await connect(ctx, out, { reset: a.reset, log: setupLog(defaultPaths().setupLog, Date.now) });
+      const log = setupLog(ctx.paths.setupLog, ctx.now);
+      const r = await connect(ctx, out, { reset: a.reset, log });
+      log(`${TOOL_NAMES[r.tool]}: ${r.ok ? "connected" : `not connected (${r.why ?? "unknown"})`}.`);
       out.line(resultLine([r]));
       return r.ok ? 0 : 1;
     }
@@ -77,9 +81,9 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
     case "verify":
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":
-      await uninstall(ctx, out);
+      if (!(await uninstall(ctx, out))) return 1;
       // this tool's hook entries go too, and the stable copy once no hook points at it
-      unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), only: ctx.tool, out: setupLog(defaultPaths().setupLog, Date.now) });
+      unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), only: ctx.tool, out: () => undefined });
       return 0;
   }
 }
@@ -106,6 +110,25 @@ export function setupExit(rs: { ok: boolean }[]): number {
   return rs.length > 0 && rs.every((r) => r.ok) ? 0 : 1;
 }
 
+/** `uninstall` without a tool: every tool's install on this computer, and every hook entry Owl ever wrote (UC-PLG-005). */
+async function disconnectAll(out: Out): Promise<number> {
+  let code = 0;
+  for (const tool of shippedTools()) {
+    // only tools that were set up here; the default one always, so a first disconnect also works
+    if (tool !== DEFAULT_TOOL && !existsSync(defaultPaths(tool).root)) continue;
+    const said: Out = { line: (s) => out.line(`${TOOL_NAMES[tool]}: ${s}`) };
+    try {
+      if (!(await uninstall(await openCtx({ tool }), said))) code = 1;
+    } catch (e) {
+      if (!(e instanceof KeyStoreUnavailable)) throw e;
+      said.line(`the OS key store is unavailable (${e.store}); nothing was changed for this tool.`);
+      code = 1;
+    }
+  }
+  unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), out: () => undefined });
+  return code;
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const out: Out = { line: (s) => void process.stdout.write(s + "\n") };
@@ -118,6 +141,10 @@ async function main(): Promise<void> {
   const a = parseArgs(argv);
   if (!("error" in a) && a.cmd === "setup") {
     process.exitCode = setupExit(await runSetup(out, tool, a.reset));
+    return;
+  }
+  if (!("error" in a) && a.cmd === "uninstall" && tool === undefined) {
+    process.exitCode = await disconnectAll(out);
     return;
   }
   const ctx = await openCtx(tool !== undefined ? { tool } : {});
