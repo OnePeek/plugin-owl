@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { OptionalField, Step, ToolCalls, ToolStep } from "../../usage/types.js";
 import { finishUsage, insideAndSmall, lineDelta, lines, newTally, SESSION_ID, stamp } from "../measure.js";
+import { namedGroup } from "../hookfiles.js";
 import type { Adapter, HookInput, ParseResult } from "../types.js";
 
 /**
@@ -146,4 +147,10 @@ export const antigravity: Adapter = {
   sessionEndHook: false,
   writesSummary: false,
   testedOnRealLogs: false,
+  // The global hooks file every Antigravity surface reads (App, CLI, IDE); OnePeek Owl is one named group in it
+  hookFile: {
+    path: (toolHome) => join(toolHome, "config", "hooks.json"),
+    installed: (toolHome) => APP_DIRS.some((app) => existsSync(join(toolHome, app))),
+    ...namedGroup("onepeek-owl", { SessionStart: 5, Stop: 5 }),
+  },
 };

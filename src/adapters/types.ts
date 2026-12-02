@@ -1,6 +1,7 @@
 // One adapter per AI coding tool (decision 196, LLD AIP-J). The core (sign-in, keys, chain, spool, send, cleaning, record,
 // summary) knows tools only through this interface and the ids below.
 import type { Parsed } from "../usage/types.js";
+import type { HookFile } from "./hookfiles.js";
 
 /** Contract `ToolId`. Expand only: a new tool is a new value and a new adapter folder. */
 export const TOOL_IDS = ["claude_code", "codex", "cursor", "copilot_cli", "antigravity"] as const;
@@ -25,7 +26,7 @@ export function isToolId(v: unknown): v is ToolId {
   return typeof v === "string" && (TOOL_IDS as readonly string[]).includes(v);
 }
 
-/** What a hook said, in the core's words. The queue stores exactly these four fields. */
+/** What a hook said, in the core's words. The queue stores exactly these fields. */
 export interface HookInput {
   /** start: a session began; turn: one turn ended; compact: context is about to be compacted; end: the session ended. */
   event: "start" | "turn" | "compact" | "end";
@@ -33,6 +34,16 @@ export interface HookInput {
   /** Empty when the hook gives no path: the adapter's `locateLog` finds it later. */
   transcriptPath: string;
   cwd: string;
+  /** The model the hook names, already cleaned by the adapter (`cleanModel`); only for a tool whose log names none. */
+  model?: string;
+}
+
+/** One queued hook event, as the core hands it back to the adapter at parse time (the queue's time, not the log's). */
+export interface HookEvent {
+  event: string;
+  /** Epoch milliseconds when the hook fired, on this device. */
+  ts: number;
+  model?: string;
 }
 
 /** A log in a format the adapter's tests did not pin becomes a `held` gap with this reason, never a guess (AIP-J4). */
@@ -54,8 +65,11 @@ export interface Adapter {
   logAllowed(path: string, toolHome: string, sessionId: string): boolean;
   /** The session's log when the hook gave no path, or undefined. */
   locateLog(toolHome: string, sessionId: string): string | undefined;
-  /** Exact usage and steps from the log text; pure. */
-  parse(raw: string): ParseResult;
+  /**
+   * Exact usage and steps from the log text; pure. `hooks` are the session's queued hook events, oldest first: an adapter
+   * whose log carries no times or models (Cursor) measures from them; the others ignore them.
+   */
+  parse(raw: string, hooks?: readonly HookEvent[]): ParseResult;
   /**
    * True when the tool fires a hook as its session ends. The core then waits much longer before it treats a quiet session
    * as crashed (a session left open past the short idle wait is still running, and would otherwise be counted twice);
@@ -69,4 +83,9 @@ export interface Adapter {
    * tool's documented examples only, so the installer says the tool is untested and its sessions may come in as held gaps.
    */
   testedOnRealLogs: boolean;
+  /**
+   * AIP-J6: the tool's user-level hook file, which the installer edits. Undefined for a tool whose hooks come with its own
+   * plug-in package (Claude Code: the plug-in manifest, spec 9.1).
+   */
+  hookFile?: HookFile;
 }

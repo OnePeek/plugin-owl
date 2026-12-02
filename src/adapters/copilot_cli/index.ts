@@ -6,9 +6,11 @@
 // sessionEnd carries `reason`) and the events.jsonl shape (`{type, data, id, timestamp}` per line, `session.start` first,
 // then user.message, assistant.message, tool.execution_start / tool.execution_complete, subagent.started). That log is not
 // an official interface: a log that does not start with `session.start` is refused as `unsupported_format`.
+import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { OptionalField, Step, ToolCalls, ToolStep } from "../../usage/types.js";
 import { cleanModel, cleanVersion, finishUsage, insideAndSmall, lineDelta, lines, newTally, SESSION_ID, stamp } from "../measure.js";
+import { flatLists } from "../hookfiles.js";
 import type { Adapter, HookInput, ParseResult } from "../types.js";
 
 /**
@@ -158,4 +160,11 @@ export const copilotCli: Adapter = {
   sessionEndHook: true,
   writesSummary: false,
   testedOnRealLogs: false,
+  // OnePeek Owl's own file in the user hooks folder; camelCase event names, so the hook input is camelCase (hookInput).
+  // Every event hookInput names is registered: the per-activity ones keep a long session marked as running.
+  hookFile: {
+    path: (toolHome) => join(toolHome, "hooks", "onepeek-owl.json"),
+    installed: (toolHome) => existsSync(toolHome),
+    ...flatLists(Object.keys(NAMED), (cmd) => ({ type: "command", bash: cmd.sh, powershell: cmd.ps, timeoutSec: 5 })),
+  },
 };
