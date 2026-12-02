@@ -1,5 +1,5 @@
 import { redactInput, type Redacted } from "../clean/filter.js";
-import type { Step } from "../usage/transcript.js";
+import type { Step } from "../usage/types.js";
 import { dropInstructionText, isInstructionFile, refusedBeforeRun, stripContextBlocks } from "./instructions.js";
 
 const MAX_CHARS = 60_000;

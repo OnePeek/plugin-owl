@@ -6,14 +6,15 @@ import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } fro
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defaultPaths } from "../paths.js";
+import { defaultPaths, type Paths } from "../paths.js";
+import { adapterFor } from "../adapters/index.js";
+import { claudeCode } from "../adapters/claude_code/index.js";
+import { isToolId, type Adapter } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
 import { DRAIN_ENV, pickEnv } from "../state/env.js";
 import { captureAllowed, projectKey, readState, writeState } from "../state/store.js";
 
-const EVENTS = new Set(["SessionStart", "Stop", "PreCompact", "SessionEnd"]);
-const CLOSING = new Set(["SessionStart", "PreCompact", "SessionEnd"]);
-const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const CLOSING = new Set(["start", "compact", "end"]);
 
 export const NOTICE =
   "OnePeek work log is on: it counts your AI-assisted activity and, only if you said yes at connect, sends short cleaned summaries after a 10 minute hold. " +
@@ -27,18 +28,25 @@ function readStdin(): string {
   }
 }
 
-export function handle(raw: string, home = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url))): string | undefined {
+/** The hook names its tool with one `--tool=<id>` argument (the installer writes it); none means the default tool. */
+export function toolAdapter(argv: string[]): Adapter | undefined {
+  const flag = argv.find((a) => a.startsWith("--tool="));
+  if (flag === undefined) return claudeCode;
+  const id = flag.slice("--tool=".length);
+  return isToolId(id) ? adapterFor(id) : undefined;
+}
+
+export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter = claudeCode): string | undefined {
   let ev: Record<string, unknown>;
   try {
     ev = JSON.parse(raw) as Record<string, unknown>;
   } catch {
     return undefined;
   }
-  const name = typeof ev["hook_event_name"] === "string" ? ev["hook_event_name"] : "";
-  const sid = typeof ev["session_id"] === "string" ? ev["session_id"] : "";
-  if (!EVENTS.has(name) || !ID.test(sid)) return undefined;
-  const cwd = typeof ev["cwd"] === "string" ? ev["cwd"].slice(0, 1024) : "";
-  const transcript = typeof ev["transcript_path"] === "string" ? ev["transcript_path"].slice(0, 2048) : "";
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
+  const hook = adapter.hookInput(ev); // drops every field but these four (AIP-J5)
+  if (!hook) return undefined;
+  const { event: name, sessionId: sid, cwd, transcriptPath: transcript } = hook;
 
   if (isOff(home)) return undefined;
   const state = readState(home.stateFile);
@@ -50,12 +58,12 @@ export function handle(raw: string, home = defaultPaths(), helperJs = fileURLToP
   chmodSync(file, 0o600);
 
   if (CLOSING.has(name)) {
-    const child = spawn(process.execPath, [helperJs], { detached: true, stdio: "ignore", env: pickEnv(DRAIN_ENV) });
+    const child = spawn(process.execPath, [helperJs, `--tool=${adapter.id}`], { detached: true, stdio: "ignore", env: pickEnv(DRAIN_ENV) });
     child.on("error", () => undefined);
     child.unref();
   }
 
-  if (name === "SessionStart" && !state.notice_shown) {
+  if (name === "start" && !state.notice_shown) {
     state.notice_shown = true;
     writeState(home.stateFile, state);
     return JSON.stringify({ systemMessage: NOTICE });
@@ -66,7 +74,9 @@ export function handle(raw: string, home = defaultPaths(), helperJs = fileURLToP
 function main(): void {
   if (process.env["ONEPEEK_WORKLOG_INTERNAL"] === "1") return; // E2: the helper's own headless run never logs itself
   try {
-    const out = handle(readStdin());
+    const adapter = toolAdapter(process.argv.slice(2));
+    if (!adapter) return;
+    const out = handle(readStdin(), defaultPaths(adapter.id), undefined, adapter);
     if (out) process.stdout.write(out + "\n");
   } catch {
     // never fail the person's session

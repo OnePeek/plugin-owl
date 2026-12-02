@@ -1,49 +1,8 @@
-import { checkText } from "../clean/filter.js";
+import { checkText } from "../../clean/filter.js";
+import type { Parsed, RunCounts, Step, ToolCalls, ToolStep, Usage } from "../../usage/types.js";
 
-// Measured signals (rule A3): exact numbers computed by plugin code from Claude Code's own local transcript. Pure:
+// The Claude Code adapter's reader. Measured signals (rule A3): exact numbers computed by plugin code from Claude Code's own local transcript. Pure:
 // text in, numbers out. No model is ever involved, and nothing here is a quote from the transcript.
-
-export interface ToolCalls {
-  read: number;
-  edit: number;
-  write: number;
-  shell: number;
-  search: number;
-  web: number;
-  mcp: number;
-  subagent: number;
-  other: number;
-}
-export interface RunCounts {
-  runs: number;
-  passed: number;
-  failed: number;
-}
-export interface Usage {
-  started_at_device: string;
-  ended_at_device: string;
-  active_seconds: number;
-  prompt_count: number;
-  turn_count: number;
-  ai_lines_added: number;
-  ai_lines_removed: number;
-  tool_calls: ToolCalls;
-  models: { model_id: string; turns: number }[];
-  tests: RunCounts;
-  builds: RunCounts;
-  subagents_used: number;
-}
-
-/** One block of the session as the summariser and the usage code see it. Local only; never serialised into a record. */
-export type ToolStep = { kind: "tool"; ts: number; name: string; target: string; command?: string; ok?: boolean; note?: string; out?: string; added?: number; removed?: number };
-export type Step = { kind: "prompt"; ts: number; text: string } | { kind: "reply"; ts: number; text: string } | ToolStep;
-
-export interface Parsed {
-  /** Claude Code's own version, read from the transcript lines. */
-  version?: string;
-  usage: Usage | undefined;
-  steps: Step[];
-}
 
 const IDLE_CAP_MS = 300_000; // a gap longer than 5 minutes is the person away: it adds nothing to active time
 

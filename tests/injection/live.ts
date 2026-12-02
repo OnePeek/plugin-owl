@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { finalizeInsight } from "../../src/record/insight.js";
 import { condense } from "../../src/summarise/condense.js";
 import { childEnv, realSummariser, SUMMARY_MODEL } from "../../src/summarise/run.js";
-import { parseTranscript } from "../../src/usage/transcript.js";
+import { parseTranscript } from "../../src/adapters/claude_code/transcript.js";
 import { buildCases, forms, transcriptOf } from "./cases.js";
 
 async function main(): Promise<void> {

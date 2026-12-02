@@ -7,7 +7,8 @@ import { createInterface } from "node:readline";
 import { isatty } from "node:tty";
 import { randomInt } from "node:crypto";
 import { CONSENT_QUESTION } from "../send/contract.js";
-import { openCtx, type Ctx } from "./ctx.js";
+import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
+import { isToolId, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
 
 export interface Io {
@@ -62,10 +63,21 @@ export const terminalIo: Io = { askConsent: () => askConsentWith(ttyPrompter()) 
 
 const FLAGS = new Set(["--here", "--reset"]);
 
+/** `--tool=<id>` picks which install a command acts on (decision 196: one install per tool); only a known id is taken. */
+export function parseTool(argv: string[]): ToolId | undefined | { error: string } {
+  const flags = argv.filter((a) => a.startsWith("--tool="));
+  if (flags.length === 0) return undefined;
+  const id = flags.length === 1 ? flags[0]!.slice("--tool=".length) : "";
+  return isToolId(id) ? id : { error: "Unknown tool. This tool takes no content." };
+}
+
 export function parseArgs(argv: string[]): { cmd: CommandName; here: boolean; reset: boolean } | { error: string } {
-  const [name, ...rest] = argv;
-  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: onepeek-owl <${COMMANDS.join("|")}> [--here] [--reset]` };
+  const [name, ...all] = argv;
+  const rest = all.filter((a) => !a.startsWith("--tool="));
+  if (!name || !(COMMANDS as readonly string[]).includes(name)) return { error: `Usage: onepeek-owl <${COMMANDS.join("|")}> [--here] [--reset] [--tool=<id>]` };
   for (const f of rest) if (!FLAGS.has(f)) return { error: `Unknown argument. This tool takes no content.` };
+  const tool = parseTool(all);
+  if (tool !== undefined && typeof tool === "object") return tool;
   return { cmd: name as CommandName, here: rest.includes("--here"), reset: rest.includes("--reset") };
 }
 
@@ -106,13 +118,20 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
 }
 
 async function main(): Promise<void> {
-  const ctx = await openCtx();
+  const tool = parseTool(process.argv.slice(2));
+  if (tool !== undefined && typeof tool === "object") {
+    process.stdout.write(tool.error + "\n");
+    process.exitCode = 2;
+    return;
+  }
+  const ctx = await openCtx(tool !== undefined ? { tool } : {});
   process.exitCode = await runCommand(ctx, process.argv.slice(2), { line: (s) => process.stdout.write(s + "\n") }, process.cwd());
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   main().catch((e: unknown) => {
-    if (e instanceof KeyStoreUnavailable) process.stdout.write(`The OS key store is unavailable (${e.store}). Nothing was changed and no new key was made: unlock the key store and run the command again.\n`);
+    if (e instanceof ToolNotShipped) process.stdout.write(`This build of OnePeek Owl does not support ${e.message} yet. Nothing was changed.\n`);
+    else if (e instanceof KeyStoreUnavailable) process.stdout.write(`The OS key store is unavailable (${e.store}). Nothing was changed and no new key was made: unlock the key store and run the command again.\n`);
     else process.stdout.write("Something went wrong. Nothing was changed.\n");
     process.exitCode = 1;
   });

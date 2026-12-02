@@ -60,14 +60,14 @@ test("test_only_insight_carries_session_text: every string outside insight is a 
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k);
   };
   walk(rec, "");
-  assert.ok(rec.usage!.models.every((m) => !m.model_id.startsWith("sk")), "a hostile model id is dropped");
+  assert.ok(rec.usage!.models!.every((m) => !m.model_id.startsWith("sk")), "a hostile model id is dropped");
 });
 
 test("test_record_schema_has_no_scoring_fields", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../../../src/record/schema.ts", import.meta.url), "utf8");
   assert.ok(!/score|level|pattern_id|github_link|confirm/i.test(src.replace(/pattern:|"pattern"|code: "pattern"|\bpattern\b/g, "")), "no scoring fields in the record schema");
-  const rec = (await import("../../src/record/build.js")).buildGap({ env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1" }, "discarded");
+  const rec = (await import("../../src/record/build.js")).buildGap({ tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1" }, "discarded");
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 
