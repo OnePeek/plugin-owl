@@ -58,4 +58,9 @@ export interface Adapter {
   parse(raw: string): ParseResult;
   /** AIP-J7: true only for a tool with a headless mode that runs with no tools, no file reads and no network. */
   writesSummary: boolean;
+  /**
+   * True only when the adapter's tests run on recorded real logs of a pinned tool version (spec 9.2). False: built from the
+   * tool's documented examples only, so the installer says the tool is untested and its sessions may come in as held gaps.
+   */
+  testedOnRealLogs: boolean;
 }

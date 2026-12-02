@@ -1,13 +1,13 @@
 import { checkText } from "../../clean/filter.js";
+import { BUILD_RE, lineDelta, lines, TEST_RE } from "../measure.js";
 import type { Parsed, RunCounts, Step, ToolCalls, ToolStep, Usage } from "../../usage/types.js";
+
+export { lineDelta };
 
 // The Claude Code adapter's reader. Measured signals (rule A3): exact numbers computed by plugin code from Claude Code's own local transcript. Pure:
 // text in, numbers out. No model is ever involved, and nothing here is a quote from the transcript.
 
 const IDLE_CAP_MS = 300_000; // a gap longer than 5 minutes is the person away: it adds nothing to active time
-
-const TEST_RE = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\w*|pytest|vitest|jest|go\s+test|cargo\s+test|mvn\s+(?:\S+\s+)*test|gradlew?\s+(?:\S+\s+)*test|dotnet\s+test|phpunit|rspec|node\s+--test|ctest|make\s+test|mocha|playwright\s+test)\b/;
-const BUILD_RE = /\b(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build\w*|cargo\s+build|go\s+build|mvn\s+(?:\S+\s+)*(?:package|compile)|gradlew?\s+(?:\S+\s+)*build|docker\s+build|next\s+build|vite\s+build|webpack|dotnet\s+build)\b|\bmake(?:\s+build)?\s*$/;
 
 export function toolKind(name: string): keyof ToolCalls {
   if (name.startsWith("mcp__")) return "mcp";
@@ -39,26 +39,6 @@ export function toolKind(name: string): keyof ToolCalls {
     default:
       return "other";
   }
-}
-
-function lines(s: unknown): string[] {
-  if (typeof s !== "string" || s === "") return [];
-  return s.replace(/\n$/, "").split("\n");
-}
-
-/** Exact line delta of one replacement: common leading and trailing lines are not counted as changed. */
-export function lineDelta(oldS: unknown, newS: unknown): { added: number; removed: number } {
-  const a = lines(oldS);
-  const b = lines(newS);
-  let start = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  let endA = a.length;
-  let endB = b.length;
-  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
-    endA--;
-    endB--;
-  }
-  return { removed: endA - start, added: endB - start };
 }
 
 function targetOf(name: string, input: Record<string, unknown>): string {

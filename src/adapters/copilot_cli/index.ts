@@ -1,0 +1,158 @@
+// The GitHub Copilot CLI adapter (decision 196, spec 9.2): a hooks file in ~/.copilot/hooks/, the session log at
+// ~/.copilot/session-state/<session id>/events.jsonl (sessionEnd gives no path). Usage only: Copilot CLI has no tool-free
+// headless mode (AIP-J7).
+//
+// UNTESTED on real logs: built from the documented hook input (camelCase `sessionId`, `cwd`; sessionStart carries `source`,
+// sessionEnd carries `reason`) and the events.jsonl shape (`{type, data, id, timestamp}` per line, `session.start` first,
+// then user.message, assistant.message, tool.execution_start / tool.execution_complete, subagent.started). That log is not
+// an official interface: a log that does not start with `session.start` is refused as `unsupported_format`.
+import { basename, dirname, join } from "node:path";
+import type { OptionalField, Step, ToolCalls, ToolStep } from "../../usage/types.js";
+import { cleanModel, cleanVersion, finishUsage, insideAndSmall, lineDelta, lines, newTally, SESSION_ID, stamp } from "../measure.js";
+import type { Adapter, HookInput, ParseResult } from "../types.js";
+
+/**
+ * Copilot's `success` on a shell tool is not documented as the command's exit status (benign failures also say false), so
+ * test and build outcomes are not measured.
+ */
+export const COPILOT_UNSUPPORTED: readonly OptionalField[] = ["tests", "builds"];
+const NAMED: Record<string, HookInput["event"]> = { sessionStart: "start", sessionEnd: "end" };
+
+export function copilotToolKind(name: string): keyof ToolCalls {
+  switch (name) {
+    case "bash":
+    case "powershell":
+    case "read_bash":
+    case "write_bash":
+    case "stop_bash":
+      return "shell";
+    case "view":
+      return "read";
+    case "edit":
+    case "str_replace":
+    case "str_replace_editor":
+      return "edit";
+    case "create":
+      return "write";
+    case "grep":
+    case "glob":
+      return "search";
+    case "web_fetch":
+    case "web_search":
+      return "web";
+    case "task":
+      return "subagent";
+    default:
+      return name.includes("-") ? "mcp" : "other"; // MCP tools are named <server>-<tool>
+  }
+}
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+export function parseEvents(raw: string): ParseResult {
+  const t = newTally();
+  const steps: Step[] = [];
+  const pending = new Map<string, ToolStep>();
+  let version: string | undefined;
+  let first = true;
+
+  for (const line of raw.split("\n")) {
+    if (line.length < 2) continue;
+    let d: Record<string, unknown>;
+    try {
+      d = obj(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    const type = str(d["type"]);
+    const data = obj(d["data"]);
+    const ts = stamp(d["timestamp"]);
+    if (first) {
+      if (type !== "session.start" || str(data["sessionId"]) === "" || !Number.isFinite(ts)) return { ok: false, reason: "unsupported_format" };
+      version = cleanVersion(data["copilotVersion"]);
+      first = false;
+      t.stamps.push(ts);
+      continue;
+    }
+    if (!Number.isFinite(ts)) continue;
+    const sub = str(data["parentToolCallId"]) !== ""; // a sub-agent's own turns are not the person's session turns
+    switch (type) {
+      case "user.message":
+        if (str(data["content"]).trim() === "") break;
+        t.prompts++;
+        t.stamps.push(ts);
+        steps.push({ kind: "prompt", ts, text: str(data["content"]) });
+        break;
+      case "assistant.message": {
+        t.stamps.push(ts);
+        if (sub) break;
+        t.turns++;
+        const m = cleanModel(data["model"]);
+        if (m) t.models.set(m, (t.models.get(m) ?? 0) + 1);
+        if (str(data["content"]).trim() !== "") steps.push({ kind: "reply", ts, text: str(data["content"]) });
+        break;
+      }
+      case "tool.execution_start": {
+        t.stamps.push(ts);
+        if (sub) break;
+        const name = str(data["toolName"]);
+        if (name === "") break;
+        const args = obj(data["arguments"]);
+        t.calls[copilotToolKind(name)]++;
+        const step: ToolStep = { kind: "tool", ts, name, target: "" };
+        if (name === "edit" || name === "str_replace") {
+          const dl = lineDelta(args["old_str"], args["new_str"]);
+          t.added += dl.added;
+          t.removed += dl.removed;
+          step.added = dl.added;
+          step.removed = dl.removed;
+        } else if (name === "create") {
+          const n = lines(args["file_text"]).length;
+          t.added += n;
+          step.added = n;
+        } else if (copilotToolKind(name) === "shell") {
+          step.command = str(args["command"]).slice(0, 300);
+        }
+        const id = str(data["toolCallId"]);
+        if (id) pending.set(id, step);
+        steps.push(step);
+        break;
+      }
+      case "tool.execution_complete": {
+        t.stamps.push(ts);
+        const st = pending.get(str(data["toolCallId"]));
+        if (st && typeof data["success"] === "boolean") st.ok = data["success"];
+        break;
+      }
+      case "subagent.started":
+        t.subagents++;
+        break;
+      default:
+        break;
+    }
+  }
+  if (first) return { ok: true, parsed: { usage: undefined, steps: [] } }; // an empty log: nothing to count, the session is skipped
+  return { ok: true, parsed: { usage: finishUsage(t, COPILOT_UNSUPPORTED), steps, ...(version ? { version } : {}) } };
+}
+
+export const copilotCli: Adapter = {
+  id: "copilot_cli",
+  hookInput(ev) {
+    // The hook input names no event; the installer registers the same command for sessionStart and sessionEnd, and the
+    // fields tell them apart (`reason` only on sessionEnd, `source` only on sessionStart). A named event wins.
+    const named = typeof ev["hookEventName"] === "string" ? NAMED[ev["hookEventName"]] : undefined;
+    const event = named ?? ("reason" in ev ? "end" : "source" in ev ? "start" : undefined);
+    const sid = str(ev["sessionId"]);
+    if (!event || !SESSION_ID.test(sid)) return undefined;
+    return { event, sessionId: sid, cwd: str(ev["cwd"]).slice(0, 1024), transcriptPath: "" }; // sessionEnd gives no path
+  },
+  defaultHome: (env) => join(env["HOME"] || env["USERPROFILE"] || "", ".copilot"),
+  /** Only `session-state/<session id>/events.jsonl` inside Copilot's own folder, at most 50 MB. */
+  logAllowed: (path, toolHome, sessionId) =>
+    SESSION_ID.test(sessionId) && basename(path) === "events.jsonl" && basename(dirname(path)) === sessionId && insideAndSmall(path, join(toolHome, "session-state")),
+  locateLog: (toolHome, sessionId) => (SESSION_ID.test(sessionId) ? join(toolHome, "session-state", sessionId, "events.jsonl") : undefined),
+  parse: parseEvents,
+  writesSummary: false,
+  testedOnRealLogs: false,
+};

@@ -37,4 +37,5 @@ export const claudeCode: Adapter = {
   locateLog: () => undefined, // the hook always names the transcript
   parse: (raw) => ({ ok: true, parsed: parseTranscript(raw) }),
   writesSummary: true,
+  testedOnRealLogs: true,
 };
