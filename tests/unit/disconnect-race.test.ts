@@ -7,12 +7,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { connect, uninstall, type ConnectResult } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
-import { ingest } from "../../src/cli/engine.js";
 import { pathsFor, type Paths } from "../../src/paths.js";
 import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, WEB } from "../helpers/env.js";
 import { FakeServer } from "../helpers/fake.js";
-import { GOOD_SUMMARY } from "../helpers/helper-proc.js";
-import { sampleTranscript } from "../helpers/sample.js";
 
 const quiet = { line: (): void => undefined };
 type Store = Pick<Parameters<typeof openCtx>[0] & object, "platform" | "exec">;

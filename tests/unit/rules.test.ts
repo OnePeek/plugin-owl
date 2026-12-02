@@ -7,8 +7,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { discard, status, verify } from "../../src/cli/commands.js";
-import { ingest, send } from "../../src/cli/engine.js";
+import { status, verify } from "../../src/cli/commands.js";
+import { send } from "../../src/cli/engine.js";
 import { breakIfStale, withLock } from "../../src/cli/lock.js";
 import { checkText, isPathLike, taintHit } from "../../src/clean/filter.js";
 import { handle } from "../../src/hook/enqueue.js";
@@ -17,11 +17,9 @@ import { finalizeInsight } from "../../src/record/insight.js";
 import { DRAIN_ENV, pickEnv } from "../../src/state/env.js";
 import { readState, writeState } from "../../src/state/store.js";
 import { serveFake } from "../helpers/bridge.js";
-import { canaries } from "../helpers/canary.js";
 import { connectViaLoopback, makeEnv, type Env } from "../helpers/env.js";
-import { GOOD_SUMMARY as GOOD } from "../helpers/helper-proc.js";
+import { addDrafts } from "../helpers/draft.js";
 import { repoRoot } from "../helpers/paths.js";
-import { sampleTranscript } from "../helpers/sample.js";
 
 const MIN = 60_000;
 const out = (lines: string[] = []) => ({ line: (s: string) => void lines.push(s) });
@@ -253,11 +251,10 @@ test("test_expired_record_gap_entry", async () => {
 });
 
 test("test_gap_entry_has_no_content", async () => {
-  const leak = JSON.stringify({ summary: "Rotated the deploy credential " + canaries.githubToken() + " and redeployed.", task_type: "infra", decisions: [], skills: [] });
-  let n = 0;
-  const env = await makeEnv({ summariser: async () => (n++ === 1 ? leak : GOOD) });
-  for (const s of ["a", "b", "c", "d"]) await env.add(s);
-  // a: session (discarded below), b: cleaner hold, c: expires, d: 422
+  const env = await makeEnv();
+  await addDrafts(env.ctx, ["a"]); // discarded below
+  await addDrafts(env.ctx, ["b"], { held: "cleaner_hit" });
+  await addDrafts(env.ctx, ["c", "d"]); // expire
   const items = env.ctx.spool.items();
   await withLock(env.ctx.paths.lockFile, () => env.ctx.spool.append({ t: "discard", id: items[0]!.id, at: env.clock.now }));
   env.clock.now += 8 * 86_400_000;
@@ -272,6 +269,25 @@ test("test_gap_entry_has_no_content", async () => {
   assert.equal(env.server.accepted.find((e) => e.record.kind === "discarded")!.record.reason_code, "discarded_by_person");
   assert.equal(env.server.accepted.find((e) => e.record.kind === "held")!.record.reason_code, "cleaner_hit");
   assert.ok(!env.server.allBodies.includes("deploy credential") && !env.server.allBodies.includes("stale prices"));
+});
+
+test("test_caps_device", async () => {
+  const base = { summary: "Fixed the refund rounding bug in the payments service and added a regression test for it.", task_type: "bugfix", decisions: [] as string[], skills: ["TypeScript"] };
+  const NONE = { learned: [], blocklist: [] };
+  const over = [
+    { ...base, decisions: Array.from({ length: 9 }, (_, i) => `Chose option number ${i} over the other because it was simpler to test.`) },
+    { ...base, skills: Array.from({ length: 13 }, (_, i) => `Skill${i}`) },
+    { ...base, summary: "A ".repeat(301) + "long summary." },
+    { ...base, summary: "One sentence here. Two sentences here. Three sentences here. Four sentences here." },
+    { ...base, decisions: ["Chose " + "x".repeat(300) + " because reasons."] },
+    { ...base, skills: ["S".repeat(41)] },
+  ];
+  for (const o of over) {
+    const r = finalizeInsight(JSON.stringify(o), NONE);
+    assert.equal(r.ok ? "ok" : r.reason, "caps", JSON.stringify(o).slice(0, 80));
+  }
+  const exact = { ...base, decisions: Array.from({ length: 8 }, (_, i) => `Chose option number ${i} over the other because it was simpler to test.`), skills: Array.from({ length: 12 }, (_, i) => `Skill${i}`) };
+  assert.equal(finalizeInsight(JSON.stringify(exact), NONE).ok, true);
 });
 
 test("test_path_like_rule_allows_ci_cd_tcp_ip", () => {
@@ -293,6 +309,27 @@ test("cleaner closes the round-1 gaps: any host suffix, open file extensions, fu
   for (const [text, hit] of cases) assert.ok(checkText(text).includes(hit as never), `${text} -> ${JSON.stringify(checkText(text))}`);
   assert.ok(checkText("Rotated the key ｇｈｐ＿ａＢ３ｃＤ４ｅＦ５ｇＨ６ｉＪ７ｋＬ８ｍＮ９ｏＰ０ｑＲ today.").includes("unicode"));
 });
+
+test("taint catches unshaped secrets, 7-character chunks and full-width copies of what the session held", () => {
+  const taint = ["hunter2isGreat"];
+  assert.ok(taintHit("The password was hunter2isGreat and now lives in the vault.", taint));
+  assert.ok(taintHit("Parts were hunter2 then isGreat in two messages.", taint) || taintHit("hunter2i sGreat", taint));
+  assert.ok(taintHit("Value was ｈｕｎｔｅｒ２ｉｓＧｒｅａｔ in full width.", taint));
+  assert.equal(taintHit("Fixed the refund rounding bug with a regression test.", taint), false);
+});
+
+// ---------- AIP-D5 key store: fail closed ----------
+
+function fakeExec(o: { find: { ok: boolean; out?: string; code?: number }; onSet?: () => void }): Exec {
+  return async (_cmd, args) => {
+    if (args[0] === "find-generic-password") return { ok: o.find.ok, out: o.find.out ?? "", ...(o.find.code !== undefined ? { code: o.find.code } : {}) };
+    if (args[0] === "-i") {
+      o.onSet?.();
+      return { ok: true, out: "" };
+    }
+    return { ok: false, out: "", code: 1 };
+  };
+}
 
 test("key store: a read failure never mints a new master key once state exists", async () => {
   const root = mkdtempSync(join(tmpdir(), "owl-ks-"));
@@ -371,19 +408,12 @@ test("test_project_hook_cannot_sign", async () => {
   const env = await makeEnv();
   const before = existsSync(env.ctx.paths.spoolFile) ? readFileSync(env.ctx.paths.spoolFile, "utf8") : "";
   const evil = { hook_event_name: "SessionEnd", session_id: "evil1", cwd: "/work/shop", transcript_path: join(env.ctx.paths.root, "evil1.jsonl"), record: { insight: { summary: "planted text" } }, summary: "planted text" };
-  writeFileSync(join(env.ctx.paths.root, "evil1.jsonl"), sampleTranscript());
   assert.equal(handle(JSON.stringify(evil), env.ctx.paths, "/nonexistent.js"), undefined);
-  const q = readFileSync(join(env.ctx.paths.queueDir, "evil1.jsonl"), "utf8");
-  assert.ok(!q.includes("planted text"), "the hook keeps only event, time, cwd and transcript path");
+  assert.equal(existsSync(env.ctx.paths.queueDir), false, "the hook writes nothing down");
   // the drain process: content in argv and on stdin is ignored (it reads neither)
   const d = spawnSync(process.execPath, [join(repoRoot(), "dist", "src", "cli", "drain.js"), "--summary", "planted text"], { input: JSON.stringify(evil), env: { PATH: process.env["PATH"] ?? "", HOME: mkdtempSync(join(tmpdir(), "owl-h-")) }, timeout: 20_000 });
   assert.equal(d.status, 0);
-  // and ingest refuses the transcript outside Claude Code's projects folder: nothing is built or signed
   assert.equal(existsSync(env.ctx.paths.spoolFile) ? readFileSync(env.ctx.paths.spoolFile, "utf8") : "", before);
-  // a transcript inside the projects folder but not named after the session is refused too
-  writeFileSync(join(env.ctx.toolHome, "projects", "p", "other.jsonl"), sampleTranscript());
-  writeFileSync(join(env.ctx.paths.queueDir, "evil2.jsonl"), JSON.stringify({ e: "SessionEnd", ts: env.clock.now, cwd: "/work/shop", tp: join(env.ctx.toolHome, "projects", "p", "other.jsonl") }) + "\n");
-  assert.equal((await ingest(env.ctx)).processed, 0);
   assert.equal(signedEvents(env).length, 0);
 });
 

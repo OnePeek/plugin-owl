@@ -1,24 +1,58 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { COMMANDS, discard, preview, status, verify } from "../../src/cli/commands.js";
+import { COMMANDS, status, verify } from "../../src/cli/commands.js";
 import { openCtx } from "../../src/cli/ctx.js";
-import { ingest, send, drain } from "../../src/cli/engine.js";
+import { send, drain } from "../../src/cli/engine.js";
 import { readState, writeState } from "../../src/state/store.js";
-import { promptSha256 } from "../../src/summarise/prompt.js";
 import { runCommand, parseArgs } from "../../src/cli/cli.js";
-import { canaries } from "../helpers/canary.js";
+import { addDrafts } from "../helpers/draft.js";
 import { makeEnv, connectViaLoopback, freePort, NO_OS_STORE } from "../helpers/env.js";
-import { sampleTranscript } from "../helpers/sample.js";
 
-const GOOD = JSON.stringify({ summary: "Found a race between cache invalidation and refill that served stale prices after bulk updates, and fixed it by versioning cache entries.", task_type: "bugfix", decisions: ["Chose versioned cache entries over a global lock because writes are rare and a lock blocked the nightly job."], skills: ["TypeScript", "cache invalidation"] });
 const MIN = 60_000;
 const out = (lines: string[]) => ({ line: (s: string) => void lines.push(s) });
 
-async function pipeline(env: Awaited<ReturnType<typeof makeEnv>>): Promise<void> {
+test("test_hold_2_minutes", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
   await send(env.ctx);
-}
+  assert.equal(env.server.accepted.length, 0);
+  env.clock.now += 2 * MIN - 1;
+  await send(env.ctx);
+  assert.equal(env.server.accepted.length, 0);
+  env.clock.now += 2;
+  assert.equal(await send(env.ctx), "sent");
+  assert.equal(env.server.accepted.length, 1);
+});
+
+test("test_discard_sends_content_free_entry", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  const id = env.ctx.spool.items()[0]!.id;
+  env.ctx.spool.append({ t: "discard", id, at: env.clock.now });
+  await send(env.ctx);
+  const r = env.server.accepted[0]!.record;
+  assert.deepEqual([r.kind, r.insight, r.usage], ["discarded", undefined, undefined]);
+  assert.ok(!env.server.allBodies.includes("stale prices"));
+});
+
+test("a draft without its install's id (v2), or of another install, is never sent", async () => {
+  const env = await makeEnv();
+  await addDrafts(env.ctx, ["old"], { bound: false });
+  const d = env.ctx.spool.items()[0]!.draft!;
+  env.ctx.spool.append({ t: "pending", id: "other", at: env.clock.now, eligible_at: env.clock.now, draft: d, install_id: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee" });
+  env.clock.now += 11 * MIN;
+  assert.equal(await send(env.ctx), "idle");
+  assert.equal(env.server.accepted.length, 0);
+});
+
+test("drain sends what waits, waiting out the hold", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  await drain(env.ctx, async (ms) => void (env.clock.now += ms));
+  assert.equal(env.server.accepted.length, 1);
+});
 
 test("test_expired_gap_after_7_days_offline_is_accepted", async () => {
   // the fake server enforces record_too_old and clock_ahead: a gap dated with the old draft's time would be refused (422)
@@ -51,7 +85,6 @@ test("five parallel helpers in one process keep strict seq and the install unblo
   const env = await makeEnv();
   for (let i = 0; i < 5; i++) await env.add("p" + i);
   const others = await Promise.all([0, 1, 2, 3, 4].map(() => openCtx({ paths: env.ctx.paths, now: () => env.clock.now, fetchImpl: env.server.fetch, toolHome: env.ctx.toolHome, ...NO_OS_STORE, info: env.ctx.info })));
-  await Promise.all(others.map((c) => ingest(c)));
   env.clock.now += 11 * MIN;
   env.ctx.saveVault({ ...env.ctx.vault(), access_expires_at: 0 }); // every helper needs a fresh token
   await Promise.all(others.map((c) => send(c)));
@@ -126,8 +159,8 @@ test("test_refusal_never_retries_elsewhere", async () => {
   assert.ok(env.server.seen.length <= 3);
 });
 
-test("test_cli_has_no_content_arguments / test_no_log_now_command / test_controls_are_exactly_the_five", async () => {
-  assert.deepEqual([...COMMANDS].sort(), ["connect", "discard", "off", "on", "pause", "preview", "resume", "setup", "status", "uninstall", "verify"]);
+test("test_cli_has_no_content_arguments / test_no_log_now_command / test_controls_are_exactly_these", async () => {
+  assert.deepEqual([...COMMANDS].sort(), ["connect", "off", "on", "pause", "resume", "setup", "status", "uninstall", "verify"]);
   assert.ok("error" in parseArgs(["status", "my insight text"]));
   assert.ok("error" in parseArgs(["log"]));
   assert.ok("error" in parseArgs(["pause", "--note=hello"]));
@@ -179,11 +212,11 @@ test("test_spool_edit_breaks_chain", async () => {
   assert.ok(l2[0]!.includes("failed to open"));
 });
 
-test("DO_NOT_TRACK or the off flag stops ingest and send", async () => {
+test("DO_NOT_TRACK or the off flag stops sending", async () => {
   const env = await makeEnv();
   await env.add("s1");
   writeFileSync(join(env.ctx.paths.root, "off"), "");
-  assert.equal((await ingest(env.ctx)).processed, 0);
+  env.clock.now += 11 * MIN;
   assert.equal(await send(env.ctx), "idle");
 });
 

@@ -7,21 +7,15 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { claudeCode } from "../../src/adapters/claude_code/index.js";
 import { adapterFor } from "../../src/adapters/index.js";
-import { TOOL_IDS, type Adapter } from "../../src/adapters/types.js";
+import { TOOL_IDS } from "../../src/adapters/types.js";
 import { authorizeUrl, newPkce } from "../../src/auth/pkce.js";
 import { parseArgs, parseTool } from "../../src/cli/cli.js";
 import { deviceLabel } from "../../src/cli/commands.js";
-import { ingest, send } from "../../src/cli/engine.js";
 import { toolAdapter } from "../../src/hook/enqueue.js";
 import { defaultPaths } from "../../src/paths.js";
 import { buildSession, type BuildMeta } from "../../src/record/build.js";
 import { validateRecord } from "../../src/record/schema.js";
-import type { Usage } from "../../src/usage/types.js";
-import { makeEnv } from "../helpers/env.js";
-import { sampleTranscript } from "../helpers/sample.js";
-
-const MIN = 60_000;
-const GOOD = JSON.stringify({ summary: "Found a race between cache invalidation and refill that served stale prices after bulk updates, and fixed it by versioning cache entries.", task_type: "bugfix", decisions: ["Chose versioned cache entries over a global lock because writes are rare and a lock blocked the nightly job."], skills: ["TypeScript", "cache invalidation"] });
+import type { Usage } from "../../src/record/usage.js";
 
 const meta = (tool: BuildMeta["tool"]): BuildMeta => ({ tool, env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1.0.0" });
 const calls = { read: 1, edit: 0, write: 0, shell: 2, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 };
@@ -95,6 +89,11 @@ test("`--tool=<id>` picks the install; anything else is refused", () => {
   assert.deepEqual(parseTool(["status", "--tool=../../x"]), { error: "Unknown tool. This tool takes no content." });
   assert.deepEqual(parseArgs(["status", "--tool=cursor"]), { cmd: "status", here: false, reset: false });
   assert.ok("error" in parseArgs(["status", "--tool=a", "--tool=b"]));
+});
+
+test("test_hook_account_fields_dropped: only the hook fields of HookInput survive; the log path, the prompt and account fields do not", () => {
+  const h = claudeCode.hookInput({ hook_event_name: "SessionEnd", session_id: "s-1", cwd: "/w", transcript_path: "/t.jsonl", prompt: "invented prompt", user_email: "a@b.example", account: { id: 7 } });
+  assert.deepEqual(h, { event: "end", sessionId: "s-1", cwd: "/w" });
 });
 
 test("each tool's install has its own OS key entry: one tool's uninstall never removes another's key (AIP-J1)", async () => {

@@ -4,12 +4,8 @@ import assert from "node:assert/strict";
 import { hostname } from "node:os";
 import { test } from "node:test";
 import { connect, deviceLabel, resultLine, shownEmail, status, type ConnectResult } from "../../src/cli/commands.js";
-import { ingest, send } from "../../src/cli/engine.js";
 import { doneUrl, waitForCallback, type Callback } from "../../src/send/loopback.js";
 import { fakeBrowser, freePort, makeEnv, WEB } from "../helpers/env.js";
-import { sampleTranscript } from "../helpers/sample.js";
-
-const GOOD = JSON.stringify({ summary: "Found a race between cache invalidation and refill that served stale prices after bulk updates, and fixed it by versioning cache entries.", task_type: "bugfix", decisions: ["Chose versioned cache entries over a global lock because writes are rare and a lock blocked the nightly job."], skills: ["TypeScript", "cache invalidation"] });
 
 /** Drive connect with a fake browser that answers the loopback with `query` (state filled in). */
 async function run(query: (state: string) => string, o: { email?: string; consent?: boolean; holdMs?: number; installLimit?: boolean } = {}): Promise<{ r: ConnectResult; lines: string[]; urls: string[]; locations: string[]; env: Awaited<ReturnType<typeof makeEnv>> }> {
