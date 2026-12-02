@@ -7,7 +7,7 @@ The Claude Code plugin that captures work for OnePeek. Hooks only enqueue; a bac
 ## Start here
 - Docs pin: `docs-version.txt` (the onepeek-docs commit this repo builds against).
 - Layout:
-  - `hooks/`: hook registration (enqueue only); `skills/onepeek-*`: the person-only commands.
+  - `hooks/`: hook registration (enqueue, and sign-in once); `skills/onepeek-*`: the person-only commands.
   - `src/`: hook, usage, summarise, clean, record, sign, keystore, spool, auth, send (the only network module), cli, state (LLD v2 §5); `src/adapters/<tool>/` is the only place that knows a tool (hook input, session log, usage; decision 196, AIP-J); `prompt/summary.v1.txt` is the fixed summary prompt.
   - `evals/`: the 30 sessions, the judge and the runner. `tests/`: unit, privacy, injection (50 transcripts), latency and eval-harness proofs that no source code, file content or secret leaves the device.
 
@@ -49,7 +49,8 @@ Follow `onepeek-docs/standards/branching-and-delivery.md`. Branch from `dev` as 
 The v2 collector is built (PR plugin-owl#66): software keys only (hardware keys, release packaging, OS smoke runs and the receipt check in `verify` are follow-ups).
 
 ## Repo traps
-- `dist/` is a build output and is gitignored: a marketplace install needs a release build.
+- `dist/` is a build output and is gitignored here: installs come from the release branches `plugin-<env>`, assembled by `scripts/assemble.mjs`.
+- A test must never reach the real browser, HOME or key store: give a hook process its own HOME and stub `open` and `security` on PATH.
 - Consent for summaries is asked only on the OnePeek web page at connect (decision 198); the device takes it from the install answer (`summaries_consent`) and `controls`. No flag, skill, model or terminal answers it.
 - **Generated code** from `onepeek-docs/contracts/` is never edited by hand.
 

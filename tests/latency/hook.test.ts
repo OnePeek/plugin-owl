@@ -23,15 +23,18 @@ test("hook latency: adds under 50 ms at p95 over a bare node start (LLD §14)", 
   const base: number[] = [];
   const stop: number[] = [];
   const end: number[] = [];
+  const prompt: number[] = [];
   for (let i = 0; i < 5; i++) time([script], ev("Stop", i), env); // warm up
   for (let i = 0; i < N; i++) {
     base.push(time(["-e", ""], "", env));
     stop.push(time([script], ev("Stop", i), env));
     end.push(time([script], ev("SessionEnd", i), env)); // also starts the detached drain
+    prompt.push(time([script], ev("UserPromptSubmit", i), env));
   }
-  const added = { stop: p95(stop) - p95(base), end: p95(end) - p95(base) };
+  const added = { stop: p95(stop) - p95(base), end: p95(end) - p95(base), prompt: p95(prompt) - p95(base) };
   console.log(`hook latency p95: base ${p95(base).toFixed(1)} ms, Stop ${p95(stop).toFixed(1)} ms (+${added.stop.toFixed(1)}), SessionEnd ${p95(end).toFixed(1)} ms (+${added.end.toFixed(1)})`);
   assert.ok(added.stop < 50, `Stop adds ${added.stop} ms`);
+  assert.ok(added.prompt < 50, `test_prompt_hook_latency: UserPromptSubmit adds ${added.prompt} ms`);
   assert.ok(added.end < 50, `SessionEnd adds ${added.end} ms`);
   assert.ok(p95(end) < 1500, "hard budget 1.5 s");
 });

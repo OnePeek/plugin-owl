@@ -124,7 +124,7 @@ test("test_signing_happens_after_hold", async () => {
   env.addSession("s1", sampleTranscript());
   await ingest(env.ctx);
   await send(env.ctx);
-  env.clock.now += 9 * MIN;
+  env.clock.now += 1 * MIN;
   await send(env.ctx);
   assert.equal(signedEvents(env).length, 0, "nothing is signed inside the hold window");
   // past the hold but paused (locally, then from the server): still nothing signed
@@ -449,7 +449,7 @@ test("key store: the background drain gets the session bus, so Linux secret-tool
   assert.equal(env["DBUS_SESSION_BUS_ADDRESS"], "unix:path=/run/user/1/bus");
   assert.equal(env["XDG_RUNTIME_DIR"], "/run/user/1");
   assert.equal(env["GITHUB_TOKEN"], undefined);
-  assert.match(readFileSync(join(repoRoot(), "src", "hook", "enqueue.ts"), "utf8"), /env: pickEnv\(DRAIN_ENV\)/);
+  assert.match(readFileSync(join(repoRoot(), "src", "hook", "enqueue.ts"), "utf8"), /detach\(helperJs, adapter, DRAIN_ENV\)/);
 });
 
 // ---------- B1, D4, C2, H1, H2.8, C1 ----------

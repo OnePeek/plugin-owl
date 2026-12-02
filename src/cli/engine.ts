@@ -1,4 +1,4 @@
-// The helper's pipeline: queue -> usage + commits -> (consent) summary -> cleaner -> draft (hold 10 min) -> sign under the
+// The helper's pipeline: queue -> usage + commits -> (consent) summary -> cleaner -> draft (hold 2 min) -> sign under the
 // lock -> send. Hooks only enqueue; every step here runs in the background helper (AIP-B1). Pure parts live in their own
 // modules; this file is the shell that orders them.
 import { randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
-const HOLD_DEFAULT_S = 600;
+const HOLD_DEFAULT_S = 120;
 const AGE_DEFAULT_DAYS = 7;
 const IDLE_SWEEP_MS = 30 * 60_000;
 /** A tool with a session-end hook: a quiet session is far more likely still open than crashed, so wait this long. */
@@ -55,8 +55,9 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
   } catch {
     return rep;
   }
-  const vault = ctx.vault();
-  const hold = (vault.install?.limits.hold_seconds ?? HOLD_DEFAULT_S) * 1000;
+  const install = ctx.vault().install;
+  if (!install) return rep; // not connected: the queue is left alone
+  const hold = (install.limits.hold_seconds ?? HOLD_DEFAULT_S) * 1000;
   for (const f of files) {
     const file = join(ctx.paths.queueDir, f);
     let rawQueue: string;
@@ -96,9 +97,10 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     const result = ctx.adapter.parse(readFileSync(logPath, "utf8"), hooks);
     if (!result.ok) {
       // AIP-J4: a log format the adapter does not know is never guessed at; only a content-free `held` entry takes its seq
-      await holdUnreadable(ctx, hold, cwd, result.reason);
-      rep.processed++;
-      rep.held++;
+      if (await holdUnreadable(ctx, install.install_id, hold, cwd, result.reason)) {
+        rep.processed++;
+        rep.held++;
+      } else rep.skipped++;
       continue;
     }
     const parsed = result.parsed;
@@ -124,10 +126,14 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
     }
     const now = ctx.now();
     const draft = { session_ref: randomUUID(), created_at_device: new Date(now).toISOString(), tool_version: parsed.version ?? "unknown", usage: parsed.usage, commits, ...(insight ? { insight } : {}) };
-    await withLock(ctx.paths.lockFile, () => {
+    const kept = await withInstall(ctx, install.install_id, () => {
       ctx.spool.append({ t: "pending", id: draft.session_ref, at: now, eligible_at: now + hold, draft, project: projectKey(cwd) });
       if (holdReason) ctx.spool.append({ t: "held", id: draft.session_ref, at: now, reason: holdReason });
     });
+    if (!kept) {
+      rep.skipped++;
+      continue;
+    }
     rep.processed++;
     if (holdReason) rep.held++;
   }
@@ -141,15 +147,28 @@ export async function ingest(ctx: Ctx): Promise<IngestReport> {
 }
 
 /**
+ * Runs `write` under the lock, only while the install this helper started with is still the one on the device. After an
+ * `uninstall` (the key is gone) or a reconnect, a write would leave data that no key can open. False: nothing was written.
+ */
+async function withInstall(ctx: Ctx, installId: string, write: () => void): Promise<boolean> {
+  const r = await withLock(ctx.paths.lockFile, () => {
+    if (ctx.vault().install?.install_id !== installId) return false;
+    write();
+    return true;
+  });
+  return r.ok && r.value;
+}
+
+/**
  * A session whose log could not be read (AIP-J4). The spool keeps a draft for every item, so this one carries a draft that
  * holds no measured value: it is `held` from the start and only the content-free gap entry is ever signed for it.
  */
-async function holdUnreadable(ctx: Ctx, hold: number, cwd: string, reason: string): Promise<void> {
+async function holdUnreadable(ctx: Ctx, installId: string, hold: number, cwd: string, reason: string): Promise<boolean> {
   const now = ctx.now();
   const at = new Date(now).toISOString();
   const usage: Usage = { started_at_device: at, ended_at_device: at, active_seconds: 0, prompt_count: 0, tool_calls: { read: 0, edit: 0, write: 0, shell: 0, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 }, unsupported: [...OPTIONAL_FIELDS] };
   const draft = { session_ref: randomUUID(), created_at_device: at, tool_version: "unknown", usage, commits: [] };
-  await withLock(ctx.paths.lockFile, () => {
+  return withInstall(ctx, installId, () => {
     ctx.spool.append({ t: "pending", id: draft.session_ref, at: now, eligible_at: now + hold, draft, project: projectKey(cwd) });
     ctx.spool.append({ t: "held", id: draft.session_ref, at: now, reason });
   });

@@ -1,5 +1,5 @@
 ---
-description: Discard the records still waiting in the 10 minute hold; only a content-free entry is sent in their place.
+description: Discard the records still waiting in the 2 minute hold; only a content-free entry is sent in their place.
 disable-model-invocation: true
 ---
 

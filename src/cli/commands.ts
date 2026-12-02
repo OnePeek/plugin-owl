@@ -1,6 +1,8 @@
 // The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
-import { rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
 import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
@@ -11,8 +13,9 @@ import { projectKey, readState, writeState, type Mode } from "../state/store.js"
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
-import type { Ctx } from "./ctx.js";
-import { fileStore } from "../keystore/os.js";
+import { keyAccount, type Ctx } from "./ctx.js";
+import { readStored, type Exec } from "../keystore/os.js";
+import type { Paths } from "../paths.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 
@@ -79,6 +82,16 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const tool = ctx.tool;
   const fail = (why: string, extra: Partial<ConnectResult> = {}): ConnectResult => ({ ok: false, tool, why, ...extra });
   if (ctx.vault().install && !o.reset) return fail("already connected (run connect with --reset to replace it)");
+  // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
+  // run's own id: a newer connect replaces it and `uninstall` deletes it, and then this run may no longer save anything.
+  const attempt = randomUUID();
+  const begun = await withLock(ctx.paths.lockFile, () => {
+    if (ctx.vault().install && !o.reset) return false; // another connect has finished meanwhile
+    writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
+    return true;
+  }, 20_000);
+  if (!begun.ok) return fail("the helper is busy; try again in a moment");
+  if (!begun.value) return fail("already connected (run connect with --reset to replace it)");
   const prior = ctx.vault().install?.install_id;
   const { signer, software } = await createInstallSigner();
   const pkce = newPkce();
@@ -138,8 +151,12 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
   // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
   const summaries = rb.summaries_consent === true;
-  const saved = await withLock(ctx.paths.lockFile, () => {
+  const saved = await withLock(ctx.paths.lockFile, async () => {
     // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
+    if (!existsSync(ctx.paths.askedFile) || readFileSync(ctx.paths.askedFile, "utf8") !== attempt) return "stale";
+    // and the key this run opened at its start must still be the stored one, or the vault could never be opened
+    const key = await ctx.masterStore.read();
+    if (key.kind !== "found" || !key.key.equals(ctx.master)) return "stale";
     if (!cb.claim()) return false;
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
@@ -150,8 +167,13 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
       ...(email ? { account_email: email } : {}),
     });
     ctx.saveControls({ summaries_consent: summaries });
+    rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);
+  if (saved.ok && saved.value === "stale") {
+    await drop("a disconnect or a newer connect came in between");
+    return failed("registration");
+  }
   if (saved.ok && !saved.value) {
     await drop(WHY.timeout);
     return fail(WHY.timeout);
@@ -182,6 +204,8 @@ export function resultLine(rs: ConnectResult[]): string {
   const head = `${email ? `Connected as ${email}` : "Connected to your OnePeek account"}. Logging is on for ${list(on.map((r) => TOOL_NAMES[r.tool]))}`;
   return off.length ? `${head}; not connected: ${list(off)}.` : `${head}.`;
 }
+
+export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
 
 export function status(ctx: Ctx, out: Out): void {
   const v = ctx.vault();
@@ -215,7 +239,9 @@ export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined)
   } else {
     st.global = mode;
   }
+  const was = existsSync(ctx.paths.disconnectedFile);
   writeState(ctx.paths.stateFile, st);
+  if (!was && existsSync(ctx.paths.disconnectedFile)) rmSync(ctx.paths.stateFile, { force: true }); // `uninstall` ran meanwhile
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
 
@@ -282,18 +308,90 @@ export function verify(ctx: Ctx, out: Out): boolean {
   return true;
 }
 
-export async function uninstall(ctx: Ctx, out: Out): Promise<void> {
-  const v = ctx.vault();
-  const signer = ctx.signer();
-  if (signer && v.refresh_token) {
-    const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
-    await api.call("POST", PATHS.revoke, { form: { token: v.refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
-  }
-  for (const f of [ctx.paths.vaultFile, ctx.paths.spoolFile, ctx.paths.controlsFile, ctx.paths.consentFile, ctx.paths.setupLog, ctx.paths.stateFile, ctx.paths.keyStoreFile]) rmSync(f, { force: true });
-  for (const d of [ctx.paths.queueDir, ctx.paths.policyDir]) rmSync(d, { recursive: true, force: true });
-  await ctx.masterStore.remove();
-  await fileStore(ctx.paths.root).remove();
-  out.line("Uninstalled: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too.");
+const GONE = "Disconnected: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too.";
+const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.";
+/** UC-PLG-005: the key could not be reached or deleted, so nothing was changed. */
+export const keyStoreMessage = (store: string): string => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
+const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and run /onepeek-disconnect again to finish.";
+
+/** The key went before the revoke: the refresh token in the vault can never be read again. */
+export const NOT_REVOKED = "The earlier sign-in could not be revoked from this computer. Remove this device on the OnePeek connector page.";
+
+/**
+ * What a disconnect does once the key is gone; safe to run again after a crash. `disconnected` first: from here a hook of a
+ * plug-in that is still enabled records nothing and opens nothing. The record of the key store goes last (a command starting
+ * in between must not record a store whose key is gone), then the marker that says the cleanup is unfinished.
+ */
+function wipe(paths: Paths, now: number): void {
+  writeFileSync(paths.disconnectedFile, String(now), { mode: 0o600 });
+  for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
+  for (const d of [paths.queueDir, paths.policyDir, paths.workDir, dirname(paths.spoolFile)]) rmSync(d, { recursive: true, force: true });
+  rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
+  rmSync(paths.keyStoreFile, { force: true });
+  rmSync(paths.removingFile, { force: true });
+}
+
+/** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
+export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
+  const { paths } = ctx;
+  const r = await withLock(paths.lockFile, async () => {
+    const stored = await ctx.masterStore.read();
+    if (stored.kind === "found" && !stored.key.equals(ctx.master)) return BUSY; // a disconnect and a new connect came in between
+    if (stored.kind === "error" || (stored.kind === "missing" && existsSync(paths.vaultFile))) return keyStoreMessage(ctx.masterStore.name);
+    const { refresh_token } = ctx.vault();
+    const signer = ctx.signer();
+    writeFileSync(paths.removingFile, "", { mode: 0o600 });
+    const key = await ctx.masterStore.remove();
+    if (key === "unknown") return UNKNOWN; // the marker stays, so the next disconnect or connect can tell
+    if (key === "failed") {
+      rmSync(paths.removingFile, { force: true });
+      return keyStoreMessage(ctx.masterStore.name);
+    }
+    if (signer && refresh_token) {
+      const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
+      await api.call("POST", PATHS.revoke, { form: { token: refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
+    }
+    wipe(paths, ctx.now());
+    return GONE;
+  }, 20_000);
+  const said = r.ok ? r.value : BUSY;
+  out.line(said);
+  return said === GONE;
+}
+
+export interface Leftover {
+  tool: ToolId;
+  paths: Paths;
+  platform?: NodeJS.Platform;
+  exec?: Exec;
+  now?: () => number;
+}
+
+/** True when a disconnect was cut off after it deleted the key: only the cleanup is left to do. */
+export async function cleanupPending(o: Leftover): Promise<boolean> {
+  return existsSync(o.paths.removingFile) && (await readStored(o.paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "missing";
+}
+
+/**
+ * Runs before a disconnect or a connect opens the key: finishes a disconnect that was cut off after its key delete. A key that
+ * is still there means that disconnect never happened, so its marker goes; a store that does not answer changes nothing.
+ */
+export async function finishCleanup(o: Leftover, out: Out, disconnecting = false): Promise<boolean> {
+  if (!existsSync(o.paths.removingFile)) return false;
+  let unrevoked = false;
+  const r = await withLock(o.paths.lockFile, async () => {
+    if (!existsSync(o.paths.removingFile)) return false; // the disconnect was still running and has ended
+    const { kind } = await readStored(o.paths.root, o.platform, o.exec, keyAccount(o.tool));
+    if (kind === "found") rmSync(o.paths.removingFile, { force: true });
+    if (kind !== "missing") return false;
+    unrevoked = existsSync(o.paths.vaultFile);
+    wipe(o.paths, (o.now ?? Date.now)());
+    return true;
+  }, 20_000);
+  if (disconnecting && !r.ok) out.line(BUSY);
+  if (disconnecting && r.ok && r.value) out.line(GONE);
+  if (r.ok && r.value && unrevoked) out.line(NOT_REVOKED);
+  return r.ok && r.value;
 }
 
 export { accessToken };

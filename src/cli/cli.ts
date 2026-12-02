@@ -3,17 +3,19 @@
 // deliberately tiny: a command name plus the flags `--here`, `--reset` and `--tool=<id>`. Anything else is refused, so no
 // content can be typed in. The terminal asks nothing and never reads stdin: the summaries answer is given on the OnePeek
 // "Connect this device?" page in the browser (decision 198, AIP-C1).
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { COMMANDS, connect, discard, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
+import { cleanupPending, COMMANDS, connect, discard, finishCleanup, keyStoreMessage, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
+import { shippedTools } from "../adapters/index.js";
 import { owlBase } from "../install/home.js";
 import { buildInfo } from "../config.js";
 import { defaultPaths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
-import { isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
+import { DEFAULT_TOOL, isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
 
 const FLAGS = new Set(["--here", "--reset"]);
@@ -36,6 +38,10 @@ export function parseArgs(argv: string[]): { cmd: CommandName; here: boolean; re
   return { cmd: name as CommandName, here: rest.includes("--here"), reset: rest.includes("--reset") };
 }
 
+function unhook(only?: ToolId): void {
+  unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), ...(only ? { only } : {}), out: () => undefined });
+}
+
 export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string): Promise<number> {
   const a = parseArgs(argv);
   if ("error" in a) {
@@ -51,7 +57,11 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
         out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
         return 1;
       }
-      const r = await connect(ctx, out, { reset: a.reset, log: setupLog(defaultPaths().setupLog, Date.now) });
+      const file = setupLog(ctx.paths.setupLog, ctx.now);
+      // `uninstall` deletes the marker: a connect that ends after it leaves no log behind
+      const log = (line: string): void => void (existsSync(ctx.paths.askedFile) && file(line));
+      const r = await connect(ctx, out, { reset: a.reset, log });
+      log(`${TOOL_NAMES[r.tool]}: ${r.ok ? "connected" : `not connected (${r.why ?? "unknown"})`}.`);
       out.line(resultLine([r]));
       return r.ok ? 0 : 1;
     }
@@ -77,9 +87,9 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
     case "verify":
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":
-      await uninstall(ctx, out);
+      if (!(await uninstall(ctx, out))) return 1;
       // this tool's hook entries go too, and the stable copy once no hook points at it
-      unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), only: ctx.tool, out: setupLog(defaultPaths().setupLog, Date.now) });
+      unhook(ctx.tool);
       return 0;
   }
 }
@@ -95,7 +105,10 @@ export function runSetup(out: Out, only: ToolId | undefined, reset = false): Ret
     runRoot: fileURLToPath(new URL("../../..", import.meta.url)),
     version: buildInfo().pluginVersion,
     owlBase: owlBase(),
-    open: (tool) => openCtx({ tool }),
+    open: async (tool) => {
+      await finishCleanup({ tool, paths: defaultPaths(tool) }, out);
+      return openCtx({ tool });
+    },
     ...(only ? { only } : {}),
     ...(reset ? { reset } : {}),
   });
@@ -104,6 +117,48 @@ export function runSetup(out: Out, only: ToolId | undefined, reset = false): Ret
 /** 0 only when at least one tool was found and every found tool is connected. */
 export function setupExit(rs: { ok: boolean }[]): number {
   return rs.length > 0 && rs.every((r) => r.ok) ? 0 : 1;
+}
+
+export interface DisconnectOpts {
+  /** Opens one tool's install; throws KeyStoreUnavailable when its key cannot be read. */
+  open: (tool: ToolId) => Promise<Ctx>;
+  /** Where a tool's install is, and how its key is reached. */
+  at: (tool: ToolId) => Leftover;
+  /** Removes the hook entries of one tool, or of every tool. */
+  unhook: (only?: ToolId) => void;
+}
+
+/**
+ * `uninstall` (UC-PLG-005) for one tool, or with none for every tool's install on this computer and every hook entry Owl ever
+ * wrote. Every install is opened before anything is changed: if one key store does not answer, nothing changes anywhere.
+ */
+export async function disconnect(only: ToolId | undefined, out: Out, o: DisconnectOpts): Promise<number> {
+  // only tools that were set up here; the default one always, so a first disconnect also works
+  const here = (t: ToolId): boolean => existsSync(o.at(t).paths.root);
+  const tools = only ? [only] : shippedTools().filter((t) => t === DEFAULT_TOOL || here(t));
+  // one that was never set up is opened last: opening it makes a key
+  tools.sort((a, b) => Number(existsSync(o.at(b).paths.keyStoreFile)) - Number(existsSync(o.at(a).paths.keyStoreFile)));
+  const said = (tool: ToolId): Out => (only ? out : { line: (s) => out.line(`${TOOL_NAMES[tool]}: ${s}`) });
+  const opened: { tool: ToolId; ctx?: Ctx }[] = [];
+  for (const tool of tools) {
+    try {
+      opened.push((await cleanupPending(o.at(tool))) ? { tool } : { tool, ctx: await o.open(tool) });
+    } catch (e) {
+      if (!(e instanceof KeyStoreUnavailable)) throw e;
+      said(tool).line(keyStoreMessage(e.store));
+      return 1;
+    }
+  }
+  const done: ToolId[] = [];
+  for (const { tool, ctx } of opened) if (ctx ? await uninstall(ctx, said(tool)) : await finishCleanup(o.at(tool), said(tool), true)) done.push(tool);
+  const all = done.length === opened.length;
+  if (all && !only) o.unhook();
+  else for (const tool of done) o.unhook(tool);
+  if (!all && done.length > 0) {
+    const names = (ts: ToolId[]): string => ts.map((t) => TOOL_NAMES[t]).join(", ");
+    out.line(`Disconnected: ${names(done)}. Not disconnected: ${names(opened.map((x) => x.tool).filter((t) => !done.includes(t)))}.`);
+  }
+  return all ? 0 : 1;
 }
 
 async function main(): Promise<void> {
@@ -120,6 +175,18 @@ async function main(): Promise<void> {
     process.exitCode = setupExit(await runSetup(out, tool, a.reset));
     return;
   }
+  const at = (t: ToolId): Leftover => ({ tool: t, paths: defaultPaths(t) });
+  if (!("error" in a) && a.cmd === "uninstall") {
+    process.exitCode = await disconnect(tool, out, { open: (t) => openCtx({ tool: t }), at, unhook });
+    return;
+  }
+  // said before the key is opened: after a cut-off disconnect there may be none
+  if (!("error" in a) && a.cmd === "status" && existsSync(at(tool ?? DEFAULT_TOOL).paths.removingFile)) {
+    out.line(UNFINISHED);
+    return;
+  }
+  // a disconnect that was cut off is finished first
+  if (!("error" in a) && a.cmd === "connect") await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
   const ctx = await openCtx(tool !== undefined ? { tool } : {});
   process.exitCode = await runCommand(ctx, argv, out, process.cwd());
 }

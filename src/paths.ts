@@ -19,6 +19,12 @@ export interface Paths {
   workDir: string;
   /** Which master-key store this device chose at first use (never a secret). */
   keyStoreFile: string;
+  /** AIP-C3: exists once sign-in was started for this install, so the browser never opens by itself again. */
+  askedFile: string;
+  /** Exists after `uninstall` (holds only the time): nothing is recorded or opened until a reconnect or a reinstall. */
+  disconnectedFile: string;
+  /** Exists (empty) while `uninstall` deletes the key; if it was cut off there, the next disconnect or connect finishes it. */
+  removingFile: string;
   /** AIP-C1: the one flag file that turns every tool's capture off (`~/.onepeek/worklog/off`), whichever root this is. */
   sharedOffFile: string;
 }
@@ -37,6 +43,9 @@ export function pathsFor(root: string, sharedOffFile: string = join(root, "off")
     lockFile: join(root, "helper.lock"),
     workDir: join(root, "work"),
     keyStoreFile: join(root, "keystore.json"),
+    askedFile: join(root, "asked"),
+    disconnectedFile: join(root, "disconnected"),
+    removingFile: join(root, "removing"),
     sharedOffFile,
   };
 }

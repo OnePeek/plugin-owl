@@ -1,24 +1,62 @@
 // The one hook entry (LLD §5.2, rules B1, C1). It only appends one line to a local queue file and, on a closing event,
-// starts the helper detached. It never reads the transcript, never touches the network or a model, never prints on
+// starts the helper detached. When the tool is not connected it starts sign-in once (AIP-C3); a prompt event does only
+// that: its text is dropped (AIP-C4). It never reads the transcript, never touches the network or a model, never prints on
 // failure, and ALWAYS exits 0 so it can never break the person's session. Imports are builtin and tiny on purpose
 // (latency budget: p95 under 50 ms added).
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL, isToolId, type Adapter } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
-import { DRAIN_ENV, pickEnv } from "../state/env.js";
+import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { captureAllowed, projectKey, readState, writeState } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
 export const NOTICE =
-  "OnePeek work log is on: it counts your AI-assisted activity and, only if you said yes at connect, sends short cleaned summaries after a 10 minute hold. " +
+  "OnePeek work log is on: it counts your AI-assisted activity and, only if you said yes at connect, sends short cleaned summaries after a 2 minute hold. " +
   "Pause with /onepeek-pause, stop with /onepeek-off, see pending items with /onepeek-preview.";
+
+/** AIP-C3: the one line shown when the browser is about to open. */
+export const OPENED = "OnePeek Owl is opening your browser so you can connect. If no page opens, or to do it later, run /onepeek-connect.";
+
+/** Starts a Node script on its own, with only the named environment; the hook never waits for it. */
+function detach(script: string, adapter: Adapter, names: readonly string[], args: string[] = []): void {
+  const child = spawn(process.execPath, [script, ...args, `--tool=${adapter.id}`], { detached: true, stdio: "ignore", env: pickEnv(names), windowsHide: true });
+  child.on("error", () => undefined);
+  child.unref();
+}
+
+/** The person disconnected this install and has not reinstalled the plug-in since: record nothing, open nothing. */
+function disconnected(home: Paths, adapter: Adapter, toolHome: string): boolean {
+  if (existsSync(home.removingFile)) return true; // a disconnect is running or was cut off
+  if (!existsSync(home.disconnectedFile)) return false;
+  const at = adapter.autoConnect?.installedAt(toolHome);
+  if (at === undefined || !(at > Number(readFileSync(home.disconnectedFile, "utf8")))) return true;
+  rmSync(home.disconnectedFile, { force: true });
+  return false;
+}
+
+/** AIP-C3: starts `connect` once per install; creating the marker is atomic, so of many sessions exactly one starts it. */
+function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean): boolean {
+  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile) || existsSync(home.askedFile)) return false;
+  mkdirSync(home.root, { recursive: true, mode: 0o700 });
+  try {
+    writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    return false; // another session was first, or the folder cannot be written
+  }
+  if (existsSync(home.disconnectedFile)) {
+    rmSync(home.askedFile, { force: true }); // `uninstall` ran since the check in handle
+    return false;
+  }
+  detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
+  return true;
+}
 
 function readStdin(): string {
   try {
@@ -36,7 +74,7 @@ export function toolAdapter(argv: string[]): Adapter | undefined {
   return isToolId(id) ? adapterFor(id) : undefined;
 }
 
-export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter | undefined = adapterFor(DEFAULT_TOOL)): string | undefined {
+export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter | undefined = adapterFor(DEFAULT_TOOL), canOpen = interactive(), toolHome = adapter?.defaultHome(pickEnv(TOOL_HOME_ENV)) ?? ""): string | undefined {
   if (!adapter) return undefined;
   let ev: Record<string, unknown>;
   try {
@@ -52,24 +90,34 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (isOff(home)) return undefined;
   const state = readState(home.stateFile);
   if (!captureAllowed(state, projectKey(cwd))) return undefined;
+  if (disconnected(home, adapter, toolHome)) return undefined;
+  const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
+  const say = (lines: string[]): string | undefined => (lines.length > 0 ? JSON.stringify({ systemMessage: lines.join("\n") }) : undefined);
+  if (name === "prompt") return say(opened ? [OPENED] : []); // never queued (AIP-C4)
 
   mkdirSync(home.queueDir, { recursive: true, mode: 0o700 });
   const file = join(home.queueDir, `${sid}.jsonl`);
   appendFileSync(file, JSON.stringify({ e: name, ts: Date.now(), cwd, tp: transcript, ...(hook.model ? { m: hook.model } : {}) }) + "\n", { mode: 0o600 });
   chmodSync(file, 0o600);
+  if (existsSync(home.disconnectedFile)) {
+    rmSync(home.queueDir, { recursive: true, force: true }); // `uninstall` ran since the check above and may have missed this line
+    return undefined;
+  }
 
   if (CLOSING.has(name)) {
-    const child = spawn(process.execPath, [helperJs, `--tool=${adapter.id}`], { detached: true, stdio: "ignore", env: pickEnv(DRAIN_ENV) });
-    child.on("error", () => undefined);
-    child.unref();
+    detach(helperJs, adapter, DRAIN_ENV);
   }
 
   if (name === "start" && !state.notice_shown) {
     state.notice_shown = true;
     writeState(home.stateFile, state);
-    return JSON.stringify({ systemMessage: NOTICE });
+    if (existsSync(home.disconnectedFile)) {
+      rmSync(home.stateFile, { force: true }); // as for the queue line above
+      return undefined;
+    }
+    return say(opened ? [NOTICE, OPENED] : [NOTICE]);
   }
-  return undefined;
+  return say(opened ? [OPENED] : []);
 }
 
 function main(): void {
