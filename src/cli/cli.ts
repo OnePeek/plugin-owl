@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COMMANDS, connect, discard, preview, resultLine, setMode, status, uninstall, verify, type CommandName, type Out } from "./commands.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
-import { setup } from "./setup.js";
-import { hookCommand } from "../install/main.js";
+import { setup, setupLog, unwire } from "./setup.js";
+import { owlBase } from "../install/home.js";
+import { buildInfo } from "../config.js";
 import { defaultPaths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
@@ -43,13 +44,13 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
   switch (a.cmd) {
     case "setup":
       // setup opens one context per tool itself (main runs it without this one)
-      return (await runSetup(out, parseTool(argv) as ToolId | undefined)).every((r) => r.ok) ? 0 : 1;
+      return setupExit(await runSetup(out, parseTool(argv) as ToolId | undefined, a.reset));
     case "connect": {
       if (ctx.vault().install && !a.reset) {
         out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
         return 1;
       }
-      const r = await connect(ctx, out, { reset: a.reset });
+      const r = await connect(ctx, out, { reset: a.reset, log: setupLog(defaultPaths().setupLog, Date.now) });
       out.line(resultLine([r]));
       return r.ok ? 0 : 1;
     }
@@ -76,22 +77,32 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":
       await uninstall(ctx, out);
+      // this tool's hook entries go too, and the stable copy once no hook points at it
+      unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), only: ctx.tool, out: setupLog(defaultPaths().setupLog, Date.now) });
       return 0;
   }
 }
 
 /** `setup` on this computer: the hook entry of this build, the person's own tool folders, the default paths. */
-export function runSetup(out: Out, only: ToolId | undefined): ReturnType<typeof setup> {
-  const script = fileURLToPath(new URL("../hook/enqueue.js", import.meta.url));
+export function runSetup(out: Out, only: ToolId | undefined, reset = false): ReturnType<typeof setup> {
   const root = defaultPaths();
   return setup(out, {
     env: pickEnv(TOOL_HOME_ENV),
     listFile: join(root.root, "installed-hooks.json"),
     logFile: root.setupLog,
-    command: (tool) => hookCommand(process.execPath, script, tool),
+    node: process.execPath,
+    runRoot: fileURLToPath(new URL("../../..", import.meta.url)),
+    version: buildInfo().pluginVersion,
+    owlBase: owlBase(),
     open: (tool) => openCtx({ tool }),
     ...(only ? { only } : {}),
+    ...(reset ? { reset } : {}),
   });
+}
+
+/** 0 only when at least one tool was found and every found tool is connected. */
+export function setupExit(rs: { ok: boolean }[]): number {
+  return rs.length > 0 && rs.every((r) => r.ok) ? 0 : 1;
 }
 
 async function main(): Promise<void> {
@@ -105,7 +116,7 @@ async function main(): Promise<void> {
   }
   const a = parseArgs(argv);
   if (!("error" in a) && a.cmd === "setup") {
-    process.exitCode = (await runSetup(out, tool)).every((r) => r.ok) ? 0 : 1;
+    process.exitCode = setupExit(await runSetup(out, tool, a.reset));
     return;
   }
   const ctx = await openCtx(tool !== undefined ? { tool } : {});

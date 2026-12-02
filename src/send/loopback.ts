@@ -23,6 +23,11 @@ export interface Callback {
   reply(d: Done): void;
   /** True once the hold cap ran out and the browser was already sent to the done page with `failed` and `timeout`. */
   expired(): boolean;
+  /**
+   * Stops the hold cap so the plug-in's own reply is the one the browser gets. False when the cap already ran out (the
+   * browser was sent to the timeout page): the caller must then not keep the install.
+   */
+  claim(): boolean;
 }
 
 /** Longest time the browser's request is held while the plug-in finishes (UC-PLG-001 step 6). */
@@ -87,7 +92,12 @@ export function waitForCallback(port: number, state: string, o: { webBase: strin
       clearTimeout(timer);
       srv.close(); // no new connections; this request stays open until reply()
       held = res;
-      const cb = (fields: { code?: string; error?: string }): Callback => ({ ...fields, reply, expired: () => capped });
+      const claim = (): boolean => {
+        if (capped) return false;
+        if (holdTimer) clearTimeout(holdTimer);
+        return true;
+      };
+      const cb = (fields: { code?: string; error?: string }): Callback => ({ ...fields, reply, expired: () => capped, claim });
       if (u.searchParams.get("state") !== state) {
         reply({ result: "failed", reason: "sign_in" });
         resolve(cb({ error: "state_mismatch" }));
@@ -107,7 +117,7 @@ export function waitForCallback(port: number, state: string, o: { webBase: strin
       answered = true;
       srv.close();
       srv.closeAllConnections();
-      resolve({ error: "timeout", reply: () => undefined, expired: () => false });
+      resolve({ error: "timeout", reply: () => undefined, expired: () => false, claim: () => false });
     }, timeoutMs);
     srv.on("error", () => {
       if (settled) return;
@@ -115,7 +125,7 @@ export function waitForCallback(port: number, state: string, o: { webBase: strin
       answered = true;
       clearTimeout(timer);
       srv.close();
-      resolve({ error: "listen_failed", reply: () => undefined, expired: () => false });
+      resolve({ error: "listen_failed", reply: () => undefined, expired: () => false, claim: () => false });
     });
     srv.listen(port, "127.0.0.1");
   });

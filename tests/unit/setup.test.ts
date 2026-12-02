@@ -4,19 +4,27 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { pluginEnabled } from "../../src/adapters/claude_code/index.js";
 import type { ToolId } from "../../src/adapters/types.js";
 import { parseArgs } from "../../src/cli/cli.js";
 import { openCtx } from "../../src/cli/ctx.js";
-import { setup } from "../../src/cli/setup.js";
+import { setup, unwire } from "../../src/cli/setup.js";
+import { setupExit } from "../../src/cli/cli.js";
 import { install } from "../../src/install/index.js";
 import { hookCommand } from "../../src/install/main.js";
 import { pathsFor } from "../../src/paths.js";
 import { FakeServer } from "../helpers/fake.js";
 import { fakeBrowser, freePort, NO_OS_STORE, WEB } from "../helpers/env.js";
 
-const cmd = (tool: ToolId) => hookCommand("/usr/local/bin/node", "/opt/owl/dist/src/hook/enqueue.js", tool)!;
+const NODE = "/usr/local/bin/node";
+/** The package root of this test build (dist/tests/unit -> the repo): it stands for npm's cache under npx. */
+const RUN_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
+const owl = (home: string): string => join(home, ".onepeek", "owl");
+const cmdIn = (home: string, tool: ToolId, version = "0.1.0") => hookCommand(NODE, join(owl(home), version, "dist", "src", "hook", "enqueue.js"), tool)!;
+const cmd = (tool: ToolId) => hookCommand(NODE, "/opt/owl/dist/src/hook/enqueue.js", tool)!;
+const base = (home: string, server: FakeServer, version = "0.1.0") => ({ env: { HOME: home }, listFile: join(home, ".onepeek", "worklog", "installed-hooks.json"), logFile: join(home, ".onepeek", "worklog", "setup.log"), node: NODE, runRoot: RUN_ROOT, version, owlBase: owl(home), open: (tool: ToolId) => openCtx({ tool, paths: pathsFor(join(home, ".onepeek", "worklog", "tools", tool)), fetchImpl: server.fetch, toolHome: join(home, "none"), summariser: async () => undefined, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: version }, ...NO_OS_STORE }) });
 
 interface Run {
   lines: string[];
@@ -28,7 +36,7 @@ interface Run {
 }
 
 /** A device with the given tool folders; the fake browser approves every page (or as `answer` says, per tool). */
-async function runSetup(o: { tools: string[]; prepare?: (home: string) => void; answer?: (tool: ToolId) => string; openFails?: boolean }): Promise<Run> {
+async function runSetup(o: { tools: string[]; prepare?: (home: string) => void; answer?: (tool: ToolId) => string; openFails?: boolean; reset?: boolean }): Promise<Run> {
   const home = mkdtempSync(join(tmpdir(), "owl-setup-"));
   for (const t of o.tools) mkdirSync(join(home, t), { recursive: true });
   o.prepare?.(home);
@@ -39,11 +47,8 @@ async function runSetup(o: { tools: string[]; prepare?: (home: string) => void; 
   for (const t of ["claude_code", "codex", "cursor", "copilot_cli", "antigravity"] as ToolId[]) ports.set(t, await freePort());
   const log = join(home, ".onepeek", "worklog", "setup.log");
   const results = await setup({ line: (s) => void lines.push(s) }, {
-    env: { HOME: home },
-    listFile: join(home, ".onepeek", "worklog", "installed-hooks.json"),
-    logFile: log,
-    command: cmd,
-    open: (tool) => openCtx({ tool, paths: pathsFor(join(home, ".onepeek", "worklog", "tools", tool)), fetchImpl: server.fetch, toolHome: join(home, "none"), summariser: async () => undefined, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" }, ...NO_OS_STORE }),
+    ...base(home, server),
+    ...(o.reset ? { reset: true } : {}),
     connectOpts: (tool) => {
       const port = ports.get(tool)!;
       const b = fakeBrowser(port, (st) => o.answer?.(tool).replace("STATE", st) ?? `code=CODE&state=${st}`);
@@ -68,7 +73,7 @@ test("test_setup_wires_and_connects: two tools are wired, then connected in turn
   assert.deepEqual(r.results.map((x) => [x.tool, x.ok]), [["codex", true], ["cursor", true]]);
   assert.deepEqual(r.lines, ["Connected as me@example.test. Logging is on for Codex and Cursor."]);
   // a second run connects nothing again and opens no page
-  const again = await setup({ line: () => undefined }, { env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), logFile: r.log, command: cmd, open: (tool) => openCtx({ tool, paths: pathsFor(join(r.home, ".onepeek", "worklog", "tools", tool)), fetchImpl: r.server.fetch, toolHome: join(r.home, "none"), info: { env: "prod", apiBase: r.server.base, webBase: WEB, pluginVersion: "0.1.0" }, ...NO_OS_STORE }), connectOpts: () => ({ openUrl: () => assert.fail("no page on a re-run") }) });
+  const again = await setup({ line: () => undefined }, { ...base(r.home, r.server), connectOpts: () => ({ openUrl: () => assert.fail("no page on a re-run") }) });
   assert.ok(again.every((x) => x.ok));
 });
 
@@ -117,7 +122,7 @@ test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only 
   const doc = JSON.parse(readFileSync(join(without.home, ".claude", "settings.json"), "utf8")) as { theme: string; hooks: Record<string, { hooks: { command: string }[] }[]> };
   assert.equal(doc.theme, "dark", "the person's settings are kept");
   assert.deepEqual(Object.keys(doc.hooks).sort(), ["PreCompact", "SessionEnd", "SessionStart", "Stop"]);
-  assert.equal(doc.hooks["Stop"]![0]!.hooks[0]!.command, cmd("claude_code").sh);
+  assert.equal(doc.hooks["Stop"]![0]!.hooks[0]!.command, cmdIn(without.home, "claude_code").sh);
   assert.deepEqual(without.lines, ["Connected as me@example.test. Logging is on for Claude Code."]);
 
   assert.equal(pluginEnabled(join(withPlugin.home, "missing.json")), false);
@@ -127,4 +132,64 @@ test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only 
   // the installer on its own (onepeek-owl-setup) follows the same rule
   const lines: string[] = [];
   assert.deepEqual(install({ env: { HOME: withPlugin.home }, listFile: join(d, "list.json"), command: cmd, only: "claude_code", out: (s) => void lines.push(s) }), []);
+});
+
+test("test_hooks_point_at_stable_home: hooks run the copy in ~/.onepeek/owl/<version>, never the package's own run location", async () => {
+  const r = await runSetup({ tools: [".codex", ".cursor"] });
+  const copy = join(owl(r.home), "0.1.0");
+  for (const f of [["dist", "src", "hook", "enqueue.js"], ["dist", "src", "cli", "drain.js"], ["dist", "build-info.json"], ["prompt", "summary.v1.txt"], ["hooks", "hooks.json"], ["package.json"]]) assert.ok(existsSync(join(copy, ...f)), f.join("/"));
+  for (const f of [join(r.home, ".codex", "hooks.json"), join(r.home, ".cursor", "hooks.json")]) {
+    const text = readFileSync(f, "utf8");
+    assert.ok(text.includes(join(copy, "dist", "src", "hook", "enqueue.js")), f);
+    assert.ok(!text.includes(RUN_ROOT), "never the run location");
+  }
+  // a newer setup switches every hook to its own copy and removes the old one
+  const newer = await setup({ line: () => undefined }, { ...base(r.home, r.server, "0.2.0") });
+  assert.ok(newer.every((x) => x.ok));
+  const text = readFileSync(join(r.home, ".codex", "hooks.json"), "utf8");
+  assert.ok(text.includes(join(owl(r.home), "0.2.0", "dist")) && !text.includes(join(owl(r.home), "0.1.0")));
+  assert.equal(existsSync(copy), false, "the old copy is removed");
+  // uninstall: one tool keeps the copy (the other still uses it); the last one removes it
+  unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), only: "codex", out: () => undefined });
+  assert.ok(existsSync(join(owl(r.home), "0.2.0")));
+  unwire({ env: { HOME: r.home }, listFile: join(r.home, ".onepeek", "worklog", "installed-hooks.json"), owlBase: owl(r.home), only: "cursor", out: () => undefined });
+  assert.equal(existsSync(join(owl(r.home), "0.2.0")), false);
+});
+
+test("setup --reset connects again a tool already connected; no tool found exits 1 with the one line", async () => {
+  const r = await runSetup({ tools: [".codex"] });
+  const first = r.server.installBody;
+  r.server.installId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const port = await freePort();
+  const again = await setup({ line: () => undefined }, { ...base(r.home, r.server), reset: true, connectOpts: () => ({ port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open }) });
+  assert.ok(again[0]?.ok);
+  assert.notEqual(r.server.installBody, first);
+  assert.equal(r.server.installBody?.["replaces_install_id"], "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+  const none = await runSetup({ tools: [] });
+  assert.equal(none.lines.length, 1);
+  assert.equal(setupExit(none.results), 1);
+  assert.equal(setupExit(r.results), 0);
+});
+
+test("a registration that ends past the hold cap is not saved, its sign-in is revoked, and the setup log says so", async () => {
+  const r = await runSetup({ tools: [] });
+  mkdirSync(join(r.home, ".codex"));
+  const slow = r.server.fetch;
+  const server = Object.assign(Object.create(Object.getPrototypeOf(r.server) as object) as FakeServer, r.server);
+  server.fetch = async (url, init) => {
+    if (url.endsWith("/installs")) await new Promise((res) => setTimeout(res, 300));
+    return slow(url, init);
+  };
+  const port = await freePort();
+  const b = fakeBrowser(port, (st) => `code=CODE&state=${st}`);
+  const lines: string[] = [];
+  const rs = await setup({ line: (s) => void lines.push(s) }, { ...base(r.home, server), connectOpts: () => ({ port, timeoutMs: 8000, holdMs: 100, openUrl: b.open }) });
+  assert.equal(rs[0]?.ok, false);
+  assert.deepEqual(lines, ["Nothing was connected: Codex (the request timed out)."]);
+  for (let n = 0; n < 50 && b.seen.locations.length === 0; n++) await new Promise((res) => setTimeout(res, 20));
+  assert.deepEqual(b.seen.locations, [`${WEB}/connect-device/done?result=failed&reason=timeout&tool=codex`]);
+  assert.ok(r.server.seen.some((x) => x.path === "/api/v1/oauth/revoke"), "the dropped install's sign-in is revoked");
+  assert.match(readFileSync(join(r.home, ".onepeek", "worklog", "setup.log"), "utf8"), /was registered but not kept \(the request timed out\); its sign-in was revoked/);
+  const ctx = await base(r.home, server).open("codex");
+  assert.equal(ctx.vault().install, undefined);
 });

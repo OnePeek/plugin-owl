@@ -59,6 +59,8 @@ export interface ConnectOpts {
   holdMs?: number;
   /** The tool setup connects after this one: the done page says the browser opens again for it. */
   next?: ToolId;
+  /** The setup log: notes the terminal does not show (a registration that was dropped). */
+  log?: (line: string) => void;
 }
 
 const WHY: Record<DoneReason, string> = {
@@ -118,13 +120,27 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
   const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; summaries_consent?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
+  /**
+   * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
+   * sign-in is revoked with the token revoke route, so the install cannot send; the setup log says to remove the device on
+   * the connector page (the plug-in's token cannot revoke an install).
+   */
+  const drop = async (why: string): Promise<void> => {
+    const r = await api.call("POST", PATHS.revoke, { form: { token: tb.refresh_token as string, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
+    o.log?.(`${TOOL_NAMES[tool]}: install ${rb.install_id} was registered but not kept (${why}); its sign-in was ${r && r.status === 200 ? "revoked" : "not revoked (the revoke call failed)"}. Remove it under Devices on the connector page.`);
+  };
   // the browser was already sent to the timed-out page: do not keep an install the person was told did not connect
-  if (cb.expired()) return fail(WHY.timeout);
+  if (cb.expired()) {
+    await drop(WHY.timeout);
+    return fail(WHY.timeout);
+  }
   if (!software) throw new Error("hardware keys need the platform helper");
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
   // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
   const summaries = rb.summaries_consent === true;
   const saved = await withLock(ctx.paths.lockFile, () => {
+    // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
+    if (!cb.claim()) return false;
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
       refresh_token: tb.refresh_token,
@@ -134,8 +150,16 @@ export async function connect(ctx: Ctx, out: Out, o: ConnectOpts = {}): Promise<
       ...(email ? { account_email: email } : {}),
     });
     ctx.saveControls({ summaries_consent: summaries });
+    return true;
   }, 20_000);
-  if (!saved.ok) return failed("registration");
+  if (saved.ok && !saved.value) {
+    await drop(WHY.timeout);
+    return fail(WHY.timeout);
+  }
+  if (!saved.ok) {
+    await drop("the helper was busy");
+    return failed("registration");
+  }
   page({ result: "connected" });
   return { ok: true, tool, ...(email ? { email } : {}) };
 }
