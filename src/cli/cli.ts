@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { cleanupPending, COMMANDS, connect, finishCleanup, keyStoreMessage, notConnected, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
+import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, neverConnected, keyStoreMessage, notConnected, resultLine, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
 import { withLock } from "./lock.js";
 import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { hasOldFiles } from "../state/old.js";
@@ -72,15 +72,12 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
       status(ctx, out);
       return 0;
     case "pause":
-      setMode(ctx, out, "paused", a.here ? cwd : undefined);
-      return 0;
+      return (await changeMode(ctx, out, "paused", a.here ? cwd : undefined)) ? 0 : 1;
     case "resume":
     case "on":
-      setMode(ctx, out, "on", a.here ? cwd : undefined);
-      return 0;
+      return (await changeMode(ctx, out, "on", a.here ? cwd : undefined)) ? 0 : 1;
     case "off":
-      setMode(ctx, out, "off", a.here ? cwd : undefined);
-      return 0;
+      return (await changeMode(ctx, out, "off", a.here ? cwd : undefined)) ? 0 : 1;
     case "verify":
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":
@@ -139,13 +136,11 @@ export async function disconnect(only: ToolId | undefined, out: Out, o: Disconne
   // only tools that were set up here; the default one always, so a first disconnect also works
   const here = (t: ToolId): boolean => existsSync(o.at(t).paths.root);
   const tools = only ? [only] : shippedTools().filter((t) => t === DEFAULT_TOOL || here(t));
-  // one that was never set up is opened last: opening it makes a key
-  tools.sort((a, b) => Number(existsSync(o.at(b).paths.keyStoreFile)) - Number(existsSync(o.at(a).paths.keyStoreFile)));
   const said = (tool: ToolId): Out => (only ? out : { line: (s) => out.line(`${TOOL_NAMES[tool]}: ${s}`) });
-  const opened: { tool: ToolId; ctx?: Ctx }[] = [];
+  const opened: { tool: ToolId; ctx?: Ctx; unused?: boolean }[] = [];
   for (const tool of tools) {
     try {
-      opened.push((await cleanupPending(o.at(tool))) ? { tool } : { tool, ctx: await o.open(tool) });
+      opened.push((await neverConnected(o.at(tool))) ? { tool, unused: true } : (await cleanupPending(o.at(tool))) ? { tool } : { tool, ctx: await o.open(tool) });
     } catch (e) {
       if (!(e instanceof KeyStoreUnavailable)) throw e;
       said(tool).line(keyStoreMessage(e.store));
@@ -153,7 +148,7 @@ export async function disconnect(only: ToolId | undefined, out: Out, o: Disconne
     }
   }
   const done: ToolId[] = [];
-  for (const { tool, ctx } of opened) if (ctx ? await uninstall(ctx, said(tool)) : await finishCleanup(o.at(tool), said(tool), true)) done.push(tool);
+  for (const { tool, ctx, unused } of opened) if (unused ? await disconnectUnconnected(o.at(tool), said(tool)) : ctx ? await uninstall(ctx, said(tool)) : await finishCleanup(o.at(tool), said(tool), true)) done.push(tool);
   const all = done.length === opened.length;
   if (all && !only) o.unhook();
   else for (const tool of done) o.unhook(tool);

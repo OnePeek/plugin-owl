@@ -26,7 +26,7 @@ export interface Controls {
   last_send_at?: number;
   last_error?: string;
   /** Waiting drafts that still have to be deleted (the list was busy): nothing is sent before that. */
-  purge?: { installId: string; accountId: string; reason: DeleteReason }[];
+  purge?: { installId: string; accountId: string; reason: DeleteReason; projectId?: string }[];
 }
 
 export interface Ctx {

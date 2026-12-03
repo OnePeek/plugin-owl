@@ -11,8 +11,9 @@ import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
 import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, yesOf } from "../project/choices.js";
 import type { DeleteReason } from "../insight/drafts.js";
-import { binding, Box, boundTo, readState, writeBinding } from "../state/store.js";
+import { binding, Box, boundTo, dropOpen, readState, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
+import { deleteLater, purge } from "./waiting.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
@@ -39,6 +40,7 @@ function applyControls(ctx: Ctx, body: unknown): void {
   if (c.state === "active" || c.state === "paused") cur.server_state = c.state;
   if (typeof c.build_status === "string") cur.build_status = c.build_status;
   ctx.saveControls(cur);
+  if (c.state === "paused") dropOpen(ctx.paths.root); // a question that is open may no longer be answered
   setConsent(ctx, c.insights_consent === true, typeof c.insights_consent_version === "string" ? c.insights_consent_version : "");
 }
 
@@ -46,30 +48,14 @@ function applyControls(ctx: Ctx, body: unknown): void {
 function setConsent(ctx: Ctx, consent: boolean, consentVersion: string): void {
   const who = boundTo(ctx.paths);
   if (!who || who.installId !== ctx.vault().install?.install_id || (who.consent === consent && who.consentVersion === consentVersion)) return;
-  if (who.consent) deleteLater(ctx, "consent_off");
+  if (who.consent) deleteBound(ctx, "consent_off");
   writeBinding(ctx.paths, { ...who, consent, consentVersion });
 }
 
 /** Deletes the waiting drafts of whoever is connected, before anything more is sent (under the file lock). */
-function deleteLater(ctx: Ctx, reason: DeleteReason): void {
+function deleteBound(ctx: Ctx, reason: DeleteReason): void {
   const who = boundTo(ctx.paths);
-  if (!who) return;
-  const c = ctx.controls();
-  ctx.saveControls({ ...c, purge: [...(c.purge ?? []), { installId: who.installId, accountId: who.accountId, reason }] });
-}
-
-/** False: the waiting list is busy or cannot be read, so it must not be used now. */
-async function purge(ctx: Ctx): Promise<boolean> {
-  try {
-    for (let next = ctx.controls().purge?.[0]; next; next = ctx.controls().purge?.[0]) {
-      await ctx.drafts.deleteAll(next, next.reason);
-      const { purge: all, ...c } = ctx.controls();
-      ctx.saveControls(all && all.length > 1 ? { ...c, purge: all.slice(1) } : c);
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  if (who) deleteLater(ctx, who, reason);
 }
 
 /** May this content still be sent by the connected install? The project's own choice decides, as it is right now. */
@@ -474,13 +460,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) {
       c.blocked = why === "key_revoked" ? "revoked" : "expired";
       if (why === "key_revoked") {
+        dropOpen(ctx.paths.root);
         ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
         ctx.saveControls(c);
-        deleteLater(ctx, "revoked");
+        deleteBound(ctx, "revoked");
         await purge(ctx);
         Object.assign(c, { purge: ctx.controls().purge ?? [] });
       }
     } else if (reply.status === 403 && why === "install_paused") {
+      dropOpen(ctx.paths.root);
       c.server_state = "paused";
       c.next_attempt_at = ctx.now() + 600_000;
     } else if (reply.status === 403 && why === "key_mismatch") c.blocked = "reconnect";

@@ -10,10 +10,11 @@ import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
-import { readJson, readState, wipeAsk, writeState, type Mode } from "../state/store.js";
+import { boundTo, readJson, readState, wipeAsk, writeBinding, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
+import { deleteForDisconnect, deleteLater, deleteStopped, NOT_DELETED, purge } from "./waiting.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
 import { dropUnsent } from "../state/migrate.js";
@@ -326,7 +327,13 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     if (!cb.claim()) return false;
     // nothing made under another install or account may ever be sent under this one; an account we cannot name counts as other
     const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email);
+    const old = boundTo(ctx.paths);
+    const left = ctx.controls().purge ?? [];
     dropUnsent(ctx.paths, ctx.spool, other);
+    if (o.reset) ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
+    // until the account of the new install is known, nothing is asked under the old one; the same account keeps its choices
+    if (other) wipeAsk(ctx.paths);
+    else if (old) writeBinding(ctx.paths, { ...old, consent: false });
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
       refresh_token: tb.refresh_token,
@@ -335,7 +342,9 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
       ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
       ...(email ? { account_email: email } : {}),
     });
-    ctx.saveControls({});
+    ctx.saveControls(left.length > 0 ? { purge: left } : {});
+    if (old) deleteLater(ctx, old, other ? "other_account" : "disconnected");
+    if (!(await purge(ctx))) out.line(NOT_DELETED);
     rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);
@@ -404,12 +413,13 @@ export function status(ctx: Ctx, out: Out): void {
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
   out.line(`Pending ${count("pending")}, sent ${count("sent")}, held ${count("held")}${items.some((i) => i.state === "held") ? ` (${[...new Set(items.filter((i) => i.state === "held").map((i) => i.reason))].join(", ")})` : ""}, aged out ${count("dropped")}.`);
   if (c.server_state === "paused") out.line("Paused from the web app: nothing is sent until you resume there.");
-  if (c.blocked === "revoked") out.line("This device was revoked. Nothing is sent. Run /onepeek-connect to connect again.");
-  else if (c.blocked === "expired") out.line("This device's key expired. Run /onepeek-connect to connect again.");
-  else if (c.blocked === "reconnect") out.line("Sign-in expired. Run /onepeek-connect to reconnect.");
+  if (c.blocked === "revoked") out.line("This device was revoked. Nothing is sent. Run connect with --reset to connect again.");
+  else if (c.blocked === "expired") out.line("This device's key expired. Run connect with --reset to connect again.");
+  else if (c.blocked === "reconnect") out.line("Sign-in expired. Run connect with --reset to connect again.");
   else if (c.blocked === "needs_reset") out.line("The server and this device disagree about the record chain. Run connect with --reset.");
   else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
   else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
+  if (c.purge?.length) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
   if (c.last_error && !c.blocked) out.line(`Last problem: ${c.last_error} (will retry).`);
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }
@@ -426,6 +436,16 @@ export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined)
   if (!was && existsSync(ctx.paths.disconnectedFile)) rmSync(ctx.paths.stateFile, { force: true }); // `uninstall` ran meanwhile
   if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // nor a saved name
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
+}
+
+/** The person's command: the new mode counts at once, then what waits is deleted. False: that could not be done now. */
+export async function changeMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined): Promise<boolean> {
+  setMode(ctx, out, mode, cwd);
+  if (mode === "on" || !boundTo(ctx.paths)) return true;
+  const r = await withLock(ctx.paths.lockFile, () => deleteStopped(ctx, cwd), 20_000);
+  if (r.ok && r.value) return true;
+  out.line(NOT_DELETED);
+  return false;
 }
 
 export function verify(ctx: Ctx, out: Out): boolean {
@@ -458,6 +478,8 @@ const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.
 export const keyStoreMessage = (store: string): string => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
 const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and run /onepeek-disconnect again to finish.";
 
+const UNFINISHED_WORK = "The key is deleted, but work that waits on this computer could not be deleted now. Run /onepeek-disconnect again to finish.";
+
 /** For a disconnect that had to wait for another one. */
 const ENDED_BY_OTHER = `Another disconnect was running and has finished. ${GONE}`;
 const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Run /onepeek-disconnect again.";
@@ -470,13 +492,19 @@ export const NOT_REVOKED = "The earlier sign-in could not be revoked from this c
  * plug-in that is still enabled records nothing and opens nothing. The record of the key store goes last (a command starting
  * in between must not record a store whose key is gone), then the marker that says the cleanup is unfinished.
  */
-function wipe(paths: Paths, now: number): void {
+async function wipe(paths: Paths, now: number): Promise<boolean> {
   writeFileSync(paths.disconnectedFile, String(now), { mode: 0o600 });
+  try {
+    await deleteForDisconnect(paths);
+  } catch {
+    return false; // the marker stays: the next disconnect or connect finishes it
+  }
   for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
   for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
   rmSync(paths.keyStoreFile, { force: true });
   rmSync(paths.removingFile, { force: true });
+  return true;
 }
 
 /** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
@@ -499,8 +527,7 @@ export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
       const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
       await api.call("POST", PATHS.revoke, { form: { token: refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
     }
-    wipe(paths, ctx.now());
-    return GONE;
+    return (await wipe(paths, ctx.now())) ? GONE : UNFINISHED_WORK;
   }, 20_000);
   const said = r.ok ? r.value : BUSY;
   out.line(said);
@@ -547,13 +574,28 @@ export async function finishCleanup(o: Leftover, out: Out, disconnecting = false
     // without the marker a vault whose key is missing is not ours to clear: the other disconnect would have deleted it
     if (kind === "error" || (!marked && unrevoked)) return { done: false, said: keyStoreMessage(readJson<{ store?: string }>(paths.keyStoreFile, {}).store ?? "unknown store") };
     if (!marked) return { done: true, said: ENDED_BY_OTHER };
-    wipe(paths, (o.now ?? Date.now)());
+    if (!(await wipe(paths, (o.now ?? Date.now)()))) return { done: false, said: UNFINISHED_WORK };
     return { done: true, said: GONE, unrevoked };
   }, 20_000);
   const end: CleanupEnd | undefined = r.ok ? r.value : { done: false, said: BUSY };
   if (disconnecting && end) out.line(end.said);
   if (end?.unrevoked) out.line(NOT_REVOKED);
   return end?.done ?? false;
+}
+
+/** Never connected: no key, no sign-in and no record of a key store. A disconnect then must not make a key. */
+export async function neverConnected(o: Leftover): Promise<boolean> {
+  const { paths } = o;
+  if ([paths.vaultFile, paths.spoolFile, paths.keyStoreFile, paths.removingFile].some((f) => existsSync(f))) return false;
+  return (await readStored(paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "missing";
+}
+
+/** A disconnect before any connect: what is here goes, and hooks stay quiet after it. */
+export async function disconnectUnconnected(o: Leftover, out: Out): Promise<boolean> {
+  const r = await withLock(o.paths.lockFile, async () => ((await neverConnected(o)) ? ((await wipe(o.paths, (o.now ?? Date.now)())) ? GONE : UNFINISHED_WORK) : BUSY), 20_000);
+  const said = r.ok ? r.value : BUSY;
+  out.line(said);
+  return said === GONE;
 }
 
 export { accessToken };
