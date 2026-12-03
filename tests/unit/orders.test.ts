@@ -229,6 +229,7 @@ test("an order means the old owner's work, also after a new connect: the new acc
   env.server.accountEmail = "other@example.test";
   env.server.accountRef = "acct-2";
   env.server.installId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  env.server.registerVersion = undefined;
   const port = await freePort();
   assert.ok((await connect(env.ctx, say(env), { reset: true, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok);
   assert.ok(orders(env).length > 0);

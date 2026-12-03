@@ -9,6 +9,7 @@ import { disconnect } from "../../src/cli/cli.js";
 import { changeMode, connect, status, uninstall, verify } from "../../src/cli/commands.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
+import { onAsk } from "../../src/hook/ask.js";
 import { pathsFor } from "../../src/paths.js";
 import { folderKey } from "../../src/project/key.js";
 import { choiceOf, setChoice } from "../../src/project/choices.js";
@@ -117,6 +118,7 @@ test("another account connects: the first one's work, choices and questions go",
 
 test("the same account connects again: no old draft, no question under the old install, the choices stay", async () => {
   const env = await waiting();
+  env.server.registerVersion = undefined; // an older server
   const old = owner(env);
   const port = await freePort();
   assert.ok((await connect(env.ctx, say(env), { reset: true, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok);
@@ -223,4 +225,33 @@ test("the same email but another account: the first one's choices go", async () 
   assert.ok((await reconnect(env, true)).ok);
   assert.equal(existsSync(join(env.ctx.paths.root, "ask", "choices")), false);
   assert.equal(boundTo(env.ctx.paths)?.accountId, "acct-2");
+});
+
+test("insights_consent_version of the register answer: with it Owl may ask and send at once; missing or null, nothing", async () => {
+  for (const version of ["insights-7", null, undefined]) {
+    const env = await makeEnv({ connected: false });
+    env.server.consent = true;
+    env.server.consentVersion = "insights-7";
+    env.server.registerVersion = version;
+    const port = await freePort();
+    assert.ok((await connect(env.ctx, say(env), { port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok);
+    const p = { key: "key-p", name: "p", path: "/work/p", kind: "git" as const };
+    const start = onAsk({ hook_event_name: "SessionStart", session_id: "c1", cwd: repoRoot() }, env.ctx.paths, true, env.clock.now);
+    if (version) {
+      assert.equal(binding(env.ctx.paths)?.consentVersion, "insights-7");
+      assert.ok(start?.hookSpecificOutput?.additionalContext);
+      const c = setChoice(boxOf(env.ctx), p, true, env.clock.now);
+      await saveReady(env.ctx, ready("a", env.clock.now, owner(env), c.ref));
+      await send(env.ctx);
+      assert.ok(env.server.accepted.length > 0);
+      assert.ok(env.server.accepted.every((r) => (r.record as { consent_version?: string }).consent_version === "insights-7"));
+      continue;
+    }
+    assert.equal(binding(env.ctx.paths), undefined);
+    assert.equal(start, undefined);
+    await env.ctx.drafts.change(owner(env), (l) => void l.ready.push(ready("a", env.clock.now, owner(env), "p")));
+    await send(env.ctx);
+    assert.deepEqual(env.server.accepted, []);
+    assert.equal(env.server.seen.some((s) => s.path.endsWith("/records")), false);
+  }
 });
