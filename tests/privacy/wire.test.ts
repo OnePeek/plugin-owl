@@ -61,7 +61,11 @@ test("test_record_schema_has_no_scoring_fields", () => {
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 
-test("no source file opens a session log or runs git", () => {
+test("no source file opens a session log, and the one git call finds the project folder", () => {
   const src = join(repoRoot(), "src");
-  for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"|["']git["']/, f);
+  for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"/, f);
+  // the one git call finds the project folder (LLD 4a); it reads no commits
+  const git = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => [...readFileSync(join(src, f), "utf8").matchAll(/["']git["'](?:, \[[^\]]*\])?/g)].map((m) => `${f.replaceAll("\\", "/")} ${m[0]}`));
+  assert.deepEqual(git.filter((g) => !/ "git"$/.test(g)), ['project/key.ts "git", ["rev-parse", "--git-common-dir"]']);
+  assert.deepEqual(git.filter((g) => / "git"$/.test(g) && !g.startsWith("project/")), []);
 });

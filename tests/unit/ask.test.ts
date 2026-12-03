@@ -400,9 +400,9 @@ test("test_wrong_account_drops: tokens, choices and claims", () => {
   const p = include(w, cwd);
   const t = tokenIn(stop(w, cwd));
   const before = readFileList(w);
-  assert.ok(["tokens", "projects", "claims", "sessions"].every((d) => before.includes(d)));
+  assert.ok(["tokens", "choices", "claims", "sessions"].every((d) => before.includes(d)));
   writeBinding(w.paths, { ...WHO, installId: "install-2", accountId: "account-b" });
-  assert.deepEqual(readFileList(w).filter((f) => /^(tokens|projects|claims|sessions)/.test(f)), []);
+  assert.deepEqual(readFileList(w).filter((f) => /^(tokens|choices|claims|sessions)/.test(f)), []);
   assert.equal(takeToken(t, T0, w.paths), null);
   assert.equal(choiceOf(Box.open(w.paths)!, p.key), undefined);
   assert.equal(stop(w, cwd), undefined, "the new account starts with every project off");
@@ -454,6 +454,7 @@ test("a token written just after the off (a race) is void too", () => {
   const cwd = shop(w);
   const p = include(w, cwd);
   const t = opened(w, cwd);
+  const chosen = choiceOf(w.box, p.key);
   const dir = join(askDir(w.paths.root), "tokens", w.box.name(p.key));
   const [file] = readdirSync(dir);
   const body = readFileSync(join(dir, file!));
@@ -461,13 +462,15 @@ test("a token written just after the off (a race) is void too", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, file!), body);
   };
+  setChoice(w.box, p, false, T0);
+  setChoice(w.box, p, true, T0);
+  back();
+  assert.equal(takeToken(t, T0, w.paths), null, "off and on again");
+  w.box.write(`choices/${w.box.name(p.key)}`, chosen);
   writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), global: "paused" });
   writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), global: "on" });
   back();
   assert.equal(takeToken(t, T0, w.paths), null, "pause and resume");
-  setChoice(w.box, p, true, T0);
-  back();
-  assert.equal(takeToken(t, T0, w.paths), null, "a new choice");
 });
 
 test("a chat that moves into an off folder after the question cannot use its token; server pause and flags neither", () => {

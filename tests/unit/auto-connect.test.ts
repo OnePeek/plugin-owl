@@ -210,7 +210,7 @@ test("without Node the hook says so once and the session goes on", () => {
   mkdirSync(bin);
   for (const c of ["sh", "mkdir"]) symlinkSync(existsSync(`/bin/${c}`) ? `/bin/${c}` : `/usr/bin/${c}`, join(bin, c));
   const hooks = (JSON.parse(readFileSync(join(repoRoot(), "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, { hooks: { command: string }[] }[]> }).hooks;
-  assert.deepEqual(Object.keys(hooks).sort(), ["PreCompact", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
+  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
   const run = (e: string, extra: Record<string, string> = {}): string => {
     const cmd = hooks[e]![0]!.hooks[0]!.command;
     const r = spawnSync("/bin/sh", ["-c", cmd], { input: ev(e), env: { PATH: bin, HOME: home, CLAUDE_PLUGIN_ROOT: repoRoot(), ...extra }, encoding: "utf8", timeout: 10_000 });

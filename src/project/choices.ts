@@ -19,14 +19,14 @@ export interface Choice extends Project {
   sent: boolean;
 }
 
-const rel = (box: Box, key: string): string => `projects/${box.name(key)}`;
+const rel = (box: Box, key: string): string => `choices/${box.name(key)}`;
 
 export function choiceOf(box: Box, key: string): Choice | undefined {
   return box.read<Choice>(rel(box, key));
 }
 
 export function allChoices(box: Box): Choice[] {
-  return box.list("projects").flatMap((n) => box.read<Choice>(`projects/${n}`) ?? []);
+  return box.list("choices").flatMap((n) => box.read<Choice>(`choices/${n}`) ?? []);
 }
 
 export function setChoice(box: Box, p: Project, included: boolean, now: number, answered = true): Choice {
