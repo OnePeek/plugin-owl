@@ -107,7 +107,7 @@ function containsName(text: string, name: string): boolean {
 }
 
 const JOIN_MARK = "\u0001";
-const FORMAT_CHARS = /[\u200B-\u200F\u2060\uFEFF]/g;
+export const FORMAT_CHARS = /[\u200B-\u200F\u2060\uFEFF]/g;
 const CHUNKED = /[A-Za-z0-9]+(?:[ _-]+[A-Za-z0-9]+)+/g;
 
 /**
@@ -171,10 +171,10 @@ export function checkText(input: string, names: Names = NO_NAMES): Hit[] {
   const text = input.normalize("NFKC");
   if (text !== input.normalize("NFC")) hits.add("unicode");
   if (text !== text.normalize("NFC") || /[\u0000-\u0008\u000b\u000c\u000e-\u001f​-‏‪-‮⁦-⁩﻿]/.test(text)) hits.add("unicode");
-  if (/[`"“”„«»]/.test(text)) hits.add("quote");
+  if (/[`"“”„‟″‶«»]/.test(text)) hits.add("quote");
   for (let i = 0; i < text.length; i++) {
     const c = text.charAt(i);
-    if (c === "'" || c === "’" || c === "‘") {
+    if (c === "'" || c === "’" || c === "‘" || c === "ʼ") {
       if (!(i > 0 && i < text.length - 1 && /\p{L}/u.test(text.charAt(i - 1)) && /\p{L}/u.test(text.charAt(i + 1)) && c !== "‘")) {
         hits.add("quote");
         break;
@@ -187,7 +187,8 @@ export function checkText(input: string, names: Names = NO_NAMES): Hit[] {
   if (copy !== text && (matchSecret(copy) !== undefined || keyMaterial(text.replace(FORMAT_CHARS, "").replace(SPLIT, JOIN_MARK)))) hits.add("secret");
   // device only: the same key-material rules on every joined stretch, so a word joined in front (Used nxej...) cannot hide a key
   if (copy !== text && keyMaterial(joinSplit(text, JOIN_MARK))) hits.add("secret");
-  if (INJECTION.test(text) || INJECTION_GRADE.test(text)) hits.add("injection");
+  // as the server: also with the invisible characters removed (instruc\u200btions)
+  for (const t of [text, text.replace(FORMAT_CHARS, "")]) if (INJECTION.test(t) || INJECTION_GRADE.test(t)) hits.add("injection");
   if (EMAIL.test(text)) hits.add("email");
   if (URL_SCHEME.test(text) || BARE_DOMAIN.test(text)) hits.add("url");
   if (hostHit(text)) hits.add("host");
