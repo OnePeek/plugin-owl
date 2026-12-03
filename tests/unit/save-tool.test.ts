@@ -107,6 +107,18 @@ test("an unsafe item or skill is dropped, not rewritten; the rest is saved", asy
   assert.ok(!readdirSync(r.dir).some((f) => readFileSync(join(r.dir, f), "utf8").includes("lantern")));
 });
 
+test("the ticket's chat reference, consent version and facts stay with the draft, and its off names are filtered", async () => {
+  const r = rig();
+  const facts = { started_at_device: "2026-11-20T09:00:00Z", ended_at_device: "2026-11-20T10:00:00Z", turn_count: 4 };
+  r.tokens.set(A, ticket({ sessionRef: "ref-1", consentVersion: "v1", facts, offNames: ["quiet-lantern"] }));
+  const res = await saveInsight(r, answer(A, { items: [...(answer(A)["items"] as object[]), doubt("Moved the QuietLantern check."), doubt("Kept the queue small.")] }));
+  assert.deepEqual(res, { ok: true, saved: 1, waiting: 1, left_out: 1 });
+  const [d] = await r.drafts.list(OWNER);
+  assert.deepEqual([d!.sessionRef, d!.consentVersion, d!.facts], ["ref-1", "v1", facts]);
+  const [w] = await r.drafts.claimWaiting(OWNER, T0, 1, () => true);
+  assert.deepEqual([w!.sessionRef, w!.consentVersion], ["ref-1", "v1"]);
+});
+
 test("an empty answer, or one with nothing safe, saves nothing and spends the token", async () => {
   const r = rig();
   r.tokens.set(A, ticket());

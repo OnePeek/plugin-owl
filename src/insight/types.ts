@@ -13,6 +13,19 @@ export interface AskTicket {
   installId: string;
   accountId: string;
   expiresAt: number;
+  /** Carried to the record as they are, when the token list gives them. */
+  sessionRef?: string;
+  consentVersion?: string;
+  facts?: Facts;
+  /** Names of left-out projects, for the filter. */
+  offNames?: string[];
+}
+/** Counted from Owl's own hook events (contract `SessionFacts`). */
+export interface Facts {
+  started_at_device: string;
+  ended_at_device: string;
+  turn_count: number;
+  model_id?: string;
 }
 export type TakeToken = (token: string, now: number) => AskTicket | null;
 
@@ -36,12 +49,15 @@ interface Asked extends Owner {
   periodStart: string;
   periodEnd: string;
   createdAt: number;
+  sessionRef?: string;
+  consentVersion?: string;
 }
 /** Checked and ready for the helper to sign and send. */
 export interface ReadyDraft extends Asked {
   items: Item[];
   skills: string[];
   commitIds: string[];
+  facts?: Facts;
 }
 /** An item Claude was not sure about: it stays here until the person says yes. */
 export interface WaitingItem extends Asked {

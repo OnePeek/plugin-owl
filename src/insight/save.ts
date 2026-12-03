@@ -37,8 +37,9 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       // asked again now that the lock is held: a disconnect or a new account may have come in between
       const owner = await d.owner();
       if (!owner || !sameOwner(owner, first) || !sameOwner(owner, ticket)) return NO_TOKEN;
-      const { allowed, names } = await d.project(ticket.projectId);
+      const { allowed, names: known } = await d.project(ticket.projectId);
       if (!allowed) return NO_TOKEN;
+      const names = { ...known, off: [...known.off, ...(ticket.offNames ?? [])] };
 
       const clean = form.items.filter((i) => screenV3(i.text, names) === null);
       const skills = form.skills.filter((s) => screenV3(s, names) === null);
@@ -47,9 +48,9 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       const doubtful = clean.filter((i) => i.ask_user);
       if (c.ready.length + Math.min(sure.length, 1) > MAX_READY || c.waiting.length + doubtful.length > MAX_WAITING) return { ok: false, why: "full" };
 
-      const { projectId, sessionId, source, periodStart, periodEnd } = ticket;
-      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now };
-      if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids });
+      const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts } = ticket;
+      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }) };
+      if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
       for (const { topic, text } of doubtful) c.waiting.push({ id: randomUUID(), ...about, topic, text });
       return { ok: true, saved: sure.length, waiting: doubtful.length, left_out };
     });
