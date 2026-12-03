@@ -1,6 +1,7 @@
-// Which project a folder belongs to (LLD 4a). One git call, which finds the project folder; it reads no commits.
+// Which project a folder belongs to (LLD 4a). It reads where git keeps the repository, and no commits. The plain cases start
+// no process (the hook's time, LLD §14); anything unusual is asked of git, with one call.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pickEnv } from "../state/env.js";
@@ -63,8 +64,57 @@ export function treeOf(cwd: string, p: Project): string {
   }
 }
 
+const line = (file: string): string => readFileSync(file, "utf8").replace(/[\r\n]+$/, "");
+const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+/** The common git folder of a `.git` git itself takes without a question. Undefined: not plain, so git is asked. */
+function plainCommon(near: { path: string; stat: Stats }): string | undefined {
+  const uid = process.geteuid?.();
+  const mine = (path: string): boolean => uid !== undefined && statSync(path).uid === uid; // git refuses another person's
+  const tree = dirname(near.path);
+  let gitDir = near.path;
+  if (near.stat.isFile()) {
+    const to = /^gitdir: ([^\r\n]+)$/.exec(line(near.path))?.[1];
+    if (to === undefined) return undefined;
+    gitDir = resolve(tree, to);
+  } else if (!near.stat.isDirectory()) return undefined;
+  if (!mine(tree) || !mine(near.path) || !mine(gitDir)) return undefined;
+  const link = join(gitDir, "commondir"); // a linked worktree
+  const linked = existsSync(link);
+  if (linked && near.stat.isDirectory()) return undefined;
+  const common = linked ? resolve(gitDir, line(link)) : gitDir;
+  if (!/^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})$/.test(line(join(gitDir, "HEAD")))) return undefined;
+  for (const name of ["objects", "refs"]) {
+    if (!isDir(join(common, name))) return undefined;
+    accessSync(join(common, name), constants.X_OK);
+  }
+  const config = readFileSync(join(common, "config"), "utf8");
+  if (!/^\s*repositoryformatversion\s*=\s*0\s*$/im.test(config) || /repositoryformatversion(?!\s*=\s*0\s*$)|\[\s*(?:extensions|include)/im.test(config)) return undefined;
+  return realFolder(common);
+}
+
+/** What the files say: the common git folder, or `null` for no repository. Undefined: not plain, so git is asked. */
+function fromFiles(real: string): string | null | undefined {
+  try {
+    for (const p of ancestors(real)) {
+      const path = join(p, ".git");
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (stat) return statSync(p).dev === statSync(real).dev ? plainCommon({ path, stat }) : undefined; // git stops at another disk
+      if (lstatSync(join(p, "HEAD"), { throwIfNoEntry: false })) return undefined; // maybe a bare repository, or a folder in one
+    }
+    return null;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The common git folder, `null` when the folder is in no repository, undefined when that is not known (then: off). */
 function commonDir(cwd: string): string | null | undefined {
+  const plain = fromFiles(cwd);
+  return plain === undefined ? askGit(cwd) : plain;
+}
+
+function askGit(cwd: string): string | null | undefined {
   try {
     const out = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, env: { ...pickEnv(GIT_ENV), LC_ALL: "C" }, encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).replace(/\r?\n$/, "");
     return out ? realFolder(isAbsolute(out) ? out : resolve(cwd, out)) : undefined;
