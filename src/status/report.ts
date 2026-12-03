@@ -41,14 +41,14 @@ export function reasonCode(code: string): Reason {
 }
 
 /** This device's state now, from its own files only. */
-export function computeStatus(paths: Paths, c: Controls): StatusReport {
+export function computeStatus(paths: Paths, c: Controls, now: number): StatusReport {
   const f = failing(c);
   if (f) return { state: "not_sending", reason: "sends_failing", last_error: reasonCode(f.code) };
   if (c.build_status === "retired") return { state: "not_sending", reason: "plugin_outdated" };
   const b = boundTo(paths);
   if (b && !b.consent) return { state: "not_sending", reason: "insights_off" };
   const box = Box.open(paths);
-  if (box && reviewWaits(box)) return { state: "waiting_review" };
+  if (box && reviewWaits(box, now)) return { state: "waiting_review" };
   const st = readState(paths.stateFile);
   if (isOff(paths) || st.global !== "on" || c.server_state === "paused") return { state: "paused" };
   if (Object.values(st.projects).some((m) => m !== "on")) return { state: "off_some_projects" };
@@ -65,7 +65,7 @@ function cannotReport(paths: Paths, c: Controls): boolean {
 }
 
 /** A report should go now: the state changed, or the last one is 15 minutes old. */
-export function reportDue(paths: Paths, c: Controls, now: number, report: StatusReport = computeStatus(paths, c)): boolean {
+export function reportDue(paths: Paths, c: Controls, now: number, report: StatusReport = computeStatus(paths, c, now)): boolean {
   if (cannotReport(paths, c)) return false;
   const last = lastReport(paths.root);
   if ((last.wait_until ?? 0) > now) return false;

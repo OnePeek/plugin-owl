@@ -458,7 +458,7 @@ export function status(ctx: Ctx, out: Out): void {
   else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
   else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
   if (c.purge?.length || ordersWait(ctx.paths)) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
-  const now = computeStatus(ctx.paths, c);
+  const now = computeStatus(ctx.paths, c, ctx.now());
   if (now.reason === "sends_failing") out.line(`Not sending: sends failing: ${now.last_error ?? "unavailable"}.${c.blocked ? "" : " Owl tries again on its own."}`);
   else if (now.reason === "plugin_outdated") out.line("Not sending: plug-in out of date: update it.");
   else if (now.reason === "insights_off") out.line("Not sending: insights are off.");
