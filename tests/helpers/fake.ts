@@ -38,6 +38,18 @@ export class FakeServer {
   statusReports: unknown[] = [];
   /** When set, every status report is refused with this status (and Retry-After), until cleared. */
   statusFail: { status: number; reason?: string; retryAfter?: number } | undefined;
+  /** Schema 4 dedupe (contract step 5a): job_id -> record_hash of the stored report. */
+  jobs = new Map<string, string>();
+  /** Every heartbeat body, in order (POST /installs/{id}/heartbeat). */
+  heartbeats: unknown[] = [];
+  /** When set, every heartbeat is refused with this status (and Retry-After), until cleared. */
+  heartbeatFail: { status: number; reason?: string; retryAfter?: number } | undefined;
+  /** The heartbeat answer's project key and coverage rows. */
+  projectKey = "k".repeat(43);
+  coverage: { project_ref: string; past: "none" | "covered" | "gave_up"; last_daily_date: string | null; last_hourly_at: string | null; jobs_today: { daily: number; past: number } }[] = [];
+  /** Set by POST /installs/{id}/disconnect; then every device call but /disconnect is 403 install_disconnected. */
+  disconnected = false;
+  disconnects = 0;
   /** Every refresh token presented to /token, in order (a replay shows up as a duplicate). */
   refreshPresented: string[] = [];
   installJwk: PublicJwk | undefined;
@@ -78,9 +90,12 @@ export class FakeServer {
     const at = auth.startsWith("DPoP ") ? auth.slice(5) : "";
     if (!this.tokens.has(at) || this.tokens.get(at) !== dp.jkt) return problem(401, "invalid_token");
     if (dp.ath !== createHash("sha256").update(at).digest("base64url")) return problem(401, "dpop_invalid");
+    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/disconnect`) return this.disconnect(body);
+    if (this.disconnected) return problem(403, "install_disconnected");
     if (u.pathname === "/api/v1/connectors/ai-plugin/installs") return this.register(body, dp.jkt);
     if (u.pathname === "/api/v1/connectors/ai-plugin/records") return this.records(body);
     if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/status`) return this.status(body);
+    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/heartbeat`) return this.heartbeat(body);
     return problem(404, "not_found");
   };
 
@@ -135,6 +150,22 @@ export class FakeServer {
     return Promise.resolve({ status: 204, headers: { get: () => null }, text: () => Promise.resolve("") });
   }
 
+  private heartbeat(body: string): ReturnType<FetchLike> {
+    const f = this.heartbeatFail;
+    if (f) return problem(f.status, f.reason ?? "unavailable", {}, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
+    this.heartbeats.push(JSON.parse(body));
+    const now = new Date(this.now());
+    return json(200, { project_key: this.projectKey, server_time: now.toISOString(), server_date: now.toISOString().slice(0, 10), projects: this.coverage, acked_job_ids: [...this.jobs.keys()] });
+  }
+
+  /** Empty body; 204, also when repeated. */
+  private disconnect(body: string): ReturnType<FetchLike> {
+    if (body !== "") return problem(422, "schema_invalid");
+    this.disconnected = true;
+    this.disconnects += 1;
+    return Promise.resolve({ status: 204, headers: { get: () => null }, text: () => Promise.resolve("") });
+  }
+
   private records(body: string): ReturnType<FetchLike> {
     if (body.length > 65536) return problem(413, "body_too_large");
     if (this.failNext && !this.failNext.afterStore) {
@@ -163,8 +194,10 @@ export class FakeServer {
       // contract step 5: a record_hash already stored gets its ORIGINAL receipt, no new write
       if (this.accepted.some((a) => a.record_hash === e.record_hash)) continue;
       const r = e.record;
-      if (r.schema !== "worklog_record.v3") return problem(422, "schema_retired", { failed_index: i });
+      if (r.schema !== "worklog_record.v3" && r.schema !== "worklog_record.v4") return problem(422, "schema_retired", { failed_index: i });
       const expected_seq = (last?.record.seq ?? 0) + 1;
+      // step 5a: another report of this job is stored; nothing of the request is, and the duplicate takes no seq
+      if (r.schema === "worklog_record.v4" && r.job_id !== undefined && this.jobs.has(r.job_id)) return problem(409, "job_already_recorded", { failed_index: i, expected_seq });
       if (e.record.seq < expected_seq) return problem(409, "seq_conflict", { failed_index: i, expected_seq });
       if (e.record.seq !== expected_seq) return problem(409, "seq_gap", { failed_index: i, expected_seq });
       if (e.record.prev_hash !== (last?.record_hash ?? "0".repeat(64))) return problem(409, "prev_hash_mismatch", { failed_index: i, expected_seq });
@@ -176,6 +209,7 @@ export class FakeServer {
     }
     const receipts = recs.map(receiptOf);
     this.accepted.push(...fresh);
+    for (const e of fresh) if (e.record.schema === "worklog_record.v4" && e.record.job_id !== undefined) this.jobs.set(e.record.job_id, e.record_hash);
     if (this.failNext?.afterStore) {
       // the server stored the records but the answer never arrived (a network error after the write)
       this.failNext = undefined;
