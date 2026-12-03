@@ -81,8 +81,21 @@ export class FakeServer {
     if (u.pathname === "/api/v1/connectors/ai-plugin/installs") return this.register(body, dp.jkt);
     if (u.pathname === "/api/v1/connectors/ai-plugin/records") return this.records(body);
     if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/status`) return this.status(body);
+    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/disconnect`) return this.disconnect();
     return problem(404, "not_found");
   };
+
+  /** Device disconnects received (LLD 4c); `disconnectFail`: answered with this status (`network`: fetch throws) until cleared. */
+  disconnects = 0;
+  disconnectFail: { status: number; reason?: string; network?: boolean } | undefined;
+
+  private disconnect(): ReturnType<FetchLike> {
+    const f = this.disconnectFail;
+    if (f?.network) return Promise.reject(new TypeError("fetch failed"));
+    if (f) return problem(f.status, f.reason ?? "unavailable");
+    this.disconnects++;
+    return Promise.resolve({ status: 204, headers: { get: () => null }, text: () => Promise.resolve("") });
+  }
 
   private checkProof(p: string, method: string, url: string): "need_nonce" | { jkt: string; ath?: string } | undefined {
     const [h, pl, sg] = p.split(".");

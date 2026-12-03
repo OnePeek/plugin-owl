@@ -9,7 +9,7 @@ import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats }
 import { quiet } from "../ask/token.js";
 import { choiceOf, folderOff, projectAllowed, setChoice, endYes, yesMayStand } from "../project/choices.js";
 import { placesOf, projectOf, treeOf, type Project } from "../project/key.js";
-import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, YES, type BoxQuestion } from "../project/question.js";
+import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, isYes, type BoxQuestion } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
 import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from "../state/store.js";
@@ -63,7 +63,7 @@ function owlNo(ev: Record<string, unknown>): "project" | "item" | undefined {
   for (const q of inputQuestions(ev["tool_input"])) {
     const { header, question } = (q ?? {}) as Record<string, unknown>;
     const said = answers[str(question)];
-    if (header !== HEADER || typeof said !== "string" || said === YES) continue;
+    if (header !== HEADER || typeof said !== "string" || isYes(said)) continue;
     for (const k of ["project", "item"] as const) if (str(question).startsWith(starts[k])) return k;
   }
   return undefined;
@@ -111,7 +111,7 @@ function noOverYes(box: Box, sid: string, ev: Record<string, unknown>): No | und
   if (q?.kind !== "project" || !answers || !callId(ev) || qs.length !== 1 || !sameQuestion(qs[0], q.ask)) return undefined;
   const shown = box.read<{ call: string }>(`${dir}/shown`)?.call ?? callId(ev);
   const said = Object.keys(answers).length === 1 ? answers[q.ask.question] : undefined;
-  if (shown !== callId(ev) || said === YES || !yesMayStand(box, q.project.key)) return undefined;
+  if (shown !== callId(ev) || isYes(said) || !yesMayStand(box, q.project.key)) return undefined;
   return { project: q.project, word: said === "No" };
 }
 
@@ -128,13 +128,14 @@ function answered(box: Box, sid: string, ev: Record<string, unknown>, now: numbe
   const no = noOverYes(box, sid, ev);
   const old = no && choiceOf(box, no.project.key);
   let failed = false;
+  let line: string | undefined;
   try {
-    boxAnswered(box, sid, ev, now);
+    line = boxAnswered(box, sid, ev, now);
   } catch (e) {
     if (!no) throw e;
     failed = true;
   }
-  if (!no) return undefined;
+  if (!no) return line ? { systemMessage: line } : undefined;
   const { project } = no;
   const stands = (): boolean => yesMayStand(box, project.key) && choiceOf(box, project.key)?.rev === old?.rev; // a newer choice is not this Yes
   if (!failed && !stands()) return undefined;

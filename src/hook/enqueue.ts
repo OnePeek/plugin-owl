@@ -114,6 +114,11 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   const hook = adapter.hookInput(ev); // drops every field but these (AIP-J5)
   if (!hook) return undefined;
   const { event: name, cwd } = hook;
+  // F15: a disconnect that could not reach the server finishes at the next start; the hook itself touches no key store
+  if (name === "start" && existsSync(home.removingFile)) {
+    detach(helperJs, adapter, DRAIN_ENV, ["--finish-disconnect"]);
+    return undefined;
+  }
 
   const { global } = (existsSync(home.vaultFile) ? readState : savedState)(home.stateFile); // before sign-in there is nothing that could run
   if (isOff(home) || global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {

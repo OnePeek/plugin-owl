@@ -1,5 +1,5 @@
 // The background drain, started detached by the hook when a session starts, compacts or ends. Its only arguments
-// are `--tool=<id>` (which install) and `--wipe-only` (paused or off: only wipe what 0.1.0 left, send nothing); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
+// are `--tool=<id>` (which install), `--finish-disconnect` (F15) and `--wipe-only` (paused or off: only wipe what 0.1.0 left, send nothing); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
 import { isMain } from "../entry.js";
 import { existsSync } from "node:fs";
 import { defaultPaths } from "../paths.js";
@@ -8,6 +8,7 @@ import { hasOldFiles } from "../state/old.js";
 import { openCtx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { drain } from "./engine.js";
+import { resumeDisconnect } from "./commands.js";
 import { toolAdapter } from "../hook/enqueue.js";
 
 async function main(): Promise<void> {
@@ -16,6 +17,8 @@ async function main(): Promise<void> {
   if (!adapter) return;
   const paths = defaultPaths(adapter.id);
   if (!adapter.on) return;
+  // F15: a disconnect that could not reach the server is finished at the next start, before anything else
+  if (process.argv.includes("--finish-disconnect")) return void (await resumeDisconnect({ tool: adapter.id, paths }, () => openCtx({ tool: adapter.id })));
   if (!existsSync(paths.vaultFile)) {
     // never connected: no key store is touched; only what 0.1.0 left here is wiped
     if (hasOldFiles(paths)) await withLock(paths.lockFile, () => wipeOldFiles(paths));

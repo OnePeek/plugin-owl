@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { disconnect } from "../../src/cli/cli.js";
-import { connect, finishCleanup, NOT_REVOKED, setMode, uninstall, UNFINISHED, type Leftover } from "../../src/cli/commands.js";
+import { connect, finishCleanup, NOT_REVOKED, OFFLINE, resumeDisconnect, setMode, uninstall, UNFINISHED, type Leftover } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
 import { withLock } from "../../src/cli/lock.js";
 import { unwire } from "../../src/cli/setup.js";
@@ -418,3 +418,92 @@ for (const marker of ["left", "gone"] as const) {
     assert.deepEqual(files(paths.root), before);
   });
 }
+
+// Owl v3 (LLD 4c "Disconnect", F15): the server is told first, then key delete, token revoke and wipe.
+const DISC = "/api/v1/connectors/ai-plugin/installs/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/disconnect";
+
+test("disconnect order: the server is told first, then the key goes, the sign-in is revoked and the files are wiped", async () => {
+  const d = await device(CLAUDE);
+  assert.equal(await d.disconnect(), 0);
+  const paths = d.server.seen.map((x) => x.path);
+  assert.equal(d.server.disconnects, 1);
+  assert.ok(paths.lastIndexOf(DISC) < paths.indexOf("/api/v1/oauth/revoke"), "disconnect call before the token revoke");
+  assert.equal(d.k.keys.has("master-key"), false);
+  assert.equal(d.revokes(), 1);
+  clean(d);
+});
+
+for (const [name, fail] of [
+  ["offline", { status: 0, network: true }],
+  ["503", { status: 503, reason: "dependency_unavailable" }],
+  ["429", { status: 429, reason: "rate_limited" }],
+] as const) {
+  test(`F15 disconnect while ${name}: marker and key stay, hooks stay quiet, the next start finishes it`, async () => {
+    const d = await device(CLAUDE);
+    const p = d.at(CLAUDE).paths;
+    d.server.disconnectFail = fail;
+    assert.equal(await d.disconnect(), 1);
+    assert.ok(d.lines.some((l) => l.endsWith(OFFLINE)), d.lines.join("\n"));
+    assert.ok(existsSync(p.removingFile) && existsSync(p.vaultFile) && d.k.keys.has("master-key"));
+    assert.equal(d.revokes(), 0);
+    for (const e of ["UserPromptSubmit", "Stop"]) assert.equal(handle(ev(e), p, "/nowhere/drain.js", undefined, true), undefined, e);
+    d.server.disconnectFail = undefined;
+    assert.equal(await resumeDisconnect(d.at(CLAUDE), () => d.open(CLAUDE)), true);
+    assert.equal(d.server.disconnects, 1);
+    assert.equal(d.k.keys.has("master-key"), false);
+    assert.equal(d.revokes(), 1);
+    clean(d);
+  });
+}
+
+for (const [status, reason] of [[401, "invalid_token"], [403, "key_revoked"], [403, "install_disconnected"]] as const) {
+  test(`F15 a ${status} ${reason} after the disconnect call counts as done: key delete, revoke and wipe go on`, async () => {
+    const d = await device(CLAUDE);
+    d.server.disconnectFail = { status, reason };
+    assert.equal(await d.disconnect(), 0);
+    assert.equal(d.k.keys.has("master-key"), false);
+    clean(d);
+  });
+}
+
+test("F15 the next start resends a lost disconnect: a repeat (answer lost the first time) is safe", async () => {
+  const d = await device(CLAUDE);
+  const p = d.at(CLAUDE).paths;
+  d.server.disconnectFail = { status: 502 };
+  assert.equal(await d.disconnect(), 1);
+  d.server.disconnectFail = undefined;
+  assert.equal(await resumeDisconnect(d.at(CLAUDE), () => d.open(CLAUDE)), true);
+  assert.equal(await resumeDisconnect(d.at(CLAUDE), () => d.open(CLAUDE)), false, "nothing left to finish");
+  assert.equal(existsSync(p.removingFile), false);
+  clean(d);
+});
+
+test("F15 SessionStart with a removing marker starts the drain with --finish-disconnect and says nothing", async () => {
+  const d = await device(CLAUDE);
+  const p = d.at(CLAUDE).paths;
+  writeFileSync(p.removingFile, "");
+  const seen = join(d.home, "argv.json");
+  const script = join(d.home, "drain.mjs");
+  writeFileSync(script, `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)));`);
+  assert.equal(handle(ev("SessionStart"), p, script, undefined, true), undefined);
+  for (let i = 0; i < 100 && !existsSync(seen); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(JSON.parse(readFileSync(seen, "utf8")), ["--finish-disconnect", "--tool=claude_code"]);
+});
+
+test("F15 the next start with the key already gone only wipes (cut off after the key delete)", async () => {
+  const d = await device(CLAUDE);
+  await cutOff(d);
+  assert.equal(await resumeDisconnect(d.at(CLAUDE), () => d.open(CLAUDE)), true);
+  clean(d);
+});
+
+test("disconnect wipes the job ledger and the items waiting for review", async () => {
+  const d = await device(CLAUDE);
+  const root = d.at(CLAUDE).paths.root;
+  for (const dir of ["jobs", "review-waiting"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, dir, "x.json"), "{}");
+  }
+  assert.equal(await d.disconnect(), 0);
+  clean(d);
+});
