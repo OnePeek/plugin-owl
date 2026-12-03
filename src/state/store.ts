@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { DeleteReason } from "../insight/drafts.js";
 import { open, seal } from "../keystore/crypto.js";
 import type { Paths } from "../paths.js";
 import { removeDir } from "./remove.js";
@@ -109,6 +110,91 @@ export function dropOpen(root: string): void {
 }
 
 export const epoch = (root: string): string => readJson<string>(epochFile(root), "");
+
+// ---- Orders to delete what waits. One file each, so orders given at once never overwrite one another; written without any
+// lock, and gone only once the work is deleted. Nothing is sent while one is here.
+
+export interface Order {
+  installId: string;
+  accountId: string;
+  reason: DeleteReason;
+  /** Only these projects' work (their random refs). Without it: all of the owner's work. */
+  projects?: string[];
+}
+
+const ordersDir = (root: string): string => join(root, "orders");
+
+/** On the disk when this returns. Throws when it could not be saved. */
+export function saveOrder(paths: Paths, order: Order): void {
+  const dir = ordersDir(paths.root);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = join(dir, `${randomBytes(16).toString("hex")}.json`);
+  const tmp = `${file}.tmp`;
+  try {
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, JSON.stringify(order));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+  syncDir(dir);
+  syncDir(paths.root);
+}
+
+/** The new name is on the disk too. Not every system can do this to a folder; the file itself is written either way. */
+function syncDir(dir: string): void {
+  try {
+    const fd = openSync(dir, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Windows
+  }
+}
+
+/** The files of the orders that are not carried out yet. Throws when that cannot be told. */
+export function orderFiles(paths: Paths): string[] {
+  try {
+    return readdirSync(ordersDir(paths.root)).filter((n) => !n.endsWith(".tmp")).map((n) => join(ordersDir(paths.root), n));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw e;
+  }
+}
+
+/** Undefined: damaged, so it is not known whose work was meant. Throws when it cannot be read now. */
+export function readOrder(file: string): Order | undefined {
+  const raw = readFileSync(file, "utf8");
+  try {
+    const o = JSON.parse(raw) as Partial<Order>;
+    if (typeof o.installId !== "string" || typeof o.accountId !== "string" || typeof o.reason !== "string") return undefined;
+    const { projects, ...all } = o as Order;
+    return Array.isArray(projects) ? { ...all, projects: projects.filter((p) => typeof p === "string") } : all;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Must something be deleted before anything is sent? Not known counts as yes. */
+export function ordersWait(paths: Paths): boolean {
+  try {
+    return orderFiles(paths).length > 0;
+  } catch {
+    return true;
+  }
+}
+
+/** A disconnect has deleted all work. */
+export const dropOrders = (paths: Paths): void => removeDir(ordersDir(paths.root));
 
 /** The install and account as Connect last wrote them, whatever the consent is (for the helper). */
 export function boundTo(paths: Paths): Binding | undefined {

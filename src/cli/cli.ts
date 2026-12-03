@@ -7,21 +7,24 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, neverConnected, keyStoreMessage, notConnected, resultLine, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
+import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, finishMode, neverConnected, keyStoreMessage, notConnected, orderMode, resultLine, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
 import { withLock } from "./lock.js";
 import { choices } from "./choices.js";
 import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { hasOldFiles } from "../state/old.js";
+import { ordersWait, type Mode } from "../state/store.js";
+import { NOT_DELETED } from "./waiting.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
 import { adapterFor, shippedTools } from "../adapters/index.js";
 import { owlBase } from "../install/home.js";
 import { buildInfo } from "../config.js";
-import { defaultPaths } from "../paths.js";
+import { defaultPaths, type Paths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { DEFAULT_TOOL, isToolId, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
 
+const MODES: Record<"pause" | "resume" | "on" | "off", Mode> = { pause: "paused", resume: "on", on: "on", off: "off" };
 const FLAGS = new Set(["--here", "--reset"]);
 
 /** `--tool=<id>` picks which install a command acts on (decision 196: one install per tool); only a known id is taken. */
@@ -73,12 +76,10 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
       status(ctx, out);
       return 0;
     case "pause":
-      return (await changeMode(ctx, out, "paused", a.here ? cwd : undefined)) ? 0 : 1;
     case "resume":
     case "on":
-      return (await changeMode(ctx, out, "on", a.here ? cwd : undefined)) ? 0 : 1;
     case "off":
-      return (await changeMode(ctx, out, "off", a.here ? cwd : undefined)) ? 0 : 1;
+      return (await changeMode(ctx, out, MODES[a.cmd], a.here ? cwd : undefined)) ? 0 : 1;
     case "choices":
       return (await choices(ctx, out, cwd)) ? 0 : 1;
     case "verify":
@@ -204,18 +205,32 @@ async function main(): Promise<void> {
   if (a.cmd === "connect") await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
   const paths = at(tool ?? DEFAULT_TOOL).paths;
   // opened under the lock: of two first commands at once only one makes the key
-  const r = await withLock(paths.lockFile, async () => {
+  const open = (): ReturnType<typeof withLock<Ctx>> => withLock(paths.lockFile, async () => {
     const c = await openCtx(tool !== undefined ? { tool } : {});
     migrate(paths, c.spool);
     return c;
   }, 20_000);
+  if (a.cmd === "pause" || a.cmd === "resume" || a.cmd === "on" || a.cmd === "off") {
+    process.exitCode = await runMode(paths, out, MODES[a.cmd], a.here ? process.cwd() : undefined, open);
+    return;
+  }
+  const r = await open();
   if (!r.ok) {
     out.line("The helper is busy; try again in a moment.");
     process.exitCode = 1;
     return;
   }
-  const ctx = r.value;
-  process.exitCode = await runCommand(ctx, argv, out, process.cwd());
+  process.exitCode = await runCommand(r.value, argv, out, process.cwd());
+}
+
+/** The order and the mode are saved first: a busy helper or a locked key store can only delay the delete. */
+export async function runMode(paths: Paths, out: Out, mode: Mode, cwd: string | undefined, open: () => Promise<{ ok: true; value: Ctx } | { ok: false }>): Promise<number> {
+  if (!orderMode(paths, out, mode, cwd)) return 1;
+  if (mode === "on" || !ordersWait(paths)) return 0; // the helper carries an order out before it sends
+  const r = await open().catch(() => ({ ok: false as const }));
+  if (r.ok) return (await finishMode(r.value, out, mode)) ? 0 : 1;
+  out.line(NOT_DELETED);
+  return 1;
 }
 
 if (isMain(import.meta.url)) {

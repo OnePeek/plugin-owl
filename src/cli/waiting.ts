@@ -1,13 +1,14 @@
 // Deleting what waits on this computer (LLD §7): pause, off, project off, a new connect and disconnect. Called after the new
 // choice is written and with the file lock held.
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { answeredBatch, endBatch, holds } from "../ask/items.js";
 import { learnNames, readBlocklist } from "../clean/learned.js";
-import { allChoices, choiceOf, offNames } from "../project/choices.js";
+import { allChoices, choiceOf, folderOff, offNames } from "../project/choices.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { isOff } from "../state/off.js";
-import { Box, boundTo, readState, wipeAsk } from "../state/store.js";
+import { Box, boundTo, dropOrders, orderFiles, readOrder, readState, saveOrder, wipeAsk, type Mode, type Order } from "../state/store.js";
 import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import type { Ctx } from "./ctx.js";
@@ -16,18 +17,25 @@ import type { Owner } from "../insight/types.js";
 export const NOT_DELETED = "Work that waits on this computer could not be deleted now. Nothing is sent before it is deleted; run the command again to try now.";
 
 /** Written down first, so a crash or a busy list only delays it: the helper deletes it before anything more is sent. */
-export function deleteLater(ctx: Ctx, owner: Owner, reason: DeleteReason, projectId?: string): void {
-  const c = ctx.controls();
-  ctx.saveControls({ ...c, purge: [...(c.purge ?? []), { installId: owner.installId, accountId: owner.accountId, reason, ...(projectId === undefined ? {} : { projectId }) }] });
+export function deleteLater(ctx: Ctx, owner: Owner, reason: DeleteReason): void {
+  saveOrder(ctx.paths, { installId: owner.installId, accountId: owner.accountId, reason });
 }
 
-/** False: the waiting list is busy or cannot be read, so it must not be used now. */
+/** Carries out every order, under the file lock. False: something is busy or cannot be read, so nothing may be sent now. */
 export async function purge(ctx: Ctx): Promise<boolean> {
   try {
+    // an earlier build of this version kept them in the controls
     for (let next = ctx.controls().purge?.[0]; next; next = ctx.controls().purge?.[0]) {
-      await ctx.drafts.deleteAll(next, next.reason, next.projectId);
+      const { projectId, ...o } = next;
+      await carryOut(ctx, projectId === undefined ? o : { ...o, projects: [projectId] });
       const { purge: all, ...c } = ctx.controls();
       ctx.saveControls(all && all.length > 1 ? { ...c, purge: all.slice(1) } : c);
+    }
+    for (const file of orderFiles(ctx.paths)) {
+      const order = readOrder(file) ?? everything(ctx);
+      if (!order) return false;
+      await carryOut(ctx, order);
+      rmSync(file); // last: until here every step may be repeated
     }
     return true;
   } catch {
@@ -35,34 +43,60 @@ export async function purge(ctx: Ctx): Promise<boolean> {
   }
 }
 
-/** Unsent work in the spool, not a project choice (a No must be told). `refs`: only of these projects. */
-function forgetWork(ctx: Ctx, refs?: ReadonlySet<string>): void {
-  const work = ctx.spool.items().filter((i) => (i.state === "pending" || i.state === "held" || i.state === "signed") && !i.lost && i.draft?.content?.kind === "insights" && (!refs || refs.has(i.draft.content.project_ref)));
+/** A damaged order: all work of whoever is connected, the only work that could be sent. */
+function everything(ctx: Ctx): Order | undefined {
+  const who = boundTo(ctx.paths);
+  return who && { installId: who.installId, accountId: who.accountId, reason: "off" };
+}
+
+async function carryOut(ctx: Ctx, o: Order): Promise<void> {
+  forgetWork(ctx, o);
+  if (!o.projects) return ctx.drafts.deleteAll(o, o.reason);
+  for (const p of o.projects) await ctx.drafts.deleteAll(o, o.reason, p);
+}
+
+/** The owner's unsent work in the spool, not a project choice (a No must be told). */
+function forgetWork(ctx: Ctx, o: Order): void {
+  const work = ctx.spool.items().filter((i) => {
+    if ((i.state !== "pending" && i.state !== "held" && i.state !== "signed") || i.lost || i.draft?.content?.kind !== "insights") return false;
+    if (o.reason === "consent_off" && i.state === "signed" && i.signed?.record.kind === "held") return false; // content-free: it tells the server of the refused one
+    return i.boundTo === o.installId && i.draft.account_id === o.accountId && (!o.projects || o.projects.includes(i.draft.content.project_ref));
+  });
   ctx.spool.forget(new Set(work.map((i) => i.id)));
+}
+
+/**
+ * What the person's pause, off or (`on`) the end of one means for the work that waits now: the order to delete it, if any
+ * work can be meant. `on` asks for it again, in case the first order was cut off or could not be saved.
+ */
+export function orderFor(paths: Paths, mode: Mode, cwd: string | undefined): Order | undefined {
+  const who = boundTo(paths);
+  if (!who) return undefined; // nobody is bound, so nothing can wait
+  const owner = { installId: who.installId, accountId: who.accountId };
+  const was = readState(paths.stateFile).global;
+  const box = Box.open(paths);
+  if (cwd === undefined) return mode === "on" && was === "on" ? undefined : { ...owner, reason: mode === "on" ? "off" : mode };
+  const off = (p: string): boolean => folderOff(paths.stateFile, p);
+  const places = placesOf(cwd);
+  if (!box) return mode === "on" && !places.some(off) ? undefined : { ...owner, reason: "off" };
+  const own = projectOf(cwd)?.key;
+  // the folder's own project, and every project in the folder
+  const hit = allChoices(box).filter((c) => c.key === own || ancestors(c.path).some((p) => places.includes(p)));
+  if (hit.length === 0 || (mode === "on" && ![...places, ...hit.map((c) => c.path)].some(off))) return undefined;
+  return { ...owner, reason: "project_off", projects: hit.map((c) => c.ref) };
 }
 
 /** The person paused or turned Owl off, everywhere or (`cwd`) in one folder. False: it could not all be deleted now. */
 export async function deleteStopped(ctx: Ctx, cwd?: string): Promise<boolean> {
-  const who = boundTo(ctx.paths);
-  if (!who) return true; // nobody is bound, so nothing can wait
-  const box = Box.open(ctx.paths);
-  if (cwd === undefined || !box) {
-    deleteLater(ctx, who, readState(ctx.paths.stateFile).global === "paused" ? "paused" : "off");
-    forgetWork(ctx);
-    return purge(ctx);
-  }
-  const places = placesOf(cwd);
-  const own = projectOf(cwd)?.key;
-  // the folder's own project, and every project in the folder
-  const hit = allChoices(box).filter((c) => c.key === own || ancestors(c.path).some((p) => places.includes(p)));
-  return deleteProjects(ctx, who, hit);
+  const { global } = readState(ctx.paths.stateFile);
+  const order = orderFor(ctx.paths, global === "paused" ? "paused" : "off", cwd);
+  if (order) saveOrder(ctx.paths, order);
+  return purge(ctx);
 }
 
-/** The waiting work of these projects. False: it could not all be deleted now. */
-export async function deleteProjects(ctx: Ctx, who: Owner, off: { ref: string }[]): Promise<boolean> {
-  for (const c of off) deleteLater(ctx, who, "project_off", c.ref);
-  if (off.length > 0) forgetWork(ctx, new Set(off.map((c) => c.ref)));
-  return purge(ctx);
+/** An order saved while a disconnect ran: that one deleted all work, and nothing about the person stays. */
+export function endIfDisconnected(paths: Paths): void {
+  if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) dropOrders(paths);
 }
 
 /** Disconnect, once the key is gone. Throws when the list is busy; then the owner stays known and the next run ends it. */

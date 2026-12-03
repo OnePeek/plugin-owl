@@ -5,9 +5,9 @@ import { allChoices } from "../project/choices.js";
 import { ChoicesPage, done, pageRows } from "../project/page.js";
 import { openBrowser } from "../send/loopback.js";
 import { servePage, type PageAnswer, type PageRequest } from "../send/page.js";
-import { Box, wipeAsk } from "../state/store.js";
+import { Box, saveOrder, wipeAsk } from "../state/store.js";
 import { withLock } from "./lock.js";
-import { deleteProjects, NOT_DELETED } from "./waiting.js";
+import { endIfDisconnected, NOT_DELETED, purge } from "./waiting.js";
 import type { Ctx } from "./ctx.js";
 import type { Out } from "./commands.js";
 
@@ -60,11 +60,14 @@ export async function choices(ctx: Ctx, out: Out, cwd: string, o: { timeoutMs?: 
 /** Every project of the page that is off now, not only those changed: saving again deletes what an earlier run could not. */
 async function deleteOff(ctx: Ctx, keys: ReadonlySet<string>): Promise<boolean> {
   try {
-    const r = await withLock(ctx.paths.lockFile, async () => {
-      const box = Box.open(ctx.paths);
-      if (!box) return true; // signed out meanwhile: that deleted everything
-      return deleteProjects(ctx, box.who, allChoices(box).filter((c) => !c.included && keys.has(c.key)));
-    }, 20_000);
+    const box = Box.open(ctx.paths);
+    if (!box) return true; // signed out meanwhile: that deleted everything
+    const off = allChoices(box).filter((c) => !c.included && keys.has(c.key));
+    if (off.length === 0) return true;
+    // without the lock: a busy helper can only delay it
+    saveOrder(ctx.paths, { installId: box.who.installId, accountId: box.who.accountId, reason: "project_off", projects: off.map((c) => c.ref) });
+    endIfDisconnected(ctx.paths);
+    const r = await withLock(ctx.paths.lockFile, () => purge(ctx), 20_000);
     return r.ok && r.value;
   } catch {
     return false;

@@ -11,7 +11,7 @@ import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
 import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, yesOf } from "../project/choices.js";
 import type { DeleteReason } from "../insight/drafts.js";
-import { binding, Box, boundTo, dropOpen, readState, writeBinding } from "../state/store.js";
+import { binding, Box, boundTo, dropOpen, ordersWait, readState, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { applyAnswers, deleteLater, purge } from "./waiting.js";
 import { withLock } from "./lock.js";
@@ -188,7 +188,11 @@ export async function send(ctx: Ctx): Promise<SendOutcome> {
   const v = ctx.vault();
   if (!v.install || !ctx.signer()) return "idle";
   const early = gate(ctx);
-  if (early) return early;
+  if (early) {
+    // nothing is sent, but what must go is deleted also while Owl is paused, off, revoked or waiting
+    if (ordersWait(ctx.paths)) await withLock(ctx.paths.lockFile, () => purge(ctx), 0);
+    return early;
+  }
   const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx), 120_000);
   return r.ok ? r.value : "wait";
 }
@@ -323,7 +327,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     let reply: Reply;
     const may = (): boolean => {
       const open = Box.open(ctx.paths);
-      return gate(ctx) === undefined && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || mayStillGo(ctx, i, open));
+      return gate(ctx) === undefined && !ordersWait(ctx.paths) && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || mayStillGo(ctx, i, open));
     };
     const post = (): Promise<Reply> => api.call("POST", PATHS.records, { token: token!, json: { records: picked.map((i) => i.signed as SignedRecord) }, may });
     try {
@@ -414,7 +418,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       }
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
       // asked again first: after a No or a pause nothing more is signed
-      if (gate(ctx) === undefined && mayStillGo(ctx, target, Box.open(ctx.paths))) {
+      if (gate(ctx) === undefined && !ordersWait(ctx.paths) && mayStillGo(ctx, target, Box.open(ctx.paths))) {
         const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
         signedItem(target, signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer), true);
       }
@@ -462,9 +466,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       c.blocked = why === "key_revoked" ? "revoked" : "expired";
       if (why === "key_revoked") {
         dropOpen(ctx.paths.root);
+        deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
         ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
         ctx.saveControls(c);
-        deleteBound(ctx, "revoked");
         await purge(ctx);
         Object.assign(c, { purge: ctx.controls().purge ?? [] });
       }

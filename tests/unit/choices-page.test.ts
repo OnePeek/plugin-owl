@@ -13,7 +13,7 @@ import { choices } from "../../src/cli/choices.js";
 import { choiceOf, setChoice } from "../../src/project/choices.js";
 import { folderKey, projectOf } from "../../src/project/key.js";
 import { servePage } from "../../src/send/page.js";
-import { boundTo, wipeAsk, type Binding } from "../../src/state/store.js";
+import { boundTo, orderFiles, readOrder, wipeAsk, type Binding } from "../../src/state/store.js";
 import { boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { fakeBrowser, freePort, makeEnv, type Env } from "../helpers/env.js";
 
@@ -153,20 +153,18 @@ test("work that cannot be deleted is told on the page and in the terminal, the N
   assert.equal(ok, false);
   assert.match(env.lines.join(), /could not be deleted/);
   assert.equal(choiceOf(boxOf(env.ctx), key)?.included, false);
-  assert.equal(env.ctx.controls().purge?.[0]?.reason, "project_off");
+  assert.equal(readOrder(orderFiles(env.ctx.paths)[0]!)?.reason, "project_off");
 });
 
 test("a throw while deleting is told, and saving the page again deletes what is left", async () => {
   const { env, dir } = await world();
-  const { saveControls } = env.ctx;
-  env.ctx.saveControls = () => {
-    throw new Error("disk full");
-  };
+  const blocked = join(env.ctx.paths.root, "orders");
+  writeFileSync(blocked, "in the way"); // the order cannot be saved
   assert.equal(await run(env, dir, async (u) => {
     await hit(u);
     assert.match((await post(u, "view=0&p1=on")).html, /could not be deleted/);
   }), false);
-  env.ctx.saveControls = saveControls;
+  rmSync(blocked);
   assert.equal(await run(env, dir, async (u) => {
     await hit(u);
     await post(u, "view=0&p1=on");
@@ -288,4 +286,22 @@ test("the server closes even when the page's own code throws", async () => {
   } });
   assert.equal(end, "timeout");
   await assert.rejects(hit(url));
+});
+
+test("a No while the helper is busy is an order: the project's waiting work goes before anything is sent, also after a Yes", async () => {
+  const { env, dir, key } = await world();
+  const { send } = await import("../../src/cli/engine.js");
+  writeFileSync(env.ctx.paths.lockFile, `${process.pid}-abcdef`);
+  await run(env, dir, async (u) => {
+    await hit(u);
+    const r = post(u, "view=0&p1=on");
+    for (let n = 0; n < 100 && orderFiles(env.ctx.paths).length === 0; n++) await new Promise((r2) => setTimeout(r2, 50));
+    assert.equal(readOrder(orderFiles(env.ctx.paths)[0]!)?.projects?.length, 1); // saved while the lock is held
+    rmSync(env.ctx.paths.lockFile);
+    await r;
+  });
+  setChoice(boxOf(env.ctx), { key, name: "here", path: dir, kind: "folder" }, true, env.clock.now);
+  assert.deepEqual(await left(env), [idOf("a")]);
+  await send(env.ctx);
+  assert.ok(!env.ctx.spool.items().some((i) => i.id === idOf("h")));
 });

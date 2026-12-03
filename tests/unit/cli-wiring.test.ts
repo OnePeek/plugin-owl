@@ -12,7 +12,7 @@ import { send } from "../../src/cli/engine.js";
 import { pathsFor } from "../../src/paths.js";
 import { folderKey } from "../../src/project/key.js";
 import { choiceOf, setChoice } from "../../src/project/choices.js";
-import { binding, boundTo, epoch, readState, tokenDir, type Binding } from "../../src/state/store.js";
+import { binding, boundTo, epoch, orderFiles, readOrder, readState, tokenDir, type Binding } from "../../src/state/store.js";
 import { addDrafts, boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
 import { repoRoot } from "../helpers/paths.js";
@@ -59,7 +59,7 @@ for (const mode of ["paused", "off"] as const) {
     const calls = env.server.seen.length;
     assert.equal(await send(env.ctx), "wait");
     assert.equal(env.server.seen.length, calls);
-    assert.equal(env.ctx.controls().purge?.length, 1);
+    assert.ok(orderFiles(env.ctx.paths).length > 0);
     const said: string[] = [];
     status(env.ctx, { line: (s) => void said.push(s) });
     assert.match(said.join("\n"), /still has to be deleted/);
@@ -132,7 +132,7 @@ test("a connect whose old list is busy says so and deletes it before anything is
   const port = await freePort();
   assert.ok((await connect(env.ctx, say(env), { reset: true, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok);
   assert.match(env.lines.join("\n"), /could not be deleted/);
-  assert.equal(env.ctx.controls().purge?.[0]?.installId, old.installId);
+  assert.equal(readOrder(orderFiles(env.ctx.paths)[0]!)?.installId, old.installId);
 });
 
 for (const [why, code] of [["install_paused", 403], ["key_revoked", 403]] as const) {

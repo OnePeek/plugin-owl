@@ -10,11 +10,11 @@ import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
-import { boundTo, readJson, readState, wipeAsk, writeBinding, writeState, type Mode } from "../state/store.js";
+import { boundTo, dropOrders, ordersWait, readJson, readState, saveOrder, wipeAsk, writeBinding, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
-import { deleteForDisconnect, deleteLater, deleteStopped, NOT_DELETED, purge } from "./waiting.js";
+import { deleteForDisconnect, deleteLater, endIfDisconnected, NOT_DELETED, orderFor, purge } from "./waiting.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
 import { dropUnsent } from "../state/migrate.js";
@@ -339,6 +339,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     const old = boundTo(ctx.paths);
     const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email) || (old !== undefined && old.accountId !== accountId);
     const left = ctx.controls().purge ?? [];
+    if (old) deleteLater(ctx, old, other ? "other_account" : "disconnected"); // first: after a crash below, its owner may not be known any more
     dropUnsent(ctx.paths, ctx.spool, other);
     if (o.reset) ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
     // quiet while the new install is saved; the same account keeps its choices
@@ -353,7 +354,6 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
       ...(email ? { account_email: email } : {}),
     });
     ctx.saveControls(left.length > 0 ? { purge: left } : {});
-    if (old) deleteLater(ctx, old, other ? "other_account" : "disconnected");
     if (!(await purge(ctx))) out.line(NOT_DELETED);
     // no version from the server: nothing is asked or sent until it says one
     writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
@@ -431,12 +431,12 @@ export function status(ctx: Ctx, out: Out): void {
   else if (c.blocked === "needs_reset") out.line("The server and this device disagree about the record chain. Run connect with --reset.");
   else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
   else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
-  if (c.purge?.length) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
+  if (c.purge?.length || ordersWait(ctx.paths)) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
   if (c.last_error && !c.blocked) out.line(`Last problem: ${c.last_error} (will retry).`);
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }
 
-export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined): void {
+export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined): void {
   const st = readState(ctx.paths.stateFile);
   if (cwd !== undefined) {
     setHere(ctx.paths, st, cwd, mode);
@@ -450,14 +450,52 @@ export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined)
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
 
-/** The person's command: the new mode counts at once, then what waits is deleted. False: that could not be done now. */
-export async function changeMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined): Promise<boolean> {
-  setMode(ctx, out, mode, cwd);
-  if (mode === "on" || !boundTo(ctx.paths)) return true;
-  const r = await withLock(ctx.paths.lockFile, () => deleteStopped(ctx, cwd), 20_000);
-  if (r.ok && r.value) return true;
+const NOT_SAVED = "Owl could not save your order to delete the work that waits on this computer.";
+
+/**
+ * The person's command, without the file lock and without the key: the order to delete is saved, then the new mode counts.
+ * False: that could not be done. Then nothing is sent: a resume is refused, and any other command leaves Owl not on.
+ */
+export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | undefined): boolean {
+  let saved = true;
+  const save = (): void => {
+    const order = orderFor(paths, mode, cwd);
+    try {
+      if (order) saveOrder(paths, order);
+    } catch {
+      saved = false;
+    }
+  };
+  save();
+  if (mode === "on" && !saved) {
+    out.line(`${NOT_SAVED} So nothing was changed: Owl stays paused or off and nothing is sent. Run the command again.`);
+    return false;
+  }
+  try {
+    setMode({ paths }, out, mode, cwd);
+    // again: a helper may have carried the first one out before the mode changed, and a save may have come in between
+    if (mode !== "on") save();
+    if (!saved && readState(paths.stateFile).global === "on") setMode({ paths }, out, "paused", undefined);
+  } catch {
+    out.line(saved ? "Owl could not save the new mode, so it did not change. What waits is still deleted. Run the command again." : `${NOT_SAVED} The new mode could not be saved either. Run the command again.`);
+    return false;
+  }
+  endIfDisconnected(paths);
+  if (!saved) out.line(`${NOT_SAVED} It is still here, so nothing is sent while Owl is ${readState(paths.stateFile).global}. Run the command again.`);
+  return saved;
+}
+
+/** Carries the order out. False: not now; the helper does it before anything is sent. After a resume it is only tried. */
+export async function finishMode(ctx: Ctx, out: Out, mode: Mode, waitMs = 20_000): Promise<boolean> {
+  if (!ordersWait(ctx.paths)) return true;
+  const r = await withLock(ctx.paths.lockFile, () => purge(ctx), mode === "on" ? 0 : waitMs);
+  if (mode === "on" || (r.ok && r.value)) return true;
   out.line(NOT_DELETED);
   return false;
+}
+
+export async function changeMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined, waitMs?: number): Promise<boolean> {
+  return orderMode(ctx.paths, out, mode, cwd) && finishMode(ctx, out, mode, waitMs);
 }
 
 export function verify(ctx: Ctx, out: Out): boolean {
@@ -513,6 +551,7 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
   }
   for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
   for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
+  dropOrders(paths); // all work is gone
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
   rmSync(paths.keyStoreFile, { force: true });
   rmSync(paths.removingFile, { force: true });
