@@ -11,7 +11,7 @@ import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, ordersWait, projectKey, readJson, readState, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
+import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, ordersWait, projectKey, readJson, readState, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -362,7 +362,8 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
     rmSync(ctx.paths.disconnectedFile, { force: true });
     try {
-      start?.finish();
+      if (savedOn(ctx.paths)) start?.finish();
+      else start?.cancel(); // a saved pause or off: only a resume makes the file
     } catch {
       // told below
     }

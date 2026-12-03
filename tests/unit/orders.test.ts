@@ -2,7 +2,8 @@
 // that refuses. Until it is carried out nothing is sent.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,6 +11,7 @@ import { changeMode, connect, orderMode, status } from "../../src/cli/commands.j
 import { runMode } from "../../src/cli/cli.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
+import { sweepDrafts } from "../../src/cli/waiting.js";
 import { folderKey } from "../../src/project/key.js";
 import { allChoices, choiceOf, folderOff, markChoiceSent, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import { onAsk, type HookOut } from "../../src/hook/ask.js";
@@ -831,6 +833,34 @@ for (const by of ["box", "page"] as const) for (const then of ["No stands", "new
     assert.equal(insights(env), 0);
   });
 }
+
+test("the sweep decides from one read: any single read that fails holds the drafts", async () => {
+  const w = await world();
+  const { ctx } = w.env;
+  const who = boundTo(ctx.paths)!;
+  const item = { ...ready("w", w.env.clock.now, who, w.here.ref), yes: yesOf(w.here), topic: "highlight", text: "x" };
+  await ctx.drafts.change(who, (l) => void l.waiting.push(item as never));
+  const dir = join(ctx.paths.root, "ask", "choices");
+  const real = { readdirSync: fs.readdirSync, readFileSync: fs.readFileSync };
+  for (let bad = 0; bad < 6; bad++) {
+    let n = 0;
+    for (const f of ["readdirSync", "readFileSync"] as const) {
+      (fs as unknown as Record<string, unknown>)[f] = (p: unknown, ...more: unknown[]) => {
+        if (String(p).startsWith(dir) && n++ === bad) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return (real[f] as (...a: unknown[]) => unknown)(p, ...more);
+      };
+    }
+    syncBuiltinESMExports();
+    try {
+      await sweepDrafts(ctx);
+    } finally {
+      Object.assign(fs, real);
+      syncBuiltinESMExports();
+    }
+    assert.ok(n > 0, "the choices were read");
+    assert.equal(await ctx.drafts.change(who, (l) => l.waiting.length), 1, `read ${bad} failed`);
+  }
+});
 
 test("an unreadable choice holds the drafts, and another owner's stay", root, async () => {
   const w = await world();

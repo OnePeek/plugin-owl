@@ -44,6 +44,15 @@ export function savedState(file: string): State {
   return { global: ok(s.global) ? s.global : "on", projects, notice_shown: s.notice_shown === true };
 }
 
+/** Is the saved mode surely on? None saved yet is on; one that cannot be read is not. */
+export function savedOn({ stateFile }: Pick<Paths, "stateFile">): boolean {
+  try {
+    return (JSON.parse(readFileSync(stateFile, "utf8")) as Partial<State>).global === "on";
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 /** The modes that count. */
 export function readState(file: string): State {
   const s = savedState(file);
@@ -391,13 +400,19 @@ export class Box {
     return createOnce(this.path(rel), this.sealed(rel, body));
   }
 
-  /** Can everything in this folder be read? None there at all counts as yes. */
-  readable(rel: string): boolean {
+  /** Everything in this folder that can be read; `sure`: nothing is missing. None there at all is sure. Each file is read once. */
+  readAll<T>(rel: string): { all: T[]; sure: boolean } {
     try {
-      return readdirSync(this.path(rel)).every((n) => n.endsWith(".tmp") || this.read(`${rel}/${n}`) !== undefined);
+      const read = readdirSync(this.path(rel)).filter((n) => !n.endsWith(".tmp")).map((n) => this.read<T>(`${rel}/${n}`));
+      const all = read.flatMap((x) => x ?? []);
+      return { all, sure: all.length === read.length };
     } catch (e) {
-      return (e as NodeJS.ErrnoException).code === "ENOENT";
+      return { all: [], sure: (e as NodeJS.ErrnoException).code === "ENOENT" };
     }
+  }
+
+  readable(rel: string): boolean {
+    return this.readAll(rel).sure;
   }
 
   list(rel: string): string[] {

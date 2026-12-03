@@ -4,7 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { answeredBatch, endBatch, holds } from "../ask/items.js";
 import { learnNames, readBlocklist } from "../clean/learned.js";
-import { allChoices, choiceOf, folderOff, offNames, yesOf } from "../project/choices.js";
+import { allChoices, choiceOf, folderOff, offNames, yesOf, type Choice } from "../project/choices.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { isOff } from "../state/off.js";
@@ -54,8 +54,7 @@ export async function sweepDrafts(ctx: Ctx): Promise<void> {
   if (!box || box.who.installId !== ctx.vault().install?.install_id || !existsSync(join(ctx.drafts.dir, "drafts.enc"))) return;
   try {
     await ctx.drafts.change({ installId: box.who.installId, accountId: box.who.accountId }, (c) => {
-      const all = allChoices(box);
-      const sure = box.readable("choices");
+      const { all, sure } = box.readAll<Choice>("choices"); // one read: what it could not see holds
       const keep = (d: { projectId: string; yes?: string }): boolean => {
         const x = all.find((y) => y.ref === d.projectId);
         return x ? x.included && (d.yes === undefined || d.yes === yesOf(x)) : !sure;

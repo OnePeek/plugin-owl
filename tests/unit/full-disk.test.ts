@@ -146,6 +146,35 @@ test("a really full disk: a No in the box removes the Yes; when that cannot be d
   }
 });
 
+test("a really full disk: a No on the page removes the Yes; when that cannot be done, Owl is paused everywhere", real, async () => {
+  for (const stuck of [false, true]) {
+    const w = await world(disk!.dir);
+    const dir = join(w.paths.root, "ask", "choices");
+    const page = new ChoicesPage(w.paths, [projectOf(w.dir)!], () => w.env.clock.now);
+    const at = (method: string, body?: string): unknown => page.handle({ method, path: `/${page.secret}`, host: "h", ...(body === undefined ? {} : { body }) }, "h");
+    const mode = (d: number, f: number): void => {
+      chmodSync(dir, 0o700);
+      for (const n of readdirSync(dir)) chmodSync(join(dir, n), f);
+      chmodSync(dir, d);
+    };
+    at("GET");
+    if (stuck) mode(0o500, 0o400);
+    disk!.fill();
+    try {
+      assert.throws(() => writeFileSync(join(w.paths.root, "probe"), ""), /ENOSPC/, "the disk is full");
+      assert.throws(() => at("POST", "view=0"), stuck ? /EACCES/ : /ENOSPC/);
+    } finally {
+      disk!.free();
+      if (stuck) mode(0o700, 0o600);
+    }
+    const left = choiceOf(boxOf(w.env.ctx), w.mine.key);
+    assert.equal(left?.included, stuck ? true : undefined);
+    assert.equal(later(w.paths), stuck ? "quiet" : "runs");
+    await send(w.env.ctx);
+    assert.equal(insights(w.env), 0);
+  }
+});
+
 test("a No on the page that can neither be saved nor remove the Yes pauses Owl everywhere", { skip: process.getuid?.() === 0 && "root writes everywhere" }, async () => {
   const w = await world();
   const dir = join(w.paths.root, "ask", "choices");
@@ -204,6 +233,37 @@ test("an install from before this file is paused: status says what to run, and a
   env.lines.length = 0;
   status(env.ctx, say(env));
   assert.doesNotMatch(env.lines.join("\n"), /resume/);
+});
+
+for (const saved of ["paused", "off", "damaged", "no mode"] as const) {
+  test(`signing in again with the same account does not make the file while the saved mode is ${saved}`, async () => {
+    const w = await world();
+    const { env, paths } = w;
+    if (saved === "paused" || saved === "off") assert.equal(orderMode(paths, say(env), saved, undefined), true);
+    else {
+      rmSync(runFile(paths));
+      writeFileSync(paths.stateFile, saved === "damaged" ? "{" : "{}");
+    }
+    assert.equal(await connectViaLoopback(env, true, true), true);
+    assert.deepEqual(runs(paths), []);
+    writeFileSync(paths.stateFile, "{");
+    assert.equal(here(paths), "paused", "also when the saved mode is damaged later");
+    assert.equal(orderMode(paths, say(env), "on", undefined), true);
+    assert.deepEqual(runs(paths), ["running"]);
+    assert.equal(here(paths), "on");
+  });
+}
+
+test("a pause that is saved while the same account signs in again: the file is not made", async () => {
+  const w = await world();
+  const { env, paths } = w;
+  const fetch = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (String(u).endsWith("/installs")) orderMode(paths, say(env), "paused", undefined);
+    return fetch(u, i);
+  };
+  assert.equal(await connectViaLoopback(env, true, true), true);
+  assert.deepEqual(runs(paths), []);
 });
 
 test("on here, while Owl is paused everywhere, says that it is", async () => {
