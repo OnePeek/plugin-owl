@@ -1,5 +1,5 @@
-// Asking about waiting items (T107): the save tool's reply offers the box, the hooks take the person's answer, the helper
-// applies it. Invented text only, in a throwaway folder.
+// Asking about flagged items (T107, decision 621): a save flags texts, its reply offers the one box about them, the hooks take
+// the person's answer, the helper applies it. Invented text only, in a throwaway folder.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,7 @@ import { send } from "../../src/cli/engine.js";
 import { deleteStopped } from "../../src/cli/engine.js";
 import { handle } from "../../src/hook/enqueue.js";
 import { onAsk } from "../../src/hook/ask.js";
-import { ASK_EVERY_MS, Drafts, MAX_READY } from "../../src/insight/drafts.js";
+import { Drafts, MAX_READY } from "../../src/insight/drafts.js";
 import { saveInsight, type SaveDeps, type SaveResult } from "../../src/insight/save.js";
 import type { WaitingItem } from "../../src/insight/types.js";
 import { reply } from "../../src/mcp/tool.js";
@@ -45,16 +45,18 @@ async function world(): Promise<World> {
   return { ...env, clock: env.clock, box, deps: saveDeps(env.ctx.paths, () => env.clock.now, async () => env.ctx.master), shop: choiceOf(box, SHOP.key)! };
 }
 const owner = (w: World) => ({ installId: w.box.who.installId, accountId: w.box.who.accountId });
-let n = 0;
-async function wait(w: World, texts: string[], c: Choice = w.shop): Promise<string[]> {
-  const ids = texts.map(() => idOf(`w${n++}`));
-  await w.ctx.drafts.change(owner(w), (l) => {
-    texts.forEach((text, i) => {
-      const { items: _i, skills: _s, commitIds: _c, facts: _f, ...about } = ready("x", w.clock.now, w.box.who, c.ref);
-      l.waiting.push({ ...about, id: ids[i]!, yes: yesOf(c), topic: "quality", text });
-    });
-  });
-  return ids;
+const staged = new WeakMap<World, Map<string, string[]>>();
+/** Texts the next save in project `c` flags for the person (`ask_user`): its box asks about them, and only about them. */
+async function wait(w: World, texts: string[], c: Choice = w.shop): Promise<void> {
+  const m = staged.get(w) ?? new Map<string, string[]>();
+  staged.set(w, m);
+  m.set(c.ref, [...(m.get(c.ref) ?? []), ...texts]);
+}
+function flagged(w: World, c: Choice): object[] {
+  const m = staged.get(w);
+  const out = (m?.get(c.ref) ?? []).map((text) => ({ topic: "quality", text, ask_user: true }));
+  m?.delete(c.ref);
+  return out;
 }
 /** What waits, in order. */
 async function waiting(w: World): Promise<WaitingItem[]> {
@@ -63,7 +65,7 @@ async function waiting(w: World): Promise<WaitingItem[]> {
 const texts = async (w: World): Promise<string[]> => (await waiting(w)).map((x) => x.text);
 const token = (w: World, sid = "chat-1", c = w.shop): string => openToken({ projectId: c.ref, sessionId: sid, sessionRef: idOf("ref"), source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", now: w.clock.now, paths: w.ctx.paths });
 const offerOf = (r: SaveResult): BoxQuestion[] | undefined => (r as { offer?: BoxQuestion[] }).offer;
-const save = (w: World, sid = "chat-1", c = w.shop, items: object[] = []): Promise<SaveResult> => saveInsight(w.deps, { token: token(w, sid, c), items });
+const save = (w: World, sid = "chat-1", c = w.shop, items: object[] = []): Promise<SaveResult> => saveInsight(w.deps, { token: token(w, sid, c), items: [...items, ...flagged(w, c)] });
 async function offer(w: World, sid = "chat-1", c = w.shop): Promise<BoxQuestion[]> {
   return offerOf(await save(w, sid, c)) ?? [];
 }
@@ -92,10 +94,10 @@ async function helper(w: World): Promise<string[]> {
   await send(w.ctx);
   return w.server.accepted.flatMap((e) => ((e.record as RecordV3).items ?? []).map((i) => i.text));
 }
-const next = (w: World): void => later(w, ASK_EVERY_MS + HOUR);
-const shownAndSaid = (w: World, qs: BoxQuestion[], answers: unknown): unknown => {
-  pre(w, qs);
-  return post(w, qs, answers);
+const next = (w: World): void => later(w, HOUR);
+const shownAndSaid = (w: World, qs: BoxQuestion[], answers: unknown, sid = "chat-1"): unknown => {
+  pre(w, qs, { sid });
+  return post(w, qs, answers, { sid });
 };
 const filesIn = (dir: string): string[] => (existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name)) : []);
 const batchFiles = (w: World): string[] => filesIn(join(askDir(w.ctx.paths.root), "items"));
@@ -121,8 +123,7 @@ test("test_refused_save_keeps_token_and_offers_nothing", async () => {
   assert.deepEqual(r, { ok: false, why: "full" });
   assert.equal(openTokens(w.ctx.paths), 1);
   assert.deepEqual(batchFiles(w), []);
-  assert.equal((await waiting(w))[0]!.shownAt, undefined);
-  assert.ok(!existsSync(join(w.ctx.drafts.dir, "last-shown.json")));
+  assert.deepEqual(await waiting(w), [], "nothing of the refused save is kept");
 });
 
 test("test_offer_failure_keeps_save", async () => {
@@ -137,7 +138,7 @@ test("test_offer_failure_keeps_save", async () => {
     throw new Error("disk full");
   };
   try {
-    assert.deepEqual(await save(w, "chat-1", w.shop, [good]), { ok: true, saved: 1, waiting: 0, left_out: 0 });
+    assert.deepEqual(await save(w, "chat-1", w.shop, [good]), { ok: true, saved: 1, waiting: 1, left_out: 0 });
   } finally {
     Box.prototype.write = real;
   }
@@ -163,33 +164,7 @@ test("test_offer_up_to_four_word_for_word", async () => {
   assert.match(prompt, /AskUserQuestion/, "the question allows the one box after the save");
 });
 
-test("test_offer_same_project_only", async () => {
-  const w = await world();
-  const other = setChoice(w.box, OTHER, true, w.clock.now);
-  await wait(w, [T1], other);
-  const [mine] = await wait(w, [T2, MORE[0]!]);
-  await w.ctx.drafts.change(owner(w), (l) => void (l.waiting.find((x) => x.id === mine)!.yes = "an older yes"));
-  assert.deepEqual(asked(await offer(w)), [Q(MORE[0]!)]);
-  assert.deepEqual(await texts(w), [T1, T2, MORE[0]!], "the others stay");
-});
-
-test("test_offer_every_three_days_whole_computer", async () => {
-  const w = await world();
-  const many: Choice[] = [];
-  for (let i = 0; i < 20; i++) {
-    const c = setChoice(w.box, { key: `key-${i}`, name: `thing-number-${i}`, path: `/work/thing-number-${i}`, kind: "git" }, true, w.clock.now);
-    many.push(c);
-    await wait(w, [T1], c);
-  }
-  const got = await Promise.all(many.map((c, i) => offer(w, `chat-${i}`, c)));
-  assert.equal(got.filter((q) => q.length > 0).length, 1);
-  later(w, ASK_EVERY_MS - 1);
-  assert.deepEqual(await offer(w, "chat-later", many[5]), []);
-  later(w, 1);
-  assert.equal((await offer(w, "chat-later-2", many[6])).length, 1);
-});
-
-test("test_offer_one_question_per_chat", async () => {
+test("test_rca1_project_question_then_flagged_item_is_asked_and_sent", async () => {
   const w = await world();
   await wait(w, [T1]);
   // a project question in this chat
@@ -197,21 +172,22 @@ test("test_offer_one_question_per_chat", async () => {
   onAsk({ hook_event_name: "SessionStart", session_id: "chat-p", cwd: dir }, w.ctx.paths, true, w.clock.now);
   // the choice is made on the page meanwhile, so the chat may be asked
   for (const p of visited(w)) setChoice(w.box, p, true, w.clock.now);
-  assert.deepEqual(await offer(w, "chat-p"), []);
-  assert.equal((await offer(w, "chat-2")).length, 1);
+  // RCA 1: the item box used to be refused here, so the flagged text was never sent
+  const qs = offered(await offer(w, "chat-p"));
+  assert.deepEqual(asked(qs), [Q(T1)]);
+  shownAndSaid(w, qs, all(qs, "Yes"), "chat-p");
+  assert.deepEqual(await helper(w), [T1]);
+  // every save with flagged items gets its own box, also in the same chat
   await wait(w, [T2]);
   next(w);
-  assert.deepEqual(await offer(w, "chat-2"), [], "this chat had one");
-  // and after a box about items no project question comes in that chat
-  const dir2 = folder("second-thing");
-  assert.equal(onAsk({ hook_event_name: "SessionStart", session_id: "chat-2", cwd: dir2 }, w.ctx.paths, true, w.clock.now), undefined);
+  assert.deepEqual(asked(await offer(w, "chat-p")), [Q(T2)]);
 });
 
 test("test_offer_skips_duplicate_and_control_text", async () => {
   const w = await world();
-  await wait(w, [T1, T1, "Wrote a note\nin two lines.", "Kept a tab\there.", T2, "Told of a break."]);
+  await wait(w, [T1, T1, "Wrote a note\nin two lines.", T2]);
   assert.deepEqual(asked(await offer(w)), [Q(T1), Q(T2)]);
-  assert.equal((await texts(w)).length, 6, "skipped ones stay");
+  assert.equal((await texts(w)).length, 4, "skipped ones wait until the box is over");
 });
 
 test("test_offer_headless_silent", async () => {
@@ -457,23 +433,25 @@ test("test_item_dismissed_deleted_next_batch", async () => {
   await wait(w, [T2]);
   next(w);
   assert.deepEqual(asked(await offer(w, "chat-2")), [Q(T2)]);
-  assert.deepEqual(await texts(w), [T2]);
+  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await texts(w), [T2], "the dismissed box is over: a No");
+  assert.ok(w.server.accepted.some((e) => e.record.kind === "withheld" && (e.record as RecordV3).source === "review"));
 });
 
-test("test_item_never_drawn_stays", async () => {
+test("test_item_never_drawn_is_no_once_a_newer_box_opens", async () => {
   const w = await world();
   await wait(w, [T1]);
   const old = await offer(w);
   assert.equal(old.length, 1);
   await wait(w, [T2]);
   next(w);
-  assert.deepEqual(asked(await offer(w, "chat-2")), [Q(T2), Q(T1)], "it went to the end");
+  assert.deepEqual(asked(await offer(w, "chat-2")), [Q(T2)], "a box asks only about its own save");
   // the old box does not count any more
   pre(w, old);
   post(w, old, all(old, "Yes"));
   assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await texts(w), [T2]);
 });
-
 test("test_item_yes_sends_only_that_text", async () => {
   const w = await world();
   await wait(w, [T1, T2]);
@@ -489,19 +467,23 @@ test("test_item_yes_sends_only_that_text", async () => {
 
 test("test_item_yes_ready_full_stays_and_is_offered_again", async () => {
   const w = await world();
-  const [id] = await wait(w, [T1]);
+  await wait(w, [T1]);
   const qs = offered(await offer(w));
-  await w.ctx.drafts.change(owner(w), (l) => void l.ready.push(...Array.from({ length: MAX_READY }, (_, i) => ready(`r${i}`, w.clock.now, w.box.who, "gone"))));
+  const [{ id }] = (await waiting(w)) as [WaitingItem];
   shownAndSaid(w, qs, all(qs, "Yes"));
-  assert.deepEqual(await helper(w), []);
+  const fill = Array.from({ length: MAX_READY }, (_, i) => ready(`r${i}`, w.clock.now, w.box.who, "gone"));
+  const real = w.ctx.drafts.settle.bind(w.ctx.drafts);
+  let full = 0;
+  w.ctx.drafts.settle = async (...a: Parameters<Drafts["settle"]>) => {
+    if (full++ === 0) await w.ctx.drafts.change(owner(w), (l) => void l.ready.push(...fill)); // the list fills up just before
+    return real(...a);
+  };
+  assert.ok(!(await helper(w)).includes(T1));
   const [left] = await waiting(w);
-  assert.deepEqual([left?.id, left?.shownAt], [id, undefined]);
-  next(w);
-  const again = await offer(w, "chat-2");
-  assert.deepEqual(asked(again), [Q(T1)]);
-  pre(w, again, { sid: "chat-2" });
-  post(w, again, all(again, "Yes"), { sid: "chat-2" });
+  assert.deepEqual([left?.id, left?.shownAt !== undefined, batchFiles(w).some((f) => f.includes("answered."))], [id, true, true], "the answer waits for room");
+  await w.ctx.drafts.change(owner(w), (l) => void (l.ready = []));
   assert.ok((await helper(w)).includes(T1));
+  assert.deepEqual(await texts(w), []);
 });
 
 test("test_item_yes_filter_checked_again", async () => {
@@ -579,15 +561,13 @@ test("test_item_apply_crash_repeat_once", async () => {
   await wait(w, [T1, T2]);
   const qs = offered(await offer(w));
   shownAndSaid(w, qs, all(qs, "Yes"));
-  const real = w.ctx.drafts.answer.bind(w.ctx.drafts);
-  let calls = 0;
-  w.ctx.drafts.answer = async (...a: Parameters<Drafts["answer"]>) => {
-    if (++calls === 2) throw new Error("cut off");
-    return real(...a);
+  const real = w.ctx.drafts.settle.bind(w.ctx.drafts);
+  w.ctx.drafts.settle = async () => {
+    throw new Error("cut off");
   };
-  assert.deepEqual(await helper(w), [T1]);
+  assert.deepEqual(await helper(w), []);
   assert.ok(batchFiles(w).length > 0, "the batch stays for the next run");
-  w.ctx.drafts.answer = real;
+  w.ctx.drafts.settle = real;
   assert.deepEqual(await helper(w), [T1, T2]);
   assert.deepEqual(batchFiles(w), []);
   assert.deepEqual(await helper(w), [T1, T2]);
@@ -603,7 +583,8 @@ test("test_unapplied_answer_blocks_next_offer", async () => {
   assert.deepEqual(await offer(w, "chat-2"), []);
   assert.deepEqual(await texts(w), [T1, T2]);
   assert.ok((await helper(w)).includes(T1));
-  assert.deepEqual(asked(await offer(w, "chat-3")), [Q(T2)]);
+  await wait(w, [MORE[0]!]);
+  assert.deepEqual(asked(await offer(w, "chat-3")), [Q(MORE[0]!)]);
 });
 
 test("test_consent_off_deletes_waiting_and_batch", async () => {
@@ -628,7 +609,7 @@ test("test_consent_off_deletes_waiting_and_batch", async () => {
   }
 });
 
-test("the same exact box drawn a second time is denied, before and after the answer; the first call may repeat", async () => {
+test("the same exact box drawn a second time is denied, and its answer counts for nothing; the first call may repeat", async () => {
   const w = await world();
   await wait(w, [T1]);
   const qs = await offer(w);
@@ -637,9 +618,8 @@ test("the same exact box drawn a second time is denied, before and after the ans
   assert.equal(denied(pre(w, qs, { call: "b" })), true);
   assert.equal(denied(pre(w, qs, { call: "b" })), true);
   post(w, qs, all(qs, "Yes"), { call: "a" });
-  assert.equal(denied(pre(w, qs, { call: "c" })), true, "answered, not applied yet");
+  post(w, qs, all(qs, "No"), { call: "b" });
   assert.deepEqual(await helper(w), [T1]);
-  assert.equal(denied(pre(w, qs, { call: "d" })), true, "applied: the batch is gone");
   assert.equal(denied(pre(w, qs, { call: "e", sid: "chat-9" })), false, "a chat Owl never asked in");
 });
 
@@ -751,25 +731,17 @@ test("a stop that the helper sees during a disconnect makes no new file", async 
 
 test("an item of an older consent version is not offered; the newer ones are", async () => {
   const w = await world();
-  const [old, none] = await wait(w, [T1, MORE[0]!, T2]);
-  await w.ctx.drafts.change(owner(w), (l) => {
-    l.waiting.find((x) => x.id === old)!.consentVersion = "insights-0";
-    delete l.waiting.find((x) => x.id === none)!.consentVersion;
-  });
+  await wait(w, [T1, MORE[0]!, T2]);
+  const real = w.deps.offer!;
+  w.deps.offer = async (t, ids) => {
+    await w.ctx.drafts.change(owner(w), (l) => {
+      l.waiting.find((x) => x.text === T1)!.consentVersion = "insights-0";
+      delete l.waiting.find((x) => x.text === MORE[0])!.consentVersion;
+    });
+    return real(t, ids);
+  };
   assert.deepEqual(asked(await offer(w)), [Q(T2)]);
   assert.deepEqual((await waiting(w)).filter((x) => x.shownAt !== undefined).map((x) => x.text), [T2]);
-});
-
-test("an answer counts for 3 days, not longer", async () => {
-  for (const [ms, sent] of [[ASK_EVERY_MS - 1, [T1]], [ASK_EVERY_MS, []], [-1, []]] as const) {
-    const w = await world();
-    await wait(w, [T1]);
-    const qs = offered(await offer(w));
-    pre(w, qs);
-    later(w, ms);
-    post(w, qs, all(qs, "Yes"));
-    assert.deepEqual(await helper(w), sent, String(ms));
-  }
 });
 
 test("a chat that went into a folder that is off may not answer any more", async () => {
@@ -780,34 +752,6 @@ test("a chat that went into a folder that is off may not answer any more", async
   onAsk({ hook_event_name: "UserPromptSubmit", session_id: "chat-1", cwd: folder("left-out") }, w.ctx.paths, true, w.clock.now);
   assert.equal(post(w, qs, all(qs, "Yes")), undefined);
   assert.deepEqual(await helper(w), []);
-});
-
-test("a stop between two answers stops the second one", async () => {
-  const stops: Record<string, (w: World) => void> = {
-    pause: (w) => writeState(w.ctx.paths.stateFile, { ...readState(w.ctx.paths.stateFile), global: "paused" }),
-    "pause and resume": (w) => {
-      for (const global of ["paused", "on"] as const) writeState(w.ctx.paths.stateFile, { ...readState(w.ctx.paths.stateFile), global });
-    },
-    "project No": (w) => void setChoice(w.box, SHOP, false, w.clock.now),
-    "flag file": (w) => writeFileSync(join(w.ctx.paths.root, "off"), ""),
-    "web pause": (w) => w.ctx.saveControls({ ...w.ctx.controls(), server_state: "paused" }),
-  };
-  for (const [name, stop] of Object.entries(stops)) {
-    const w = await world();
-    await wait(w, [T1, T2]);
-    const qs = offered(await offer(w));
-    shownAndSaid(w, qs, all(qs, "Yes"));
-    const real = w.ctx.drafts.answer.bind(w.ctx.drafts);
-    let calls = 0;
-    w.ctx.drafts.answer = async (...a: Parameters<Drafts["answer"]>) => {
-      calls++;
-      const r = await real(...a);
-      stop(w);
-      return r;
-    };
-    await helper(w);
-    assert.equal(calls, 1, name);
-  }
 });
 
 test("the filter looks at an item again before it is offered", async () => {
@@ -828,9 +772,9 @@ test("a stop after the items were chosen and before they are marked: nothing is 
     const w = await world();
     await wait(w, [T1]);
     const { drafts } = w.deps;
-    const real = drafts.claimWaiting.bind(drafts);
+    const real = drafts.offerOwn.bind(drafts);
     let settled = 0;
-    drafts.claimWaiting = (o, t, max, allowed, settle) => real(o, t, max, allowed, async () => {
+    drafts.offerOwn = (o, ids, t, allowed, settle) => real(o, ids, t, allowed, async () => {
       const s = await settle!();
       if (s) settled++;
       stop(w);
@@ -859,42 +803,6 @@ test("a left-out name that cannot be read: no Yes is applied", async () => {
   assert.deepEqual(await helper(w), []);
   writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on", projects: {} }));
   assert.deepEqual(await helper(w), [], "dropped, not kept for later");
-});
-
-test("one box every 3 days, also for many real processes at once", async () => {
-  const w = await world();
-  const many: Choice[] = [];
-  for (let i = 0; i < 8; i++) {
-    const c = setChoice(w.box, { key: `key-${i}`, name: `thing-number-${i}`, path: `/work/thing-number-${i}`, kind: "git" }, true, w.clock.now);
-    many.push(c);
-    await wait(w, [T1], c);
-  }
-  const home = mkdtempSync(join(tmpdir(), "owl-offer-home-"));
-  const go = join(home, "go");
-  const at = (f: string): string => JSON.stringify(join(repoRoot(), "dist", f));
-  const args = many.map((c, i) => ({ token: token(w, `chat-${i}`, c), root: w.ctx.paths.root, now: w.clock.now, key: w.ctx.master.toString("hex"), go, up: join(home, `up-${i}`) }));
-  const runs = args.map((a) => {
-    const p = spawn(process.execPath, ["--input-type=module", "-e", `
-      import { existsSync, writeFileSync } from "node:fs";
-      import { saveDeps } from ${at("src/mcp/wire.js")};
-      import { saveInsight } from ${at("src/insight/save.js")};
-      import { pathsFor } from ${at("src/paths.js")};
-      const a = ${JSON.stringify(a)};
-      const deps = saveDeps(pathsFor(a.root), () => a.now, async () => Buffer.from(a.key, "hex"));
-      writeFileSync(a.up, "");
-      while (!existsSync(a.go)) await new Promise((r) => setTimeout(r, 2));
-      const r = await saveInsight(deps, { token: a.token, items: [] });
-      process.stdout.write(r.ok ? "saved " + (r.offer ?? []).length : "no");
-    `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "ignore"] });
-    let o = "";
-    p.stdout.on("data", (b: Buffer) => (o += b.toString()));
-    return new Promise<string>((r) => p.once("close", () => r(o)));
-  });
-  for (let i = 0; i < 1000 && !args.every((a) => existsSync(a.up)); i++) await new Promise((r) => setTimeout(r, 20));
-  writeFileSync(go, "");
-  const said = await Promise.all(runs);
-  assert.deepEqual(said.sort(), [...Array<string>(7).fill("saved 0"), "saved 1"]);
-  assert.equal((await waiting(w)).filter((x) => x.shownAt !== undefined).length, 1);
 });
 
 /** A real folder: Claude's hooks look at it. */

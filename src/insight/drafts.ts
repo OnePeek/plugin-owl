@@ -99,7 +99,7 @@ export class Drafts {
       const settled = await settle();
       if (!settled) return [];
       const bound = boundTo({ root: dirname(this.dir) });
-      const current = (w: WaitingItem): boolean => !bound || w.consentVersion === undefined || w.consentVersion === bound.consentVersion;
+      const current = (w: WaitingItem): boolean => !bound || w.consentVersion === bound.consentVersion;
       const show = c.waiting.filter((w) => ids.includes(w.id) && w.shownAt === undefined && current(w) && allowed(w));
       onCommit(() => settled.last(show));
       for (const w of show) w.shownAt = now;

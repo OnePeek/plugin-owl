@@ -118,8 +118,10 @@ export function itemsShown(box: Box, sessionId: string, ev: Record<string, unkno
   if (!b) return undefined;
   const input = ev["tool_input"];
   if (exact(box, b, input) && !prefilled(input)) {
-    box.create(shownRel(b), { call: callId(ev) });
-    return undefined;
+    // drawn once: the same call may run its hook again, another call would get an answer that counts for nothing
+    if (box.create(shownRel(b), { call: callId(ev) })) return undefined;
+    const first = box.read<{ call: string }>(shownRel(b))?.call;
+    return first === undefined || first === callId(ev) ? undefined : "deny";
   }
   const mine = inputQuestions(input).some((q) => isOwl(q) || b.hashes.includes(hashOf(box, wording(q) ?? "")));
   return mine ? "deny" : undefined;

@@ -9,7 +9,7 @@ import type { Controls } from "../cli/ctx.js";
 import { Box, boundTo, readJson, readState, writeJsonPrivate } from "../state/store.js";
 import { envOff, isOff } from "../state/off.js";
 import { reviewWaits } from "../ask/items.js";
-import { REASONS, type Reason } from "../send/contract.js";
+import { REASONS, type Reason } from "../reasons.js";
 import { failing } from "./history.js";
 
 export type DeviceState = "active" | "paused" | "off_some_projects" | "waiting_review" | "not_sending";
