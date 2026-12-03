@@ -9,7 +9,7 @@ import { repoRoot } from "../helpers/paths.js";
 
 const bytes = readFileSync(join(repoRoot(), "tests/fixtures/ai_plugin_v3_text_vectors.json"));
 /** The backend pins the same value (connector_sync_pipeline/tests/test_v3_vectors.py). */
-const SHA256 = "ae3ed9509659b7757fe0b689a586cdd386f195b6aeec0700ef30de0885d9615d";
+const SHA256 = "d8c3daffaacd00d65774768006e6b0bda773f58614d69653bae006cc2d43d966";
 const V = JSON.parse(bytes.toString("utf8")) as Record<string, Record<string, never>[]>;
 const D = JSON.parse(readFileSync(join(repoRoot(), "tests/fixtures/ai_plugin_v3_device_vectors.json"), "utf8")) as Record<string, Record<string, never>[]>;
 
