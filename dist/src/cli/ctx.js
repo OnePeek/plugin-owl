@@ -3,20 +3,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { buildInfo } from "../config.js";
-import { ACCOUNT, openMasterKey } from "../keystore/os.js";
+import { keyAccount, openMasterKey } from "../keystore/os.js";
 import { readVault, writeVault } from "../keystore/vault.js";
 import { defaultPaths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL } from "../adapters/types.js";
 import { generateSoftwareKey, softwareSigner } from "../sign/keys.js";
+import { Drafts } from "../insight/drafts.js";
 import { Spool } from "../spool/index.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
-import { realSummariser } from "../summarise/run.js";
-/** The key entry of one tool's install. */
-export function keyAccount(tool) {
-    return tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`;
-}
+export { keyAccount };
 export class ToolNotShipped extends Error {
 }
 export async function openCtx(over = {}) {
@@ -33,10 +30,10 @@ export async function openCtx(over = {}) {
         keyStoreName: store.name,
         masterStore: store,
         spool: new Spool(paths.spoolFile, key),
+        drafts: new Drafts(join(paths.root, "insight"), async () => key),
         info: over.info ?? buildInfo(),
         now: over.now ?? Date.now,
         ...(over.fetchImpl ? { fetchImpl: over.fetchImpl } : {}),
-        summariser: over.summariser ?? realSummariser(paths.workDir),
         tool,
         adapter,
         toolHome: over.toolHome ?? adapter.defaultHome(pickEnv(TOOL_HOME_ENV)),

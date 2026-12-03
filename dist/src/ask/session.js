@@ -1,0 +1,104 @@
+// What Owl notes about one chat, from its own hook events only: the folders it visited, when, and finished turns.
+// One small file or one appended line per fact, so parallel hooks of a chat need no lock.
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { offNow, visitAllowed } from "../project/choices.js";
+const DAY_MS = 86_400_000;
+const KEEP_MS = 30 * DAY_MS;
+const MODEL = /^[A-Za-z0-9._:-]{1,64}$/;
+export const sessionDir = (box, sessionId) => `sessions/${box.name(`chat:${sessionId}`)}`;
+/** `p` undefined: the home folder or an unclear one, which is off; the chat stays marked. */
+export function noteVisit(box, sessionId, p, places) {
+    const dir = sessionDir(box, sessionId);
+    if (!p)
+        box.create(`${dir}/off`, {});
+    else
+        box.create(visitName(box, dir, p, places), { key: p.key, path: p.path, places });
+}
+const visitName = (box, dir, p, places) => `${dir}/v-${box.name(JSON.stringify([p.key, ...places]))}`;
+/**
+ * For a prompt, and while Owl is quiet: no folder is saved (AIP-C4). A folder that is off leaves only the mark that the chat
+ * is silent. An allowed one leaves what is off right now; anything turned off later could be that folder, so it silences too.
+ */
+export function notePassing(box, sessionId, p, places) {
+    const dir = sessionDir(box, sessionId);
+    if (p && existsSync(box.path(visitName(box, dir, p, places))))
+        return; // noted before, by another event
+    if (!p || !visitAllowed(box, { key: p.key, path: p.path, places }))
+        return void box.create(`${dir}/off`, {});
+    const off = offNow(box);
+    box.create(`${dir}/p-${box.name(JSON.stringify(off))}`, off);
+}
+/** Times and turns: only for a chat in an included project. */
+export function noteTime(box, sessionId, now, turn, model) {
+    const dir = sessionDir(box, sessionId);
+    mkdirSync(box.path(dir), { recursive: true, mode: 0o700 });
+    appendFileSync(box.path(`${dir}/times`), `${turn ? "t" : "e"} ${now}\n`, { mode: 0o600 });
+    if (typeof model === "string" && MODEL.test(model))
+        box.write(`${dir}/model`, model);
+}
+/** False when any folder the chat visited is off. */
+export function chatAllowed(box, sessionId) {
+    const dir = sessionDir(box, sessionId);
+    const names = box.list(dir);
+    if (names.includes("off"))
+        return false;
+    const now = offNow(box);
+    return names.every((n) => {
+        if (n.startsWith("p-")) {
+            const then = box.read(`${dir}/${n}`);
+            return then !== undefined && now.every((x) => then.includes(x));
+        }
+        if (!n.startsWith("v-"))
+            return true;
+        const v = box.read(`${dir}/${n}`);
+        return v !== undefined && visitAllowed(box, v);
+    });
+}
+/** `session_ref` of the contract: random, never the tool's own id. */
+export function chatRef(box, sessionId) {
+    const rel = `${sessionDir(box, sessionId)}/ref`;
+    box.create(rel, randomUUID());
+    return box.read(rel) ?? randomUUID();
+}
+export function facts(box, sessionId, from, to) {
+    const dir = sessionDir(box, sessionId);
+    let lines;
+    try {
+        lines = readFileSync(box.path(`${dir}/times`), "utf8").split("\n");
+    }
+    catch {
+        return undefined;
+    }
+    const at = lines.map((l) => ({ turn: l.startsWith("t "), ms: Number(l.slice(2)) })).filter((x) => x.ms > 0 && x.ms >= from && x.ms <= to);
+    if (at.length === 0)
+        return undefined;
+    const ms = at.map((x) => x.ms);
+    const model = box.read(`${dir}/model`);
+    const iso = (n) => new Date(n).toISOString();
+    return { started_at_device: iso(Math.min(...ms)), ended_at_device: iso(Math.max(...ms)), turn_count: at.filter((x) => x.turn).length, ...(model ? { model_id: model } : {}) };
+}
+/** Times not needed any more go, once a day. Where a chat was stays until disconnect: a chat can open again at any time. */
+export function sweepChats(box, now) {
+    const last = box.path("swept");
+    try {
+        if (now - statSync(last).mtimeMs < DAY_MS)
+            return;
+    }
+    catch {
+        // never swept
+    }
+    box.write("swept", {});
+    for (const n of box.list("sessions")) {
+        const dir = box.path(`sessions/${n}`);
+        try {
+            if (now - statSync(join(dir, "times")).mtimeMs > KEEP_MS)
+                for (const f of ["times", "model"])
+                    rmSync(join(dir, f), { force: true });
+        }
+        catch {
+            // no times
+        }
+    }
+}

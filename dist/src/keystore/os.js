@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEYSTORE_ENV, pickEnv } from "../state/env.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
+import { DEFAULT_TOOL } from "../adapters/types.js";
 export class KeyStoreUnavailable extends Error {
     store;
     constructor(store) {
@@ -30,6 +31,10 @@ export const realExec = (cmd, args, stdin) => new Promise((resolve) => {
 const SERVICE = "onepeek-worklog";
 /** The key entry of the default tool's install. Every other install has its own entry (`master-key-<tool>`, AIP-J1). */
 export const ACCOUNT = "master-key";
+/** The key entry of one tool's install: the helper and the save tool open the same one. */
+export function keyAccount(tool) {
+    return tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`;
+}
 const hex32 = (s) => (/^[0-9a-f]{64}$/.test(s.trim()) ? Buffer.from(s.trim(), "hex") : undefined);
 const found = (b) => (b ? { kind: "found", key: b } : { kind: "error" });
 /** What a delete did, from its own result and from reading the key again. */
@@ -152,6 +157,15 @@ function hasState(root) {
  * `account` names the key entry on macOS and Linux: one per install, so one tool's uninstall never removes another tool's
  * key (decision 196, AIP-J1). Windows DPAPI and the user-only file already live under the install's own root.
  */
+/** The key this computer chose at its first use. Never makes one: without a recorded store it throws. */
+export async function readMasterKey(root, platform = process.platform, exec = realExec, account = ACCOUNT) {
+    const { store } = readJson(join(root, "keystore.json"), {});
+    const s = [osStore(root, platform, exec, account), platform === "win32" ? undefined : fileStore(root)].find((x) => x !== undefined && x.name === store);
+    const r = await s?.read();
+    if (r?.kind !== "found")
+        throw new KeyStoreUnavailable(store ?? "none");
+    return r.key;
+}
 export async function openMasterKey(root, platform = process.platform, exec = realExec, account = ACCOUNT) {
     const recordFile = join(root, "keystore.json");
     const recorded = readJson(recordFile, {}).store;

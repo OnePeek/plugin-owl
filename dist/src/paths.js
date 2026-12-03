@@ -16,6 +16,7 @@ export function pathsFor(root, sharedOffFile = join(root, "off")) {
         workDir: join(root, "work"),
         keyStoreFile: join(root, "keystore.json"),
         askedFile: join(root, "asked"),
+        connectingDir: join(root, "connecting"),
         disconnectedFile: join(root, "disconnected"),
         removingFile: join(root, "removing"),
         sharedOffFile,

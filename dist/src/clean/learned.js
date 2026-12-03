@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { remoteNames } from "../usage/git.js";
 import { readJson } from "../state/store.js";
 // Words that name a folder in almost every project; replacing them would only damage the text.
 const GENERIC = new Set(["src", "source", "lib", "libs", "app", "apps", "test", "tests", "docs", "doc", "build", "dist", "bin", "scripts", "config", "configs", "public", "static", "assets", "node_modules", "vendor", "web", "api", "server", "client", "backend", "frontend", "packages", "package", "main", "core", "utils", "tools", "infra", "data", "examples", "example", "hooks", "skills", "types", "models", "services", "components", "pages", "tmp", "temp", "work", "code", "project", "repo", "home", "users", "user"]);
@@ -11,8 +10,6 @@ function usable(n) {
 export async function learnNames(cwd, blocklist) {
     const found = new Set();
     if (cwd !== "") {
-        for (const n of await remoteNames(cwd))
-            found.add(n);
         try {
             const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8"));
             if (typeof pkg.name === "string")

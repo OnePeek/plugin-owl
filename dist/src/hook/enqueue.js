@@ -1,9 +1,8 @@
-// The one hook entry (LLD §5.2, rules B1, C1). It only appends one line to a local queue file and, on a closing event,
-// starts the helper detached. When the tool is not connected it starts sign-in once (AIP-C3); a prompt event does only
-// that: its text is dropped (AIP-C4). It never reads the transcript, never touches the network or a model, never prints on
-// failure, and ALWAYS exits 0 so it can never break the person's session. Imports are builtin and tiny on purpose
-// (latency budget: p95 under 50 ms added).
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// The one hook entry. Before sign-in it writes only what Connect needs: the "asked" marker (AIP-C3). After sign-in it notes
+// folder, event and time, shows the project question and asks (ask.ts); it starts the helper detached. It drops the
+// prompt text (AIP-C4), never opens a session log, never touches the network or a model, never prints on failure, and
+// ALWAYS exits 0 so it can never break the person's session. Imports are builtin and tiny (latency budget: p95 under 50 ms).
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,10 +12,16 @@ import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL, isToolId } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
 import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../state/env.js";
-import { captureAllowed, projectKey, readState, writeState } from "../state/store.js";
+import { hasOldFiles } from "../state/old.js";
+import { onAsk } from "./ask.js";
+import { folderOff } from "../project/choices.js";
+import { placesOf } from "../project/key.js";
+import { readJson, readState, savedState, takeConnected } from "../state/store.js";
+import { reportDue } from "../status/report.js";
 const CLOSING = new Set(["start", "compact", "end"]);
-export const NOTICE = "OnePeek work log is on: it counts your AI-assisted activity and, only if you said yes at connect, sends short cleaned summaries after a 2 minute hold. " +
-    "Pause with /onepeek-pause, stop with /onepeek-off, see pending items with /onepeek-preview.";
+const BOX_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
+/** A person sits at this chat: the same signs as for opening the browser, without the need for a desktop. */
+const attended = () => interactive(undefined, "darwin");
 /** AIP-C3: the one line shown when the browser is about to open. */
 export const OPENED = "OnePeek Owl is opening your browser so you can connect. If no page opens, or to do it later, run /onepeek-connect.";
 /** Starts a Node script on its own, with only the named environment; the hook never waits for it. */
@@ -55,6 +60,24 @@ function connectOnce(home, adapter, cliJs, canOpen) {
     detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
     return true;
 }
+/**
+ * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the status
+ * changed or is 15 minutes old. Local files only; never fails the hook.
+ */
+function helperDue(home, retry) {
+    if (!existsSync(home.vaultFile))
+        return false;
+    try {
+        const c = readJson(home.controlsFile, {});
+        const now = Date.now();
+        if (retry && (c.failures ?? 0) > 0 && !c.blocked && (c.next_attempt_at ?? 0) <= now)
+            return true;
+        return reportDue(home, c, now);
+    }
+    catch {
+        return false;
+    }
+}
 function readStdin() {
     try {
         return readFileSync(0, "utf8").slice(0, 262144);
@@ -71,8 +94,8 @@ export function toolAdapter(argv) {
     const id = flag.slice("--tool=".length);
     return isToolId(id) ? adapterFor(id) : undefined;
 }
-export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter = adapterFor(DEFAULT_TOOL), canOpen = interactive(), toolHome = adapter?.defaultHome(pickEnv(TOOL_HOME_ENV)) ?? "") {
-    if (!adapter)
+export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter = adapterFor(DEFAULT_TOOL), canOpen = interactive(), toolHome = adapter?.defaultHome(pickEnv(TOOL_HOME_ENV)) ?? "", canAsk = attended()) {
+    if (!adapter?.on)
         return undefined;
     let ev;
     try {
@@ -83,42 +106,40 @@ export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new 
     }
     if (!ev || typeof ev !== "object" || Array.isArray(ev))
         return undefined;
+    if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
+        const said = adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome) ? onAsk(ev, home, canAsk) : undefined;
+        if (said?.helper || helperDue(home, false))
+            detach(helperJs, adapter, DRAIN_ENV);
+        const { helper: _, ...out } = said ?? {};
+        return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
+    }
     const hook = adapter.hookInput(ev); // drops every field but these (AIP-J5)
     if (!hook)
         return undefined;
-    const { event: name, sessionId: sid, cwd, transcriptPath: transcript } = hook;
-    if (isOff(home))
+    const { event: name, cwd } = hook;
+    const { global } = (existsSync(home.vaultFile) ? readState : savedState)(home.stateFile); // before sign-in there is nothing that could run
+    if (isOff(home) || global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
+        if (adapter.id === DEFAULT_TOOL && existsSync(home.vaultFile))
+            onAsk(ev, home, false); // off or paused, everywhere or here: only notes that keep this chat silent
+        if (CLOSING.has(name) && hasOldFiles(home))
+            detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
+        else if (!disconnected(home, adapter, toolHome) && helperDue(home, false))
+            detach(helperJs, adapter, DRAIN_ENV); // signs nothing: only says "paused"
         return undefined;
-    const state = readState(home.stateFile);
-    if (!captureAllowed(state, projectKey(cwd)))
-        return undefined;
+    }
     if (disconnected(home, adapter, toolHome))
         return undefined;
     const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
-    const say = (lines) => (lines.length > 0 ? JSON.stringify({ systemMessage: lines.join("\n") }) : undefined);
-    if (name === "prompt")
-        return say(opened ? [OPENED] : []); // never queued (AIP-C4)
-    mkdirSync(home.queueDir, { recursive: true, mode: 0o700 });
-    const file = join(home.queueDir, `${sid}.jsonl`);
-    appendFileSync(file, JSON.stringify({ e: name, ts: Date.now(), cwd, tp: transcript, ...(hook.model ? { m: hook.model } : {}) }) + "\n", { mode: 0o600 });
-    chmodSync(file, 0o600);
-    if (existsSync(home.disconnectedFile)) {
-        rmSync(home.queueDir, { recursive: true, force: true }); // `uninstall` ran since the check above and may have missed this line
-        return undefined;
-    }
-    if (CLOSING.has(name)) {
+    // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
+    if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true)))
         detach(helperJs, adapter, DRAIN_ENV);
-    }
-    if (name === "start" && !state.notice_shown) {
-        state.notice_shown = true;
-        writeState(home.stateFile, state);
-        if (existsSync(home.disconnectedFile)) {
-            rmSync(home.stateFile, { force: true }); // as for the queue line above
-            return undefined;
-        }
-        return say(opened ? [NOTICE, OPENED] : [NOTICE]);
-    }
-    return say(opened ? [OPENED] : []);
+    const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
+    // after Connect, the next message shows the one line (decision 621)
+    const line = name === "prompt" && existsSync(home.vaultFile) ? takeConnected(home.root) : undefined;
+    if (!opened && !out && !line)
+        return undefined;
+    const said = opened ? OPENED : line && out?.systemMessage ? `${line}. ${out.systemMessage}` : (line ?? out?.systemMessage);
+    return JSON.stringify({ ...out, ...(said ? { systemMessage: said } : {}) });
 }
 function main() {
     if (process.env["ONEPEEK_WORKLOG_INTERNAL"] === "1")

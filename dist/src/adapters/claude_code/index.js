@@ -1,15 +1,12 @@
-// The Claude Code adapter: its hooks (the onepeek-owl plug-in's hooks/hooks.json, or the user-level settings.json that setup
-// writes when that plug-in is not enabled), its transcript under the projects folder, and the
-// headless summary run (AIP-J7: `claude -p` with tools turned off). Claude Code gives every usage field.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, join, sep } from "node:path";
+// The Claude Code adapter: its hook input, and where its settings and plug-in list are. It never opens a session log.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { matcherGroups } from "../hookfiles.js";
-import { parseTranscript } from "./transcript.js";
-const MAX_LOG = 50 * 1024 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const EVENTS = { SessionStart: "start", Stop: "turn", PreCompact: "compact", SessionEnd: "end", UserPromptSubmit: "prompt" };
 export const claudeCode = {
     id: "claude_code",
+    on: true,
     hookInput(ev) {
         const event = typeof ev["hook_event_name"] === "string" ? EVENTS[ev["hook_event_name"]] : undefined;
         const sid = typeof ev["session_id"] === "string" ? ev["session_id"] : "";
@@ -19,28 +16,9 @@ export const claudeCode = {
             event,
             sessionId: sid,
             cwd: typeof ev["cwd"] === "string" ? ev["cwd"].slice(0, 1024) : "",
-            transcriptPath: typeof ev["transcript_path"] === "string" ? ev["transcript_path"].slice(0, 2048) : "",
         };
     },
     defaultHome: (env) => env["CLAUDE_CONFIG_DIR"] || join(env["HOME"] ?? "", ".claude"),
-    /** Only `<session_id>.jsonl` inside Claude Code's own projects folder (as Claude Code names it), at most 50 MB. */
-    logAllowed(path, toolHome, sessionId) {
-        try {
-            if (!path.endsWith(".jsonl") || basename(path) !== `${sessionId}.jsonl`)
-                return false;
-            const real = realpathSync(path);
-            const root = realpathSync(join(toolHome, "projects")) + sep;
-            return real.startsWith(root) && statSync(real).size <= MAX_LOG;
-        }
-        catch {
-            return false;
-        }
-    },
-    locateLog: () => undefined, // the hook always names the transcript
-    parse: (raw) => ({ ok: true, parsed: parseTranscript(raw) }),
-    sessionEndHook: true,
-    writesSummary: true,
-    testedOnRealLogs: true,
     autoConnect: { installedAt: (toolHome) => pluginInstalledAt(join(toolHome, "plugins", "installed_plugins.json")) },
     hookFile: {
         path: (toolHome) => join(toolHome, "settings.json"),

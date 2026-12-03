@@ -2,6 +2,9 @@
 // tried (WRK 38): a refusal ends the attempt.
 import { dpopProof } from "../sign/keys.js";
 import { reasonOf } from "./contract.js";
+/** Sending was no longer allowed right before a request: that request was not made. */
+export class NotNow extends Error {
+}
 export class Api {
     base;
     signer;
@@ -27,6 +30,8 @@ export class Api {
             headers["Content-Type"] = "application/x-www-form-urlencoded";
             body = new URLSearchParams(o.form).toString();
         }
+        if (o.may && !o.may())
+            throw new NotNow();
         const res = await this.fetchImpl(url, { method, headers, ...(body !== undefined ? { body } : {}), redirect: "error", signal: AbortSignal.timeout(20_000) });
         const n = res.headers.get("DPoP-Nonce");
         if (n)

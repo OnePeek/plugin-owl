@@ -4,7 +4,7 @@
 // project-level or managed hook file, and never a file it cannot read as JSON. It names no tool: the adapters do.
 import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { adapterFor, shippedTools } from "../adapters/index.js";
+import { adapterFor, toolsOn } from "../adapters/index.js";
 import { TOOL_NAMES } from "../adapters/types.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 function readList(file) {
@@ -34,7 +34,7 @@ function writeDoc(file, doc) {
 export function install(o) {
     let list = readList(o.listFile);
     const done = [];
-    for (const tool of shippedTools()) {
+    for (const tool of toolsOn()) {
         if (o.only !== undefined && tool !== o.only)
             continue;
         const a = adapterFor(tool);
@@ -77,8 +77,6 @@ export function install(o) {
         o.out(`${TOOL_NAMES[tool]}: wrote ${file}`);
         if (hf.trustHint)
             o.out(`  ${hf.trustHint}`);
-        if (!a.testedOnRealLogs)
-            o.out(`  Not yet tested on real ${TOOL_NAMES[tool]} sessions: a session OnePeek Owl cannot read is sent as a held gap, with no numbers.`);
     }
     if (done.length === 0)
         o.out("No hook file was written.");

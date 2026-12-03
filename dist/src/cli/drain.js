@@ -1,8 +1,10 @@
-// The background drain, started detached by the hook when a session starts, compacts or ends. Its only argument is
-// `--tool=<id>` (which install to drain); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
+// The background drain, started detached by the hook when a session starts, compacts or ends. Its only arguments
+// are `--tool=<id>` (which install) and `--wipe-only` (paused or off: only wipe what 0.1.0 left, send nothing); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
 import { isMain } from "../entry.js";
 import { existsSync } from "node:fs";
 import { defaultPaths } from "../paths.js";
+import { migrate, wipeOldFiles } from "../state/migrate.js";
+import { hasOldFiles } from "../state/old.js";
 import { openCtx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { drain } from "./engine.js";
@@ -14,11 +16,22 @@ async function main() {
     if (!adapter)
         return;
     const paths = defaultPaths(adapter.id);
-    if (!existsSync(paths.vaultFile))
-        return; // never connected: nothing to build, and no key store is touched
+    if (!adapter.on)
+        return;
+    if (!existsSync(paths.vaultFile)) {
+        // never connected: no key store is touched; only what 0.1.0 left here is wiped
+        if (hasOldFiles(paths))
+            await withLock(paths.lockFile, () => wipeOldFiles(paths));
+        return;
+    }
     // looked at again under the lock: an `uninstall` in between would make openCtx mint a new key
-    const r = await withLock(paths.lockFile, () => (existsSync(paths.vaultFile) ? openCtx({ tool: adapter.id }) : undefined), 120_000);
-    if (r.ok && r.value)
+    const r = await withLock(paths.lockFile, async () => {
+        const ctx = existsSync(paths.vaultFile) ? await openCtx({ tool: adapter.id }) : undefined;
+        if (ctx)
+            migrate(paths, ctx.spool);
+        return ctx;
+    }, 120_000);
+    if (r.ok && r.value && !process.argv.includes("--wipe-only"))
         await drain(r.value);
 }
 if (isMain(import.meta.url)) {

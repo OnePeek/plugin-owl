@@ -1,7 +1,7 @@
-// The ten commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
+// The commands of AIP-B2. None takes insight text or numbers. The only values a command reads from the person are a
 // scope flag (`--here`, meaning "this project"). The terminal asks nothing: the summaries answer is given on the web page (decision 198).
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { authorizeUrl, newPkce, randomPort } from "../auth/pkce.js";
 import { firstBadSeq } from "../sign/chain.js";
@@ -9,14 +9,20 @@ import { createInstallSigner, thumbprint } from "../sign/keys.js";
 import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback } from "../send/loopback.js";
-import { projectKey, readJson, readState, writeState } from "../state/store.js";
+import { recallHere, setHere } from "../project/choices.js";
+import { placesOf } from "../project/key.js";
+import { beginStart, boundTo, changeState, dropConnected, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
+import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount } from "./ctx.js";
 import { readStored } from "../keystore/os.js";
+import { dropUnsent } from "../state/migrate.js";
+import { removeDir } from "../state/remove.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES } from "../adapters/types.js";
+import { computeStatus } from "../status/report.js";
 /** A generic label from the OS and the tool only, `<OS> - <Tool>` (AIP-J1); the machine host name is never sent (rule E1). */
 export function deviceLabel(os = osPlatform(), tool = DEFAULT_TOOL) {
     return `${os === "darwin" ? "macOS" : os === "win32" ? "Windows" : "Linux"} - ${TOOL_NAMES[tool]}`;
@@ -30,42 +36,209 @@ export function shownEmail(v) {
     return typeof v === "string" && v.length <= 254 && EMAIL_SHAPE.test(v) ? v : undefined;
 }
 const EMAIL_SHAPE = /^[A-Za-z0-9.!#$%&'*+=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/;
-export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "preview", "discard", "verify", "uninstall"];
+export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "choices", "verify", "uninstall"];
 const WHY = {
     sign_in: "sign-in did not finish",
     registration: "OnePeek could not register this device",
     install_limit: "already connected on 3 computers",
     timeout: "the request timed out",
 };
+/** Opaque: only a plain, short value is taken. */
+const ACCOUNT_REF = /^[A-Za-z0-9._:-]{1,128}$/;
+const NO_ACCOUNT = "OnePeek did not say which account this is, so nothing was connected";
+const ALREADY = "already connected (run connect with --reset to replace it)";
+const ATTEMPT = /^[0-9a-f-]{36}$/;
+const ASK = ".ask";
+const ANSWER_EVERY_MS = 100;
+/** 30 looks, 100 ms apart (looks, not clock time: a laptop that slept has not given the run time to answer). */
+const ASK_LOOKS = 30;
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const ENDED = ".ended";
+/** Why a run ended without an install, for a connect that waited for it: only one of our own fixed phrases is shown. */
+const REASONS_SHOWN = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out", "OnePeek did not say which account this is, so nothing was connected"];
+function tellWaiting(paths, attempt, r) {
+    if (r.ok || !r.why || !REASONS_SHOWN.includes(r.why))
+        return;
+    try {
+        if (readFileSync(paths.askedFile, "utf8") === attempt)
+            writeFileSync(join(paths.connectingDir, `${attempt}${ENDED}`), r.why, { mode: 0o600 });
+    }
+    catch {
+        // a disconnect removed the folder: the other connect says only that this one did not finish
+    }
+}
+function endedWhy(paths, attempt) {
+    try {
+        const why = readFileSync(join(paths.connectingDir, `${attempt}${ENDED}`), "utf8");
+        return REASONS_SHOWN.includes(why) ? why : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+/**
+ * A connect run that waits for the browser: one file named after its attempt, holding only its page's URL. Another connect
+ * puts a question file next to it, and the run takes it away: only a live process whose own listener can still end in an
+ * install does that, so a killed run, a reused pid or another program on its port never counts. Nothing touches the
+ * loopback, so its one callback is never used up. Called with the lock held; `close` touches only this run's own files.
+ */
+function announce(paths, attempt, url, listen) {
+    const file = join(paths.connectingDir, attempt);
+    removeDir(paths.connectingDir); // a dead run's, or the one --reset replaces
+    mkdirSync(paths.connectingDir, { recursive: true, mode: 0o700 });
+    writeFileSync(file, url, { mode: 0o600 });
+    const asks = () => {
+        try {
+            return readdirSync(paths.connectingDir).filter((n) => n.startsWith(`${attempt}.`) && n.endsWith(ASK));
+        }
+        catch {
+            return []; // a disconnect removed the folder
+        }
+    };
+    let ended;
+    const clear = () => {
+        for (const n of asks())
+            rmSync(join(paths.connectingDir, n), { force: true });
+    };
+    const waiting = listen();
+    const answering = setInterval(() => {
+        if (ended?.expired())
+            close(); // the browser was sent to the timeout page: nothing is saved any more
+        else if (existsSync(file))
+            clear();
+    }, ANSWER_EVERY_MS);
+    const onSignal = (sig) => {
+        close();
+        process.kill(process.pid, sig);
+    };
+    const close = () => {
+        clearInterval(answering);
+        for (const s of SIGNALS)
+            process.off(s, onSignal);
+        rmSync(file, { force: true }); // first: a question taken away without its run's file is no answer
+        clear();
+    };
+    for (const s of SIGNALS)
+        process.once(s, onSignal);
+    void waiting.then((cb) => {
+        ended = cb;
+        if (!cb.code)
+            close(); // cancelled, timed out or never listened
+    });
+    return { waiting, close };
+}
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+/** True when the run of this attempt is alive and can still end in an install (see announce). */
+async function stillWaiting(paths, attempt) {
+    const file = join(paths.connectingDir, attempt);
+    if (!existsSync(file))
+        return false;
+    const ask = join(paths.connectingDir, `${attempt}.${randomUUID()}${ASK}`);
+    try {
+        writeFileSync(ask, "", { flag: "wx", mode: 0o600 });
+    }
+    catch {
+        return false; // the run or a disconnect removed the folder
+    }
+    try {
+        for (let n = 0; n < ASK_LOOKS; n++) {
+            await pause(ANSWER_EVERY_MS);
+            if (!existsSync(file))
+                return false;
+            if (!existsSync(ask))
+                return existsSync(file);
+        }
+        return false;
+    }
+    finally {
+        rmSync(ask, { force: true });
+    }
+}
+/** The page of the run that holds the current attempt, when that run is proven alive. Called with the lock held. */
+async function openPage(ctx) {
+    const { askedFile, connectingDir } = ctx.paths;
+    try {
+        const attempt = readFileSync(askedFile, "utf8");
+        if (!ATTEMPT.test(attempt))
+            return undefined;
+        const url = readFileSync(join(connectingDir, attempt), "utf8");
+        // printed later: only a plain address of this build's own sign-in page, never terminal escapes
+        if (!url.startsWith(`${ctx.info.apiBase}${PATHS.authorize}?`) || !/^[\x21-\x7e]+$/.test(url))
+            return undefined;
+        return (await stillWaiting(ctx.paths, attempt)) ? { attempt, url } : undefined;
+    }
+    catch {
+        return undefined; // no attempt, or no run waits
+    }
+}
+/** Another connect's page is open: no second one. Waits until that run has ended and says how. */
+async function joinOpenPage(ctx, out, page) {
+    out.line(`The connect page for ${TOOL_NAMES[ctx.tool]} is already open in your browser. If you closed it, open it again: ${page.url}`);
+    while (await stillWaiting(ctx.paths, page.attempt))
+        await pause(300);
+    const v = ctx.vault();
+    if (!v.install) {
+        // the run's file goes just before its reason is written
+        let why = endedWhy(ctx.paths, page.attempt);
+        for (let n = 0; n < 5 && why === undefined; n++) {
+            await pause(ANSWER_EVERY_MS);
+            why = endedWhy(ctx.paths, page.attempt);
+        }
+        return { ok: false, tool: ctx.tool, why: `${why ?? "the open page did not finish connecting"}; try /onepeek-connect again` };
+    }
+    const email = shownEmail(v.account_email);
+    return { ok: true, tool: ctx.tool, ...(email ? { email } : {}) };
+}
 /**
  * Connects one tool (UC-PLG-001 steps 2 to 6). The terminal asks nothing (decision 198): the summaries answer is given on
  * the "Connect this device?" page and comes back as `summaries_consent` in the install registration answer. Prints nothing
- * itself except the URL when no browser can be opened; the caller prints the one result line.
+ * itself except the URL when no browser can be opened or another connect's page is already open; the caller prints the one result line.
  */
 export async function connect(ctx, out, o = {}) {
     const tool = ctx.tool;
-    const fail = (why, extra = {}) => ({ ok: false, tool, why, ...extra });
+    const fail = (why) => ({ ok: false, tool, why });
     if (ctx.vault().install && !o.reset)
-        return fail("already connected (run connect with --reset to replace it)");
-    // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
-    // run's own id: a newer connect replaces it and `uninstall` deletes it, and then this run may no longer save anything.
-    const attempt = randomUUID();
-    const begun = await withLock(ctx.paths.lockFile, () => {
-        if (ctx.vault().install && !o.reset)
-            return false; // another connect has finished meanwhile
-        writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
-        return true;
-    }, 20_000);
-    if (!begun.ok)
-        return fail("the helper is busy; try again in a moment");
-    if (!begun.value)
-        return fail("already connected (run connect with --reset to replace it)");
-    const prior = ctx.vault().install?.install_id;
+        return fail(ALREADY);
     const { signer, software } = await createInstallSigner();
     const pkce = newPkce();
     const port = o.port ?? randomPort();
     const url = authorizeUrl(ctx.info.apiBase, PATHS.authorize, { clientId: CLIENT_ID, scope: SCOPE, port, pkce, jkt: thumbprint(signer.publicJwk), deviceLabel: deviceLabel(osPlatform(), tool), tool });
-    const waiting = waitForCallback(port, pkce.state, { webBase: ctx.info.webBase, tag: { tool, ...(o.next ? { next: o.next } : {}) }, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.holdMs !== undefined ? { holdMs: o.holdMs } : {}) });
+    // The marker means "asked": however this run ends, the hook never opens the page by itself again (AIP-C3). It holds this
+    // run's own id: a newer run replaces it (--reset, or this one is gone) and `uninstall` deletes it, and then this run may
+    // no longer save anything. The lock is held until this run listens, so of two connects at once the second finds the first.
+    const attempt = randomUUID();
+    const begun = await withLock(ctx.paths.lockFile, async () => {
+        if (!o.reset) {
+            const page = await openPage(ctx);
+            if (page)
+                return { page };
+            if (ctx.vault().install)
+                return {}; // another connect has finished meanwhile
+        }
+        writeFileSync(ctx.paths.askedFile, attempt, { mode: 0o600 });
+        return { run: announce(ctx.paths, attempt, url, () => waitForCallback(port, pkce.state, { webBase: ctx.info.webBase, tag: { tool, ...(o.next ? { next: o.next } : {}) }, ...(o.timeoutMs !== undefined ? { timeoutMs: o.timeoutMs } : {}), ...(o.holdMs !== undefined ? { holdMs: o.holdMs } : {}) })) };
+    }, 20_000);
+    if (!begun.ok)
+        return fail("the helper is busy; try again in a moment");
+    if (begun.value.page)
+        return joinOpenPage(ctx, out, begun.value.page);
+    if (!begun.value.run)
+        return fail(ALREADY);
+    const { waiting, close } = begun.value.run;
+    try {
+        const r = await signIn(ctx, out, o, { attempt, signer, software, pkce, port, url, waiting });
+        tellWaiting(ctx.paths, attempt, r); // before the run's own file goes
+        return r;
+    }
+    finally {
+        close();
+    }
+}
+/** One run whose listener is up: opens its page, waits for the browser, then registers and saves the install. */
+async function signIn(ctx, out, o, { attempt, signer, software, pkce, port, url, waiting }) {
+    const tool = ctx.tool;
+    const fail = (why, extra = {}) => ({ ok: false, tool, why, ...extra });
+    const prior = ctx.vault().install?.install_id;
     const opened = await (o.openUrl ?? openBrowser)(url);
     if (opened === false)
         out.line(`Open this page in your browser to connect ${TOOL_NAMES[tool]}: ${url}`);
@@ -120,11 +293,15 @@ export async function connect(ctx, out, o = {}) {
         await drop(WHY.timeout);
         return fail(WHY.timeout);
     }
+    const accountId = typeof rb.account_ref === "string" && ACCOUNT_REF.test(rb.account_ref) ? rb.account_ref : undefined;
+    if (accountId === undefined) {
+        await drop(NO_ACCOUNT);
+        page({ result: "failed", reason: "registration" });
+        return fail(NO_ACCOUNT);
+    }
     if (!software)
         throw new Error("hardware keys need the platform helper");
     const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
-    // AIP-C1: the stored answer from the page is the device's control; anything but an explicit true is no
-    const summaries = rb.summaries_consent === true;
     const saved = await withLock(ctx.paths.lockFile, async () => {
         // the cap is checked again here, after the lock wait: past it, nothing is saved; once claimed, the cap cannot fire
         if (!existsSync(ctx.paths.askedFile) || readFileSync(ctx.paths.askedFile, "utf8") !== attempt)
@@ -135,6 +312,22 @@ export async function connect(ctx, out, o = {}) {
             return "stale";
         if (!cb.claim())
             return false;
+        // nothing made under another install or account may ever be sent under this one; an account we cannot name counts as other
+        const old = boundTo(ctx.paths);
+        const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email) || (old !== undefined && old.accountId !== accountId);
+        const left = ctx.controls().purge ?? [];
+        const paused = !other && ctx.vault().install !== undefined && lacksRunFile(ctx.paths); // signing in again lifts no pause
+        if (old)
+            deleteLater(ctx, old, other ? "other_account" : "disconnected"); // first: after a crash below, its owner may not be known any more
+        dropUnsent(ctx.paths, ctx.spool, other);
+        if (o.reset)
+            ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
+        const start = paused ? undefined : beginStart(ctx.paths); // before anything is saved; a stop from here on wins
+        // quiet while the new install is saved; the same account keeps its choices
+        if (other)
+            wipeAsk(ctx.paths);
+        else if (old)
+            writeBinding(ctx.paths, { ...old, consent: false });
         ctx.saveVault({
             install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
             refresh_token: tb.refresh_token,
@@ -143,8 +336,29 @@ export async function connect(ctx, out, o = {}) {
             ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
             ...(email ? { account_email: email } : {}),
         });
-        ctx.saveControls({ summaries_consent: summaries });
+        ctx.saveControls(left.length > 0 ? { purge: left } : {});
+        if (!(await purge(ctx)))
+            out.line(NOT_DELETED);
+        // no version from the server: nothing is asked or sent until it says one
+        writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
         rmSync(ctx.paths.disconnectedFile, { force: true });
+        try {
+            noteConnected(ctx.paths.root, email);
+        }
+        catch {
+            // only the line is lost
+        }
+        try {
+            if (savedOn(ctx.paths))
+                start?.finish();
+            else
+                start?.cancel(); // a saved pause or off: only a resume makes the file
+        }
+        catch {
+            // told below
+        }
+        if (lacksRunFile(ctx.paths) || loadState(ctx.paths.stateFile).bad)
+            out.line(PAUSED);
         return true;
     }, 20_000);
     if (saved.ok && saved.value === "stale") {
@@ -181,16 +395,42 @@ export function resultLine(rs) {
     const head = `${email ? `Connected as ${email}` : "Connected to your OnePeek account"}. Logging is on for ${list(on.map((r) => TOOL_NAMES[r.tool]))}`;
     return off.length ? `${head}; not connected: ${list(off)}.` : `${head}.`;
 }
+const BAD_MODES = "Owl's saved modes cannot be read, so it is paused everywhere and nothing is asked or sent.";
+/** Pauses of single folders were lost with the damaged file. */
+const STILL_STOPPED = "Owl's saved modes were damaged, so it no longer knows which folders you paused or turned off with --here. Every folder stays paused until you run /onepeek-resume --here in it.";
+const PAUSED = "Owl is paused everywhere, so nothing is asked or sent. To start it, run /onepeek-resume.";
 export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
+/** A command that needs a sign-in, typed before one: says so; makes no key and no file. Returns the exit code. */
+export function notConnected(cmd, paths, out) {
+    if (cmd === "status") {
+        out.line("Not connected: run /onepeek-connect.");
+        out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : savedState(paths.stateFile).global}.`);
+        if (loadState(paths.stateFile).bad)
+            out.line(`${BAD_MODES} After you connect, run /onepeek-resume.`);
+        return 0;
+    }
+    if (cmd === "verify") {
+        out.line("Not connected: nothing to verify.");
+        return 0;
+    }
+    out.line("Not connected: nothing is recorded or sent, and nothing was changed. Run /onepeek-connect first; to turn everything off before that, set ONEPEEK_WORKLOG=off.");
+    return 1;
+}
 export function status(ctx, out) {
     const v = ctx.vault();
     const c = ctx.controls();
     const st = readState(ctx.paths.stateFile);
+    const overrides = Object.keys(st.projects).filter((k) => k !== REST).length;
     const items = ctx.spool.items();
     const count = (s) => items.filter((i) => i.state === s).length;
     out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
-    out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${Object.keys(st.projects).length ? `, ${Object.keys(st.projects).length} project override(s)` : ""}.`);
-    out.line(`Summaries: ${c.summaries_consent === true ? "yes (you agreed on the OnePeek page)" : "no (numbers only)"}.`);
+    out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${overrides > 0 ? `, ${overrides} project override(s)` : ""}.`);
+    if (v.install && lacksRunFile(ctx.paths))
+        out.line(PAUSED);
+    if (loadState(ctx.paths.stateFile).bad)
+        out.line(`${BAD_MODES} To repair them, run /onepeek-resume.`);
+    else if (st.projects[REST])
+        out.line(STILL_STOPPED);
     const hint = ctx.adapter.hookFile?.trustHint;
     if (hint)
         out.line(`Hooks: ${hint}`);
@@ -200,82 +440,170 @@ export function status(ctx, out) {
     if (c.server_state === "paused")
         out.line("Paused from the web app: nothing is sent until you resume there.");
     if (c.blocked === "revoked")
-        out.line("This device was revoked. Nothing is sent. Run /onepeek-connect to connect again.");
+        out.line("This device was revoked. Nothing is sent. Run connect with --reset to connect again.");
     else if (c.blocked === "expired")
-        out.line("This device's key expired. Run /onepeek-connect to connect again.");
+        out.line("This device's key expired. Run connect with --reset to connect again.");
     else if (c.blocked === "reconnect")
-        out.line("Sign-in expired. Run /onepeek-connect to reconnect.");
+        out.line("Sign-in expired. Run connect with --reset to connect again.");
     else if (c.blocked === "needs_reset")
         out.line("The server and this device disagree about the record chain. Run connect with --reset.");
     else if (c.blocked === "scope")
         out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
     else if (c.blocked === "bug")
         out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
-    if (c.last_error && !c.blocked)
-        out.line(`Last problem: ${c.last_error} (will retry).`);
+    if (c.purge?.length || ordersWait(ctx.paths))
+        out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
+    const now = computeStatus(ctx.paths, c, ctx.now());
+    if (now.reason === "sends_failing")
+        out.line(`Not sending: sends failing: ${now.last_error ?? "unavailable"}.${c.blocked ? "" : " Owl tries again on its own."}`);
+    else if (now.reason === "plugin_outdated")
+        out.line("Not sending: plug-in out of date: update it.");
+    else if (now.reason === "insights_off")
+        out.line("Not sending: insights are off.");
+    else if (now.state === "waiting_review")
+        out.line("Waiting for your review: a review box is open.");
+    const history = c.history ?? [];
+    if (history.length > 0) {
+        out.line(`Failures (last ${history.length}, newest first):`);
+        for (const f of [...history].reverse())
+            out.line(`  ${new Date(f.at).toISOString()}  ${f.code}`);
+    }
     if (c.build_status && c.build_status !== "ok" && c.build_status !== "active")
         out.line(`Plug-in version notice: ${c.build_status}.`);
 }
-export function setMode(ctx, out, mode, cwd) {
-    const st = readState(ctx.paths.stateFile);
-    if (cwd !== undefined) {
-        if (mode === "on")
-            delete st.projects[projectKey(cwd)];
-        else
-            st.projects[projectKey(cwd)] = mode;
-    }
-    else {
-        st.global = mode;
-    }
+/** A resume is `start`ed by its caller, and finished here: last, so a stop that came meanwhile wins. */
+export function setMode(ctx, out, mode, cwd, start) {
     const was = existsSync(ctx.paths.disconnectedFile);
-    writeState(ctx.paths.stateFile, st);
-    if (!was && existsSync(ctx.paths.disconnectedFile))
-        rmSync(ctx.paths.stateFile, { force: true }); // `uninstall` ran meanwhile
-    out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
-}
-export function preview(ctx, out) {
-    const pending = ctx.spool.items().filter((i) => i.state === "pending" || i.state === "discard" || i.state === "held" || (i.state === "signed" && !i.receipt));
-    if (pending.length === 0)
-        out.line("Nothing is waiting to be sent.");
-    for (const it of pending) {
-        const d = it.draft;
-        const wait = Math.max(0, Math.ceil((it.eligibleAt - ctx.now()) / 60_000));
-        out.line(`- ${it.state === "discard" ? "discarded (a content-free entry will be sent)" : it.state === "held" ? `held (${it.reason ?? "cleaner_hit"}): only a content-free entry will be sent` : it.state === "signed" ? "being sent (retrying after a network error)" : wait > 0 ? `sends in ${wait} min` : "sends at the next send"}`);
-        if (d && it.state !== "discard" && it.state !== "held") {
-            const na = (v) => (v === undefined ? "n/a" : String(v)); // left out by the tool, never 0 (AIP-J3)
-            out.line(`  numbers: ${d.usage.active_seconds}s active, ${d.usage.prompt_count} prompts, ${na(d.usage.turn_count)} turns, +${na(d.usage.ai_lines_added)}/-${na(d.usage.ai_lines_removed)} lines, ${d.commits.length} commits`);
-            if (d.insight) {
-                out.line(`  summary: ${d.insight.summary}`);
-                out.line(`  type: ${d.insight.task_type}; skills: ${d.insight.skills.join(", ")}`);
-                for (const x of d.insight.decisions)
-                    out.line(`  decision: ${x}`);
-            }
+    let unknown = false;
+    try {
+        changeState(ctx.paths.stateFile, (st) => {
+            unknown = st.projects[REST] !== undefined;
+            if (unknown)
+                recallHere(ctx.paths, st);
+            if (cwd !== undefined)
+                setHere(ctx.paths, st, cwd, mode);
             else
-                out.line("  no summary text");
-        }
+                st.global = mode;
+        });
+        if (start && readState(ctx.paths.stateFile).global !== "on")
+            dropOpen(ctx.paths.root); // what was asked before the stop is void
+        start?.finish();
     }
+    finally {
+        // also when a disconnect took the lock away
+        if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile))
+            wipeAsk(ctx.paths); // not even a saved name stays
+    }
+    if (!was && existsSync(ctx.paths.disconnectedFile))
+        dropModes(ctx.paths.stateFile); // `uninstall` ran meanwhile
+    out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
+    if (unknown && mode === "on")
+        out.line(STILL_STOPPED);
+    if (cwd !== undefined && mode === "on" && lacksRunFile(ctx.paths))
+        out.line(PAUSED);
+}
+const NOT_SAVED = "Owl could not save your order to delete the work that waits on this computer.";
+function modeIsSet(paths, mode, cwd) {
+    const { global, projects } = readState(paths.stateFile);
+    return cwd === undefined ? global === mode : placesOf(cwd).every((p) => modeOf(projects, projectKey(p)) === mode);
+}
+/** A stop of one folder that paused everything is given again before the resume, or the folder would be on after it. */
+const again = (cwd, global) => (cwd !== undefined && global !== "on" ? "run the command again, then /onepeek-resume" : "run the command again");
+/** A mode command that broke off: what counts now, on the disk, decides what is said. */
+function modeFailed(paths, saved, mode, cwd) {
+    const { global } = readState(paths.stateFile);
+    const who = cwd === undefined ? "Capture" : "This project";
+    const now = modeIsSet(paths, mode, cwd) ? `${who} is ${mode}, but Owl could not finish the change.` : "Owl could not save the new mode, so it did not change.";
+    const all = mode === "on" ? "" : global !== "on" ? ` Owl is ${global} everywhere, so nothing is sent.` : saved && modeIsSet(paths, mode, cwd) ? "" : " Owl could not be paused everywhere either, so work can still be sent.";
+    return `${saved ? "" : `${NOT_SAVED} `}${now}${all}${saved ? " What waits is still deleted." : ""} Free some space and ${again(cwd, global)}.`;
 }
 /**
- * DISCARD (AIP-B5, D12): every unsent draft becomes a content-free `discarded` chain entry: drafts in the hold window,
- * drafts held back while capture is paused or off, and drafts the cleaner held. Drafts are unsigned until the real send,
- * so nothing that is waiting can escape a discard.
+ * The person's command, without the file lock and without the key: the order to delete is saved, then the new mode counts.
+ * False: that could not be done. Then nothing is sent: a resume is refused, and any other command leaves Owl not on.
  */
-export async function discard(ctx, out) {
-    const r = await withLock(ctx.paths.lockFile, () => {
-        let n = 0;
-        for (const it of ctx.spool.items())
-            if (it.draft && (it.state === "pending" || it.state === "held")) {
-                ctx.spool.append({ t: "discard", id: it.id, at: ctx.now() });
-                n++;
-            }
-        return n;
-    }, 10_000);
-    if (!r.ok) {
-        out.line("The helper is busy; try again in a moment.");
-        return 0;
+export function orderMode(paths, out, mode, cwd) {
+    if (mode === "on" && cwd === undefined)
+        return resume(paths, out);
+    if (cwd === undefined)
+        stopAll(paths); // first: it needs no room on the disk
+    let saved = true;
+    const save = () => {
+        const order = orderFor(paths, mode, cwd);
+        try {
+            if (order)
+                saveOrder(paths, order);
+        }
+        catch {
+            saved = false;
+        }
+    };
+    save();
+    if (mode === "on" && !saved) {
+        out.line(`${NOT_SAVED} ${NOTHING_CHANGED}`);
+        return false;
     }
-    out.line(r.value === 0 ? "Nothing pending to discard." : `Discarded ${r.value} pending record(s). Only a content-free entry will be sent, so the gap stays visible.`);
-    return r.value;
+    try {
+        setMode({ paths }, out, mode, cwd);
+        // again: a helper may have carried the first one out before the mode changed, and a save may have come in between
+        if (mode !== "on")
+            save();
+        if (!saved && readState(paths.stateFile).global === "on" && !stopAll(paths))
+            setMode({ paths }, out, "paused", undefined);
+    }
+    catch {
+        if (mode !== "on" && readState(paths.stateFile).global === "on" && !(saved && modeIsSet(paths, mode, cwd)))
+            stopAll(paths);
+        out.line(modeFailed(paths, saved, mode, cwd));
+        return false;
+    }
+    finally {
+        endIfDisconnected(paths);
+    }
+    if (!saved) {
+        const { global } = readState(paths.stateFile);
+        out.line(`${NOT_SAVED} It is still here, so nothing is sent while Owl is ${global}${cwd === undefined ? "" : " everywhere"}. Free some space and ${again(cwd, global)}.`);
+    }
+    return saved;
+}
+const NOTHING_CHANGED = "So nothing was changed: Owl stays paused or off and nothing is sent. Run the command again.";
+/** The end of a pause or an off: the order first, then the mode, and last the file that lets Owl run. */
+function resume(paths, out) {
+    const was = readState(paths.stateFile).global;
+    let start;
+    let saved = false;
+    try {
+        start = beginStart(paths);
+        const order = orderFor(paths, "on", undefined);
+        if (order)
+            saveOrder(paths, order);
+        saved = true;
+        setMode({ paths }, out, "on", undefined, start);
+    }
+    catch {
+        const { global } = readState(paths.stateFile);
+        const now = global === "on" ? "Owl was on and stays on." : `Owl stays ${global}, so nothing is asked or sent.`;
+        const why = saved ? "Owl could not be started: the disk is full, its folder cannot be written, or you paused it meanwhile." : `${was === "on" ? "Owl could not save this." : NOT_SAVED}`;
+        out.line(`${why} ${now} Free some space and run the command again.`);
+        return false;
+    }
+    finally {
+        start?.cancel();
+        endIfDisconnected(paths);
+    }
+    return true;
+}
+/** Carries the order out. False: not now; the helper does it before anything is sent. After a resume it is only tried. */
+export async function finishMode(ctx, out, mode, waitMs = 20_000) {
+    if (!ordersWait(ctx.paths))
+        return true;
+    const r = await withLock(ctx.paths.lockFile, () => purge(ctx), mode === "on" ? 0 : waitMs);
+    if (mode === "on" || (r.ok && r.value))
+        return true;
+    out.line(NOT_DELETED);
+    return false;
+}
+export async function changeMode(ctx, out, mode, cwd, waitMs) {
+    return orderMode(ctx.paths, out, mode, cwd) && finishMode(ctx, out, mode, waitMs);
 }
 export function verify(ctx, out) {
     const v = ctx.vault();
@@ -284,13 +612,15 @@ export function verify(ctx, out) {
         out.line("Not connected: nothing to verify.");
         return true;
     }
-    const { firstBadLine } = ctx.spool.events();
+    const { events, firstBadLine: unread } = ctx.spool.events();
+    const gone = events.find((e) => e.t === "damaged");
+    const firstBadLine = gone?.t === "damaged" ? gone.line : unread;
     if (firstBadLine !== undefined) {
         out.line(`Spool entry ${firstBadLine + 1} failed to open: the file was edited, removed or reordered.`);
         return false;
     }
     const chain = ctx.spool.chain(v.install.install_id);
-    const bad = firstBadSeq(chain, signer.publicJwk);
+    const bad = firstBadSeq(chain, signer.publicJwk, ctx.spool.stored(v.install.install_id));
     if (bad !== undefined) {
         out.line(`The chain breaks at seq ${bad}.`);
         return false;
@@ -303,6 +633,7 @@ const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.
 /** UC-PLG-005: the key could not be reached or deleted, so nothing was changed. */
 export const keyStoreMessage = (store) => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
 const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and run /onepeek-disconnect again to finish.";
+const UNFINISHED_WORK = "The key is deleted, but work that waits on this computer could not be deleted now. Run /onepeek-disconnect again to finish.";
 /** For a disconnect that had to wait for another one. */
 const ENDED_BY_OTHER = `Another disconnect was running and has finished. ${GONE}`;
 const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Run /onepeek-disconnect again.";
@@ -313,15 +644,25 @@ export const NOT_REVOKED = "The earlier sign-in could not be revoked from this c
  * plug-in that is still enabled records nothing and opens nothing. The record of the key store goes last (a command starting
  * in between must not record a store whose key is gone), then the marker that says the cleanup is unfinished.
  */
-function wipe(paths, now) {
+async function wipe(paths, now) {
     writeFileSync(paths.disconnectedFile, String(now), { mode: 0o600 });
-    for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile])
+    try {
+        await deleteForDisconnect(paths);
+    }
+    catch {
+        return false; // the marker stays: the next disconnect or connect finishes it
+    }
+    for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.askedFile])
         rmSync(f, { force: true });
-    for (const d of [paths.queueDir, paths.policyDir, paths.workDir, dirname(paths.spoolFile)])
-        rmSync(d, { recursive: true, force: true });
+    dropConnected(paths.root);
+    dropModes(paths.stateFile);
+    for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)])
+        removeDir(d);
+    dropOrders(paths); // all work is gone
     rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
     rmSync(paths.keyStoreFile, { force: true });
     rmSync(paths.removingFile, { force: true });
+    return true;
 }
 /** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
 export async function uninstall(ctx, out) {
@@ -346,8 +687,7 @@ export async function uninstall(ctx, out) {
             const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl);
             await api.call("POST", PATHS.revoke, { form: { token: refresh_token, token_type_hint: "refresh_token", client_id: CLIENT_ID } }).catch(() => undefined);
         }
-        wipe(paths, ctx.now());
-        return GONE;
+        return (await wipe(paths, ctx.now())) ? GONE : UNFINISHED_WORK;
     }, 20_000);
     const said = r.ok ? r.value : BUSY;
     out.line(said);
@@ -381,7 +721,8 @@ export async function finishCleanup(o, out, disconnecting = false) {
             return { done: false, said: keyStoreMessage(readJson(paths.keyStoreFile, {}).store ?? "unknown store") };
         if (!marked)
             return { done: true, said: ENDED_BY_OTHER };
-        wipe(paths, (o.now ?? Date.now)());
+        if (!(await wipe(paths, (o.now ?? Date.now)())))
+            return { done: false, said: UNFINISHED_WORK };
         return { done: true, said: GONE, unrevoked };
     }, 20_000);
     const end = r.ok ? r.value : { done: false, said: BUSY };
@@ -390,5 +731,19 @@ export async function finishCleanup(o, out, disconnecting = false) {
     if (end?.unrevoked)
         out.line(NOT_REVOKED);
     return end?.done ?? false;
+}
+/** Never connected: no key, no sign-in and no record of a key store. A disconnect then must not make a key. */
+export async function neverConnected(o) {
+    const { paths } = o;
+    if ([paths.vaultFile, paths.spoolFile, paths.keyStoreFile, paths.removingFile].some((f) => existsSync(f)))
+        return false;
+    return (await readStored(paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "missing";
+}
+/** A disconnect before any connect: what is here goes, and hooks stay quiet after it. */
+export async function disconnectUnconnected(o, out) {
+    const r = await withLock(o.paths.lockFile, async () => ((await neverConnected(o)) ? ((await wipe(o.paths, (o.now ?? Date.now)())) ? GONE : UNFINISHED_WORK) : BUSY), 20_000);
+    const said = r.ok ? r.value : BUSY;
+    out.line(said);
+    return said === GONE;
 }
 export { accessToken };

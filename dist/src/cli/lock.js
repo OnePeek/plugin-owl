@@ -9,7 +9,8 @@ import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 const STALE_MS = 15 * 60_000;
-const BREAKER_STALE_MS = 10_000;
+/** How long a breaker that died mid-break still counts. Who waits for a lock must wait longer. */
+export const BREAKER_STALE_MS = 10_000;
 function alive(pid) {
     try {
         process.kill(pid, 0);

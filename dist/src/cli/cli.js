@@ -1,22 +1,29 @@
 #!/usr/bin/env node
-// `owl <command>` (package `@onepeek/owl`): `setup` plus the ten commands of AIP-B2 and nothing else. Argument parsing is
+// `owl <command>` (package `@onepeek/owl`): `setup` plus the commands of AIP-B2 and nothing else. Argument parsing is
 // deliberately tiny: a command name plus the flags `--here`, `--reset` and `--tool=<id>`. Anything else is refused, so no
-// content can be typed in. The terminal asks nothing and never reads stdin: the summaries answer is given on the OnePeek
+// content can be typed in. The terminal asks nothing and never reads stdin: the consent answer is given on the OnePeek
 // "Connect this device?" page in the browser (decision 198, AIP-C1).
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { cleanupPending, COMMANDS, connect, discard, finishCleanup, keyStoreMessage, preview, resultLine, setMode, status, uninstall, verify, UNFINISHED } from "./commands.js";
+import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, finishMode, neverConnected, keyStoreMessage, notConnected, orderMode, resultLine, status, uninstall, verify, UNFINISHED } from "./commands.js";
+import { withLock } from "./lock.js";
+import { choices } from "./choices.js";
+import { migrate, wipeOldFiles } from "../state/migrate.js";
+import { hasOldFiles } from "../state/old.js";
+import { ordersWait } from "../state/store.js";
+import { NOT_DELETED } from "./engine.js";
 import { openCtx, ToolNotShipped } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
-import { shippedTools } from "../adapters/index.js";
+import { adapterFor, shippedTools } from "../adapters/index.js";
 import { owlBase } from "../install/home.js";
 import { buildInfo } from "../config.js";
 import { defaultPaths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { DEFAULT_TOOL, isToolId, TOOL_NAMES } from "../adapters/types.js";
 import { KeyStoreUnavailable } from "../keystore/os.js";
+const MODES = { pause: "paused", resume: "on", on: "on", off: "off" };
 const FLAGS = new Set(["--here", "--reset"]);
 /** `--tool=<id>` picks which install a command acts on (decision 196: one install per tool); only a known id is taken. */
 export function parseTool(argv) {
@@ -69,21 +76,12 @@ export async function runCommand(ctx, argv, out, cwd) {
             status(ctx, out);
             return 0;
         case "pause":
-            setMode(ctx, out, "paused", a.here ? cwd : undefined);
-            return 0;
         case "resume":
         case "on":
-            setMode(ctx, out, "on", a.here ? cwd : undefined);
-            return 0;
         case "off":
-            setMode(ctx, out, "off", a.here ? cwd : undefined);
-            return 0;
-        case "preview":
-            preview(ctx, out);
-            return 0;
-        case "discard":
-            await discard(ctx, out);
-            return 0;
+            return (await changeMode(ctx, out, MODES[a.cmd], a.here ? cwd : undefined)) ? 0 : 1;
+        case "choices":
+            return (await choices(ctx, out, cwd)) ? 0 : 1;
         case "verify":
             return verify(ctx, out) ? 0 : 1;
         case "uninstall":
@@ -107,7 +105,14 @@ export function runSetup(out, only, reset = false) {
         owlBase: owlBase(),
         open: async (tool) => {
             await finishCleanup({ tool, paths: defaultPaths(tool) }, out);
-            return openCtx({ tool });
+            const r = await withLock(defaultPaths(tool).lockFile, async () => {
+                const c = await openCtx({ tool });
+                migrate(c.paths, c.spool);
+                return c;
+            });
+            if (!r.ok)
+                throw new Error("the helper is busy");
+            return r.value;
         },
         ...(only ? { only } : {}),
         ...(reset ? { reset } : {}),
@@ -125,13 +130,11 @@ export async function disconnect(only, out, o) {
     // only tools that were set up here; the default one always, so a first disconnect also works
     const here = (t) => existsSync(o.at(t).paths.root);
     const tools = only ? [only] : shippedTools().filter((t) => t === DEFAULT_TOOL || here(t));
-    // one that was never set up is opened last: opening it makes a key
-    tools.sort((a, b) => Number(existsSync(o.at(b).paths.keyStoreFile)) - Number(existsSync(o.at(a).paths.keyStoreFile)));
     const said = (tool) => (only ? out : { line: (s) => out.line(`${TOOL_NAMES[tool]}: ${s}`) });
     const opened = [];
     for (const tool of tools) {
         try {
-            opened.push((await cleanupPending(o.at(tool))) ? { tool } : { tool, ctx: await o.open(tool) });
+            opened.push((await neverConnected(o.at(tool))) ? { tool, unused: true } : (await cleanupPending(o.at(tool))) ? { tool } : { tool, ctx: await o.open(tool) });
         }
         catch (e) {
             if (!(e instanceof KeyStoreUnavailable))
@@ -141,8 +144,8 @@ export async function disconnect(only, out, o) {
         }
     }
     const done = [];
-    for (const { tool, ctx } of opened)
-        if (ctx ? await uninstall(ctx, said(tool)) : await finishCleanup(o.at(tool), said(tool), true))
+    for (const { tool, ctx, unused } of opened)
+        if (unused ? await disconnectUnconnected(o.at(tool), said(tool)) : ctx ? await uninstall(ctx, said(tool)) : await finishCleanup(o.at(tool), said(tool), true))
             done.push(tool);
     const all = done.length === opened.length;
     if (all && !only)
@@ -166,25 +169,70 @@ async function main() {
         return;
     }
     const a = parseArgs(argv);
-    if (!("error" in a) && a.cmd === "setup") {
+    if ("error" in a) {
+        out.line(a.error);
+        process.exitCode = 2;
+        return;
+    }
+    if (a.cmd === "setup") {
         process.exitCode = setupExit(await runSetup(out, tool, a.reset));
         return;
     }
+    if (a.cmd === "connect" && !adapterFor(tool ?? DEFAULT_TOOL)?.on)
+        throw new ToolNotShipped(tool);
     const at = (t) => ({ tool: t, paths: defaultPaths(t) });
-    if (!("error" in a) && a.cmd === "uninstall") {
+    if (a.cmd === "uninstall") {
         process.exitCode = await disconnect(tool, out, { open: (t) => openCtx({ tool: t }), at, unhook });
         return;
     }
     // said before the key is opened: after a cut-off disconnect there may be none
-    if (!("error" in a) && a.cmd === "status" && existsSync(at(tool ?? DEFAULT_TOOL).paths.removingFile)) {
+    if (a.cmd === "status" && existsSync(at(tool ?? DEFAULT_TOOL).paths.removingFile)) {
         out.line(UNFINISHED);
         return;
     }
+    if (a.cmd !== "connect" && !existsSync(at(tool ?? DEFAULT_TOOL).paths.vaultFile)) {
+        // before sign-in: no key and no file; only what 0.1.0 left here goes
+        const { paths } = at(tool ?? DEFAULT_TOOL);
+        if (!adapterFor(tool ?? DEFAULT_TOOL))
+            throw new ToolNotShipped(tool);
+        if (hasOldFiles(paths))
+            await withLock(paths.lockFile, () => wipeOldFiles(paths));
+        process.exitCode = notConnected(a.cmd, paths, out);
+        return;
+    }
     // a disconnect that was cut off is finished first
-    if (!("error" in a) && a.cmd === "connect")
+    if (a.cmd === "connect")
         await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
-    const ctx = await openCtx(tool !== undefined ? { tool } : {});
-    process.exitCode = await runCommand(ctx, argv, out, process.cwd());
+    const paths = at(tool ?? DEFAULT_TOOL).paths;
+    // opened under the lock: of two first commands at once only one makes the key
+    const open = () => withLock(paths.lockFile, async () => {
+        const c = await openCtx(tool !== undefined ? { tool } : {});
+        migrate(paths, c.spool);
+        return c;
+    }, 20_000);
+    if (a.cmd === "pause" || a.cmd === "resume" || a.cmd === "on" || a.cmd === "off") {
+        process.exitCode = await runMode(paths, out, MODES[a.cmd], a.here ? process.cwd() : undefined, open);
+        return;
+    }
+    const r = await open();
+    if (!r.ok) {
+        out.line("The helper is busy; try again in a moment.");
+        process.exitCode = 1;
+        return;
+    }
+    process.exitCode = await runCommand(r.value, argv, out, process.cwd());
+}
+/** The order and the mode are saved first: a busy helper or a locked key store can only delay the delete. */
+export async function runMode(paths, out, mode, cwd, open) {
+    if (!orderMode(paths, out, mode, cwd))
+        return 1;
+    if (mode === "on" || !ordersWait(paths))
+        return 0; // the helper carries an order out before it sends
+    const r = await open().catch(() => ({ ok: false }));
+    if (r.ok)
+        return (await finishMode(r.value, out, mode)) ? 0 : 1;
+    out.line(NOT_DELETED);
+    return 1;
 }
 if (isMain(import.meta.url)) {
     main().catch((e) => {
