@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { NO_V3_NAMES } from "../../src/clean/v3.js";
@@ -78,7 +78,36 @@ test("a listed, taken or answered draft of another owner is never given out", as
   await saveInsight(r, answer(A));
   const [d] = await r.drafts.list(OWNER);
   assert.equal(await r.drafts.take({ ...OWNER, accountId: "account-2" }, d!.id), null);
-  assert.deepEqual(await r.drafts.list(OWNER), [], "and it is deleted");
+  assert.equal((await r.drafts.list(OWNER)).length, 1, "and it stays: only a save that checked who is signed in deletes it");
+});
+
+test("a helper that still holds an old owner cannot delete the new account's drafts", async () => {
+  const next = { ...OWNER, accountId: "account-2" };
+  const r = rig();
+  r.signedIn.owner = next;
+  r.tokens.set(A, ticket(next));
+  await saveInsight(r, answer(A, { items: [{ topic: "skill", text: GOOD, ask_user: false }, doubt("Kept the queue small.")] }));
+  const kept = async (): Promise<string> => JSON.stringify(await r.drafts.list(next));
+  const before = await kept();
+  const { id } = JSON.parse(before)[0] as { id: string };
+  const each: Record<string, () => Promise<unknown>> = {
+    list: () => r.drafts.list(OWNER),
+    take: () => r.drafts.take(OWNER, id),
+    remove: () => r.drafts.remove(OWNER, id),
+    claim: () => r.drafts.claimWaiting(OWNER, T0, 4, () => true),
+    answer: () => r.drafts.answer(OWNER, id, true, T0, NO_V3_NAMES),
+    save: () => {
+      // it read the owner just before the account changed
+      let asked = 0;
+      r.tokens.set(B, ticket());
+      return saveInsight({ ...r, owner: async () => (asked++ === 0 ? OWNER : next) }, answer(B));
+    },
+  };
+  for (const [name, call] of Object.entries(each)) {
+    await call();
+    assert.equal(await kept(), before, name);
+  }
+  assert.equal((await r.drafts.claimWaiting(next, T0, 4, () => true)).length, 1);
 });
 
 test("take gives a draft once; remove deletes it", async () => {
@@ -275,6 +304,24 @@ test("drafts are sealed on disk, user-only, and a damaged or foreign file gives 
   assert.deepEqual(await new Drafts(r.dir, async () => Buffer.alloc(32, 9)).list(OWNER), []);
 });
 
+test("a drafts file that cannot be read is not empty: nothing is overwritten, and the token is kept", async () => {
+  const r = rig();
+  r.tokens.set(A, ticket());
+  await saveInsight(r, answer(A));
+  const file = join(r.dir, "drafts.enc");
+  renameSync(file, join(r.dir, "aside"));
+  symlinkSync("drafts.enc", file); // a link to itself: there, but every read fails
+  r.tokens.set(B, ticket());
+  assert.deepEqual(await saveInsight(r, answer(B)), { ok: false, why: "busy" });
+  assert.ok(lstatSync(file).isSymbolicLink(), "not overwritten");
+  await assert.rejects(r.drafts.list(OWNER));
+  await assert.rejects(r.drafts.claimWaiting(OWNER, T0, 4, () => true));
+  rmSync(file);
+  renameSync(join(r.dir, "aside"), file);
+  assert.equal((await saveInsight(r, answer(B))).ok, true);
+  assert.equal((await r.drafts.list(OWNER)).length, 2);
+});
+
 test("a key store that is closed saves nothing and says so", async () => {
   const r = rig();
   r.tokens.set(A, ticket());
@@ -290,4 +337,21 @@ test("what waits is bounded: past the limit a save is refused", async () => {
     last = await saveInsight(r, answer(A, { items }));
   }
   assert.deepEqual(last, { ok: false, why: "full" });
+});
+
+test("a full waiting list drops and counts only the doubtful items; the clean ones are saved", async () => {
+  const r = rig();
+  const items = Array.from({ length: 8 }, (_, i) => doubt(`Kept step ${i} small.`));
+  const clean = { topic: "highlight", text: GOOD, ask_user: false };
+  const save = (list: unknown[]) => {
+    r.tokens.set(A, ticket());
+    return saveInsight(r, answer(A, { items: list }));
+  };
+  for (let i = 0; i < 24; i++) await save(items);
+  await save(items.slice(0, 7)); // one place is left
+  assert.deepEqual(await save([clean, ...items.slice(0, 3)]), { ok: true, saved: 1, waiting: 1, left_out: 2 });
+  assert.deepEqual(await save([clean, ...items.slice(0, 3)]), { ok: true, saved: 1, waiting: 0, left_out: 3 });
+  assert.deepEqual((await r.drafts.list(OWNER)).map((d) => d.items.map((i) => i.text)), [[GOOD], [GOOD]]);
+  assert.equal((await r.drafts.claimWaiting(OWNER, T0, 999, () => true)).length, 200);
+  assert.deepEqual(await save(items), { ok: false, why: "full" }, "nothing clean to save");
 });

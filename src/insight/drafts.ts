@@ -1,8 +1,8 @@
 // Checked answers on this computer: the ready ones (for the helper to sign and send) and the ones that wait for the person's
 // own yes. One sealed file, written whole under one lock. Every entry belongs to one install of one account; an entry of any
-// other is deleted the moment the file is read. The lock is our own: the helper's may be held during a slow send.
+// other is never given out, and the next save that checked who is signed in deletes it. The lock is our own: the helper's may be held during a slow send.
 import { hkdfSync, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { screenV3, type V3Names } from "../clean/v3.js";
 import { withLock } from "../cli/lock.js";
@@ -35,22 +35,30 @@ export class Drafts {
     this.lockFile = join(dir, "lock");
   }
 
-  /** Reads, lets `fn` change the lists, and writes them back, all under the lock. If `fn` throws, nothing is written. */
-  async change<T>(owner: Owner, fn: (c: Change) => Promise<T> | T): Promise<T> {
+  /**
+   * Reads, lets `fn` change the owner's lists, and writes them back, all under the lock. If `fn` throws, nothing is written.
+   * Other owners' entries stay unless `fn` calls `dropOthers`. Only a caller that checked who is signed in under this lock may:
+   * one that still holds an old owner would delete the new account's work.
+   */
+  async change<T>(owner: Owner, fn: (c: Change, dropOthers: () => void) => Promise<T> | T): Promise<T> {
     return this.locked(async () => {
       const key = Buffer.from(hkdfSync("sha256", await this.key(), "", AAD, 32));
       const all = this.read(key);
-      const c: Change = { ready: all.ready.filter((d) => sameOwner(d, owner)), waiting: all.waiting.filter((w) => sameOwner(w, owner)) };
-      const before = JSON.stringify(all);
-      const value = await fn(c);
-      if (JSON.stringify(c) !== before) this.write(key, c);
+      const mine = (x: Owner): boolean => sameOwner(x, owner);
+      const c: Change = { ready: all.ready.filter(mine), waiting: all.waiting.filter(mine) };
+      let others: Change = { ready: all.ready.filter((d) => !mine(d)), waiting: all.waiting.filter((w) => !mine(w)) };
+      const whole = (): Change => ({ ready: [...others.ready, ...c.ready], waiting: [...others.waiting, ...c.waiting] });
+      const before = JSON.stringify(whole());
+      const value = await fn(c, () => (others = { ready: [], waiting: [] }));
+      const after = whole();
+      if (JSON.stringify(after) !== before) this.write(key, after);
       return value;
     });
   }
 
   /** The drafts that are ready to sign. Read one, put it in the spool under its id, then `remove` it: a crash between repeats the id. */
   async list(owner: Owner): Promise<ReadyDraft[]> {
-    return existsSync(this.file) ? this.change(owner, (c) => c.ready) : [];
+    return this.hasFile() ? this.change(owner, (c) => c.ready) : [];
   }
 
   /** Gives a draft once and deletes it. */
@@ -70,7 +78,7 @@ export class Drafts {
    * days. Items shown before and not answered are deleted: no answer is no.
    */
   async claimWaiting(owner: Owner, now: number, max: number, allowed: (projectId: string) => boolean): Promise<WaitingItem[]> {
-    if (!existsSync(this.file)) return [];
+    if (!this.hasFile()) return [];
     return this.change(owner, (c) => {
       const last = readJson<{ at?: number }>(this.shownFile, {}).at;
       if (last !== undefined && last > now) writeJsonPrivate(this.shownFile, { at: now }); // the clock was wrong: wait 3 days from here
@@ -129,10 +137,25 @@ export class Drafts {
     return r.value;
   }
 
-  /** What cannot be opened (damaged, or another key) is gone: nothing in it may be sent. */
+  /** False only when the file is truly missing; throws when that cannot be told. */
+  private hasFile(): boolean {
+    return statSync(this.file, { throwIfNoEntry: false }) !== undefined;
+  }
+
+  /**
+   * What cannot be opened (damaged, or another key) is gone: nothing in it may be sent. A file that is there but cannot be
+   * read now is not gone: this throws, so nothing is written over it.
+   */
   private read(key: Buffer): Change {
+    let raw: string;
     try {
-      const { v } = JSON.parse(readFileSync(this.file, "utf8")) as { v: string };
+      raw = readFileSync(this.file, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return { ready: [], waiting: [] };
+      throw e;
+    }
+    try {
+      const { v } = JSON.parse(raw) as { v: string };
       return JSON.parse(open(key, v, AAD).toString("utf8")) as Change;
     } catch {
       return { ready: [], waiting: [] };

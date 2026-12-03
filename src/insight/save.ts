@@ -6,7 +6,7 @@ import type { Drafts } from "./drafts.js";
 import { readForm } from "./form.js";
 import { sameOwner, type Owner, type TakeToken } from "./types.js";
 
-/** Past this, a new answer is refused: what waits on this computer stays small. */
+/** What waits on this computer stays small. Ready list full: a new answer is refused. Waiting list full: only doubtful items are dropped. */
 export const MAX_READY = 200;
 export const MAX_WAITING = 200;
 
@@ -30,23 +30,25 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
   try {
     const first = await d.owner();
     if (!first) return NO_TOKEN; // before sign-in nothing is written, not even the lock
-    return await d.drafts.change(first, async (c): Promise<SaveResult> => {
+    return await d.drafts.change(first, async (c, dropOthers): Promise<SaveResult> => {
       const now = d.now();
       const ticket = d.takeToken(form.token, now);
       if (!ticket || now >= ticket.expiresAt) return NO_TOKEN;
       // asked again now that the lock is held: a disconnect or a new account may have come in between
       const owner = await d.owner();
-      if (!owner || !sameOwner(owner, first) || !sameOwner(owner, ticket)) return NO_TOKEN;
+      if (!owner || !sameOwner(owner, first)) return NO_TOKEN;
+      dropOthers(); // this owner is the one signed in now
+      if (!sameOwner(owner, ticket)) return NO_TOKEN;
       const { allowed, names: known } = await d.project(ticket.projectId);
       if (!allowed) return NO_TOKEN;
       const names = { ...known, off: [...known.off, ...(ticket.offNames ?? [])] };
 
       const clean = form.items.filter((i) => screenV3(i.text, names) === null);
       const skills = form.skills.filter((s) => screenV3(s, names) === null);
-      const left_out = form.items.length - clean.length + form.skills.length - skills.length;
       const sure = clean.filter((i) => !i.ask_user);
-      const doubtful = clean.filter((i) => i.ask_user);
-      if (c.ready.length + Math.min(sure.length, 1) > MAX_READY || c.waiting.length + doubtful.length > MAX_WAITING) return { ok: false, why: "full" };
+      const doubtful = clean.filter((i) => i.ask_user).slice(0, Math.max(0, MAX_WAITING - c.waiting.length));
+      if (c.ready.length + Math.min(sure.length, 1) > MAX_READY || (clean.length > 0 && sure.length + doubtful.length === 0)) return { ok: false, why: "full" };
+      const left_out = form.items.length - sure.length - doubtful.length + form.skills.length - skills.length;
 
       const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts } = ticket;
       const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }) };
