@@ -83,7 +83,7 @@ async function device(...tools: ToolId[]): Promise<Device> {
   const listFile = join(home, ".onepeek", "worklog", "installed-hooks.json");
   const root = join(home, ".onepeek", "worklog");
   const at = (tool: ToolId): Leftover => ({ tool, paths: pathsFor(tool === CLAUDE ? root : join(root, "tools", tool)), platform: "darwin", exec: k.exec });
-  const open = (tool: ToolId): Promise<Ctx> => openCtx({ ...at(tool), fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.1.0" } });
+  const open = (tool: ToolId): Promise<Ctx> => openCtx({ ...at(tool), fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" } });
   const d: Device = {
     home, k, server, lines, at, open,
     connect: async (tool) => {
@@ -337,17 +337,17 @@ function disconnectsAt(paths: Paths, prop: keyof Paths): Paths {
 }
 
 test("a hook, or a pause, that overlaps a disconnect leaves nothing behind", async () => {
-  for (const [e, prop] of [["Stop", "queueDir"], ["SessionStart", "queueDir"], ["UserPromptSubmit", "vaultFile"]] as const) {
+  for (const [e, prop] of [["SessionStart", "vaultFile"], ["UserPromptSubmit", "vaultFile"]] as const) {
     const p = pathsFor(join(mkdtempSync(join(tmpdir(), "owl-late-")), "worklog"));
     mkdirSync(p.root, { recursive: true });
-    assert.equal(handle(ev(e), disconnectsAt(p, prop), "/nowhere/drain.js", undefined, e === "UserPromptSubmit"), undefined, e);
+    assert.equal(handle(ev(e), disconnectsAt(p, prop), "/nowhere/drain.js", undefined, true), undefined, e);
     assert.deepEqual(readdirSync(p.root), ["disconnected"], e);
   }
   const env = await makeEnv();
   const { paths } = env.ctx;
   let reads = 0;
   env.ctx.paths = new Proxy(paths, { get: (t, k) => {
-    if (k === "stateFile" && ++reads === 2) writeFileSync(t.disconnectedFile, "1"); // between its read and its write
+    if (k === "stateFile" && ++reads === 1) writeFileSync(t.disconnectedFile, "1"); // after it looked whether one had run, before its write
     return t[k as keyof Paths];
   } });
   setMode(env.ctx, { line: () => undefined }, "paused", undefined);

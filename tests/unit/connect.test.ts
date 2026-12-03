@@ -4,16 +4,12 @@ import assert from "node:assert/strict";
 import { hostname } from "node:os";
 import { test } from "node:test";
 import { connect, deviceLabel, resultLine, shownEmail, status, type ConnectResult } from "../../src/cli/commands.js";
-import { ingest, send } from "../../src/cli/engine.js";
 import { doneUrl, waitForCallback, type Callback } from "../../src/send/loopback.js";
 import { fakeBrowser, freePort, makeEnv, WEB } from "../helpers/env.js";
-import { sampleTranscript } from "../helpers/sample.js";
-
-const GOOD = JSON.stringify({ summary: "Found a race between cache invalidation and refill that served stale prices after bulk updates, and fixed it by versioning cache entries.", task_type: "bugfix", decisions: ["Chose versioned cache entries over a global lock because writes are rare and a lock blocked the nightly job."], skills: ["TypeScript", "cache invalidation"] });
 
 /** Drive connect with a fake browser that answers the loopback with `query` (state filled in). */
 async function run(query: (state: string) => string, o: { email?: string; consent?: boolean; holdMs?: number; installLimit?: boolean } = {}): Promise<{ r: ConnectResult; lines: string[]; urls: string[]; locations: string[]; env: Awaited<ReturnType<typeof makeEnv>> }> {
-  const env = await makeEnv({ connected: false, summariser: async () => GOOD });
+  const env = await makeEnv({ connected: false });
   if (o.email !== undefined) env.server.accountEmail = o.email;
   if (o.consent !== undefined) env.server.consent = o.consent;
   env.server.installLimit = o.installLimit ?? false;
@@ -65,44 +61,6 @@ test("docs#364: Cancel on the page (error=access_denied) stops connect once, reg
   assert.deepEqual(x.locations, [done("result=cancelled&tool=claude_code")]);
   assert.equal(x.env.server.installBody, undefined);
   assert.equal(x.env.ctx.vault().install, undefined);
-});
-
-test("test_consent_from_install_response: the stored answer comes back as summaries_consent; yes builds an insight, no sends zero insight fields", async () => {
-  for (const answer of [true, false]) {
-    const x = await run((st) => `code=CODE&state=${st}`, { consent: answer });
-    assert.ok(x.r.ok);
-    const body = x.env.server.installBody ?? {};
-    assert.equal("consent_text" in body, false, "no consent_text on the wire");
-    assert.equal("consent_version" in body, false, "no consent_version on the wire");
-    assert.equal(x.env.ctx.controls().summaries_consent, answer);
-    x.env.addSession("s1", sampleTranscript());
-    await ingest(x.env.ctx);
-    x.env.clock.now += 11 * 60_000;
-    await send(x.env.ctx);
-    assert.equal(x.env.server.accepted.length, 1);
-    if (answer) assert.ok(x.env.server.accepted[0]!.record.insight, "yes: an insight is built and sent");
-    else {
-      assert.equal(x.env.server.accepted[0]!.record.insight, undefined);
-      assert.ok(!x.env.server.allBodies.includes('"insight"'), "no: zero insight fields on the wire");
-    }
-  }
-});
-
-test("test_consent_from_install_response: a missing or non-boolean summaries_consent counts as no", async () => {
-  const env = await makeEnv({ connected: false });
-  const orig = env.server.fetch;
-  env.server.fetch = async (url, init) => {
-    const r = await orig(url, init);
-    if (!url.endsWith("/installs")) return r;
-    const t = JSON.parse(await r.text()) as Record<string, unknown>;
-    t["summaries_consent"] = "yes";
-    return { status: r.status, headers: r.headers, text: () => Promise.resolve(JSON.stringify(t)) };
-  };
-  env.ctx.fetchImpl = env.server.fetch;
-  const port = await freePort();
-  const r = await connect(env.ctx, { line: () => undefined }, { port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open });
-  assert.ok(r.ok);
-  assert.equal(env.ctx.controls().summaries_consent, false);
 });
 
 test("test_loopback_redirects_to_done_page: connected, failed with a reason, and next/tool carried", async () => {

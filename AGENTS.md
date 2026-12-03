@@ -2,14 +2,14 @@ Agents: first run `vanguard install` (OnePeek/vanguard), then read its `cards/<y
 
 # AGENTS.md: plugin-owl
 
-The Claude Code plugin that captures work for OnePeek. Hooks only enqueue; a background helper sends exact usage numbers and, with consent, one cleaned summary, signed and chained, over HTTPS (LLD `clients/worklog-plugin.md` v2, contract `contracts/openapi/ai-plugin.yaml`). It is open source so anyone can audit what it sends. Built from: the plugin section of `onepeek-docs/trd/services/clients.md`, the work-log plugin spec, and `contracts/mcp/` (`log_work`).
+The Claude Code plugin that captures work for OnePeek. Nothing makes a draft yet (decision 201: asking Claude and the save tool come next); a background helper signs, chains and sends what waits, over HTTPS (LLD `clients/worklog-plugin.md`, contract `contracts/openapi/ai-plugin.yaml`). It is open source so anyone can audit what it sends. Built from: the plugin section of `onepeek-docs/trd/services/clients.md`, the work-log plugin spec, and `contracts/mcp/` (`log_work`).
 
 ## Start here
 - Docs pin: `docs-version.txt` (the onepeek-docs commit this repo builds against).
 - Layout:
-  - `hooks/`: hook registration (enqueue, and sign-in once); `skills/onepeek-*`: the person-only commands.
-  - `src/`: hook, usage, summarise, clean, record, sign, keystore, spool, auth, send (the only network module), cli, state (LLD v2 §5); `src/adapters/<tool>/` is the only place that knows a tool (hook input, session log, usage; decision 196, AIP-J); `prompt/summary.v1.txt` is the fixed summary prompt.
-  - `evals/`: the 30 sessions, the judge and the runner. `tests/`: unit, privacy, injection (50 transcripts), latency and eval-harness proofs that no source code, file content or secret leaves the device.
+  - `hooks/`: hook registration (starts sign-in once, and the helper); `skills/onepeek-*`: the person-only commands.
+  - `src/`: hook, clean, record, sign, keystore, spool, auth, send (the only network module), cli, state (LLD v2 §5); `src/adapters/<tool>/` is the only place that knows a tool (hook input, hook file; decision 196, AIP-J). It never opens a session log. `src/state/migrate.ts` wipes what 0.1.0 left; `src/rules.ts` is the rules hash.
+  - `tests/`: unit, privacy, injection and latency proofs that no source code, file content or secret leaves the device.
 
 1. **Read this file.**
 2. **Read this repo's guide** for the area you will touch:
@@ -23,7 +23,7 @@ The Claude Code plugin that captures work for OnePeek. Hooks only enqueue; a bac
 **Documents:** this repo holds only its own guides (`docs/`). Anything shared by two or more repos goes in `onepeek-docs`. Never add plans, notes or summaries.
 
 ### Principles
-- **Privacy by construction.** Exact usage numbers, plus (only with the person's yes) one cleaned summary written on the device; checked on the device, signed and chained.
+- **Privacy by construction.** Nothing is read from a chat or a commit. What is sent is checked on the device, signed and chained.
 - **Never in the way.** When blocked, it stays silent and the person's session carries on.
 - **Auditable.** The code is public, and tests prove that no source code, file content or secret leaves the device.
 
@@ -36,8 +36,8 @@ These principles grow over time: when a review teaches us something, add it here
 - Pending founder decisions: none.
 
 ## Gates (run all before reporting; CI runs the same)
-- `npm run typecheck`, `npm run lint` (network only in `src/send/`, no-evasion WRK 38, no scoring words, env allow-list), `npm test` (build, then unit, privacy, injection, latency and eval-harness tests; the privacy suite blocks every merge). `npm run check` runs all three.
-- Release gates, run by hand or by the release job (they use your own `claude` tokens): `npm run eval` (30 sessions, 27 of 30 and 0 leaks) and `npm run eval:injection` (50 transcripts, 0 leaks). A change to `prompt/summary.v1.txt` needs both again.
+- `npm run typecheck`, `npm run lint` (network only in `src/send/`, no-evasion WRK 38, no scoring words, env allow-list), `npm test` (build, then unit, privacy, injection and latency tests; the privacy suite blocks every merge). `npm run check` runs all three.
+- `npm run check:version`: a change to a shipped file needs a higher version in `package.json`, `package-lock.json`, `.claude-plugin/plugin.json` and `src/config.ts`.
 
 ## Branches and CI
 Follow `onepeek-docs/standards/branching-and-delivery.md`. Branch from `dev` as `<type>/<topic>` and open pull requests into `dev`; they run the fast checks. A release is a pull request from `dev` to `release`; merging it tags a version and publishes the plugin release.
@@ -46,12 +46,12 @@ Follow `onepeek-docs/standards/branching-and-delivery.md`. Branch from `dev` as 
 - Dependabot opens grouped weekly updates into `dev`.
 
 ## Status
-The v2 collector is built (PR plugin-owl#66): software keys only (hardware keys, release packaging, OS smoke runs and the receipt check in `verify` are follow-ups).
+The v2 collector is built (PR plugin-owl#66): software keys only (hardware keys, release packaging, OS smoke runs and the receipt check in `verify` are follow-ups). 0.2.0 removed log reading and summaries (decision 201); Claude Code is the only tool that is on.
 
 ## Repo traps
 - `dist/` is a build output and is gitignored here: installs come from the release branches `plugin-<env>`, assembled by `scripts/assemble.mjs`.
 - A test must never reach the real browser, HOME or key store: give a hook process its own HOME and stub `open` and `security` on PATH.
-- Consent for summaries is asked only on the OnePeek web page at connect (decision 198); the device takes it from the install answer (`summaries_consent`) and `controls`. No flag, skill, model or terminal answers it.
+- Consent is asked only on the OnePeek web page. No flag, skill, model or terminal answers it. An old yes to summaries never carries over.
 - **Generated code** from `onepeek-docs/contracts/` is never edited by hand.
 
 ## Docs gaps

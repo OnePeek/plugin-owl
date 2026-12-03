@@ -1,6 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { remoteNames } from "../usage/git.js";
 import { readJson } from "../state/store.js";
 import type { Names } from "./filter.js";
 
@@ -15,7 +14,6 @@ function usable(n: string): boolean {
 export async function learnNames(cwd: string, blocklist: string[]): Promise<Names> {
   const found = new Set<string>();
   if (cwd !== "") {
-    for (const n of await remoteNames(cwd)) found.add(n);
     try {
       const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: unknown };
       if (typeof pkg.name === "string") for (const part of pkg.name.replace(/^@/, "").split("/")) found.add(part);

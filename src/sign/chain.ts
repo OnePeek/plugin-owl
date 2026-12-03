@@ -1,21 +1,21 @@
 import { createHash } from "node:crypto";
-import type { Record_ } from "../record/schema.js";
+import type { RecordV2, RecordV3 } from "../record/schema.js";
 import { canonicalize } from "./jcs.js";
 import { b64u, verifySig, type KeyAlg, type PublicJwk, type Signer } from "./keys.js";
 
 export const GENESIS = "0".repeat(64);
 
 export interface SignedRecord {
-  record: Record_;
+  record: RecordV2 | RecordV3;
   record_hash: string;
   sig: string;
   sig_alg: KeyAlg;
 }
 
-export const hashRecord = (r: Record_): Buffer => createHash("sha256").update(canonicalize(r), "utf8").digest();
+export const hashRecord = (r: RecordV2 | RecordV3): Buffer => createHash("sha256").update(canonicalize(r), "utf8").digest();
 
 /** AIP-D1: record_hash = sha256(RFC8785(record)); sig is made over the 32 raw digest bytes. */
-export function signRecord(record: Record_, signer: Signer): SignedRecord {
+export function signRecord(record: RecordV3, signer: Signer): SignedRecord {
   const digest = hashRecord(record);
   return { record, record_hash: digest.toString("hex"), sig: b64u(signer.sign(digest)), sig_alg: signer.alg };
 }
@@ -26,11 +26,17 @@ export function verifyEnvelope(e: SignedRecord, jwk: PublicJwk): boolean {
 }
 
 /** Walk a chain in order; return the seq of the first bad entry, or undefined when the whole chain holds. */
-export function firstBadSeq(chain: SignedRecord[], jwk: PublicJwk): number | undefined {
+/** `stored`: places whose record only the server holds (a lost receipt); their hash still links the chain. */
+export function firstBadSeq(chain: SignedRecord[], jwk: PublicJwk, stored: ReadonlyMap<number, { prev_hash: string; record_hash: string }> = new Map()): number | undefined {
   let prev = GENESIS;
   let seq = 0;
   for (const e of chain) {
     seq += 1;
+    for (let gap = stored.get(seq); gap && e.record.seq !== seq; gap = stored.get(seq)) {
+      if (gap.prev_hash !== prev) return seq;
+      prev = gap.record_hash;
+      seq += 1;
+    }
     if (e.record.seq !== seq || e.record.prev_hash !== prev || !verifyEnvelope(e, jwk)) return e.record.seq;
     prev = e.record_hash;
   }

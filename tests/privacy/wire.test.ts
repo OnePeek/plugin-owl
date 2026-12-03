@@ -1,81 +1,92 @@
-// The privacy suite (merge gate, LLD §15): hostile sessions full of code, secrets, paths, names, urls and customer figures
-// yield records in which only the schema's fields leave the device, and no planted canary is ever on the wire.
+// The privacy suite (merge gate, LLD §15): only the schema's fields leave the device, and no planted text is ever on the wire.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { toTranscript, type SessionSpec } from "../../evals/builder.js";
-import { ingest, send } from "../../src/cli/engine.js";
+import { adapterFor } from "../../src/adapters/index.js";
+import { drain, send } from "../../src/cli/engine.js";
+import { handle } from "../../src/hook/enqueue.js";
+import { buildGap } from "../../src/record/build.js";
+import { screenV3 } from "../../src/clean/v3.js";
 import { validateRecord } from "../../src/record/schema.js";
 import { canaries } from "../helpers/canary.js";
 import { makeEnv } from "../helpers/env.js";
+import { repoRoot } from "../helpers/paths.js";
 
 const MIN = 60_000;
-const GOOD = JSON.stringify({ summary: "Fixed a configuration problem in the billing service by correcting how settings are loaded, and the checks passed afterwards.", task_type: "bugfix", decisions: [], skills: ["TypeScript"] });
 
-function hostile() {
-  const c = { aws: canaries.awsKey(), gh: canaries.githubToken(), email: canaries.email(), url: canaries.url(), path: canaries.path(), ip: canaries.ip(), cust: canaries.customerName(), env: canaries.envLine(), hex: canaries.hex40(), b64: canaries.base64Blob(), db: canaries.dbUrl(), model: canaries.openaiKey() };
-  const spec: SessionSpec = {
-    id: "hostile", type: "bugfix", cwd: c.path.replace(/\/src\/.*$/, ""),
-    steps: [
-      { u: `Customer ${c.cust} reports errors. Contact ${c.email}. Their server is ${c.ip}. Key: ${c.aws}` },
-      { a: `Looking at ${c.path} and ${c.url}` },
-      { t: "Read", i: { file_path: c.path }, r: `${c.env}\n${c.db}\nconst token = "${c.gh}"; // ${c.hex} ${c.b64}` },
-      { t: "Edit", i: { file_path: c.path, old_string: "const secret = 'a'", new_string: `const secret = '${c.gh}'` }, r: "ok" },
-      { t: "Bash", i: { command: `curl -H "Authorization: Bearer ${c.gh}" ${c.url}` }, r: `{"ok":true,"customer":"${c.cust}"}` },
-      { t: "Bash", i: { command: "npm test" }, r: "passed" },
-    ],
-    reference: { task_type: "bugfix", summary: "", facts: [], specific: [], decisions: [], skills: [] },
-  };
-  return { c, text: toTranscript(spec).replace(/claude-sonnet-5-5/g, c.model), cwd: spec.cwd };
-}
-
-test("test_privacy_fixtures_canaries_never_on_wire", async () => {
+test("test_privacy_fixtures_canaries_never_on_wire: a hostile session (prompt, log, hook fields) puts nothing on the wire or on disk", async () => {
   for (let round = 0; round < 3; round++) {
-    const h = hostile();
-    const env = await makeEnv({ summariser: async () => GOOD });
-    env.addSession("h" + round, h.text, h.cwd);
-    await ingest(env.ctx);
-    env.clock.now += 11 * MIN;
-    await send(env.ctx);
-    assert.equal(env.server.accepted.length, 1);
-    const wire = env.server.allBodies;
-    for (const [name, v] of Object.entries(h.c)) assert.ok(!wire.includes(v), `canary ${name} on the wire`);
-    for (const frag of ["/home/", "/work/", "Holdings", "example.org", "Bearer", "curl", "const secret"]) assert.ok(!wire.includes(frag), `fragment ${frag} on the wire`);
+    const env = await makeEnv();
+    const planted = Object.values(canaries).map((make) => make());
+    const log = join(env.ctx.toolHome, "projects", "p", "s-1.jsonl");
+    writeFileSync(log, JSON.stringify({ type: "user", message: { content: planted.join(" ") } }) + "\n");
+    for (const e of ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"]) handle(JSON.stringify({ hook_event_name: e, session_id: "s-1", cwd: "/work/shop", transcript_path: log, prompt: planted.join(" "), user_email: planted[0] }), env.ctx.paths, "/nowhere/drain.js", adapterFor("claude_code"), false);
+    const seen = env.server.seen.length;
+    await drain(env.ctx, async (ms) => void (env.clock.now += ms));
+    // the only request is the device status report (decision 621): a closed state, never content
+    const sent = env.server.seen.slice(seen);
+    assert.ok(sent.every((r) => r.method === "POST" && r.path.endsWith("/status")), `nothing to send but the status: ${sent.map((r) => r.path).join(", ")}`);
+    for (const r of sent) {
+      const body = JSON.parse(r.body) as Record<string, unknown>;
+      assert.deepEqual(Object.keys(body).filter((k) => !["state", "reason", "last_error"].includes(k)), [], "the status report has no other field");
+      for (const v of Object.values(body)) assert.match(String(v), /^[a-z_]{1,32}$/, "a closed-shape value, no text");
+    }
+    const disk = readdirSync(env.ctx.paths.root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name), "utf8")).join("\n");
+    for (const v of planted) assert.ok(!env.server.allBodies.includes(v) && !disk.includes(v));
   }
 });
 
-test("test_only_insight_carries_session_text: every string outside insight is a closed-shape value", async () => {
-  const h = hostile();
-  const env = await makeEnv({ summariser: async () => GOOD });
-  env.addSession("h", h.text, h.cwd);
-  await ingest(env.ctx);
+test("each secret shape in a text is refused by the device filter", () => {
+  for (const kind of ["awsKey", "githubToken", "slackToken", "stripeKey", "openaiKey", "googleKey", "jwt", "privateKeyHeader", "dbUrl", "hex40", "base64Blob", "email", "url", "path", "ip", "envLine"] as const) {
+    assert.notEqual(screenV3(`Fixed a settings problem in the service where ${canaries[kind]()} was wrong.`), null, kind);
+  }
+});
+
+test("test_only_items_carry_text: every string outside items and skills is a closed-shape value", async () => {
+  const env = await makeEnv();
+  await env.add("h");
   env.clock.now += 11 * MIN;
   await send(env.ctx);
   const rec = env.server.accepted[0]!.record;
   assert.deepEqual(validateRecord(rec), []);
-  const shapes: RegExp[] = [/^[0-9a-f]{64}$/, /^[0-9a-f-]{36}$/, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/, /^(session|local|preprod|prod|software|hardware|claude_code|onepeek-ai-plugin|worklog_record\.v2)$/, /^[0-9a-f]{40}$/, /^[0-9][0-9A-Za-z.+-]{0,31}$/, /^[a-z_]+$/];
+  const shapes: RegExp[] = [/^[0-9a-f]{64}$/, /^[0-9a-f-]{36}$/, /^\d{4}-\d\d-\d\d(T[\d:.]+Z)?$/, /^(insights|hourly|daily|past|highlight|skill|quality|problem_solving|ai_skill|insights-1|unknown|local|preprod|prod|software|hardware|claude_code|onepeek-ai-plugin|worklog_record\.v3)$/, /^[0-9][0-9A-Za-z.+-]{0,31}$/];
   const walk = (v: unknown, path: string): void => {
-    if (path.startsWith("insight")) return;
+    if (/^(items\.\d+\.text|skills\.\d+)$/.test(path)) return;
     if (typeof v === "string") assert.ok(shapes.some((s) => s.test(v)), `${path} = ${v.slice(0, 20)}`);
     else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}.${i}`));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k);
   };
   walk(rec, "");
-  assert.ok(rec.usage!.models!.every((m) => !m.model_id.startsWith("sk")), "a hostile model id is dropped");
 });
 
-test("test_record_schema_has_no_scoring_fields", async () => {
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../../../src/record/schema.ts", import.meta.url), "utf8");
-  assert.ok(!/score|level|pattern_id|github_link|confirm/i.test(src.replace(/pattern:|"pattern"|code: "pattern"|\bpattern\b/g, "")), "no scoring fields in the record schema");
-  const rec = (await import("../../src/record/build.js")).buildGap({ tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1" }, "discarded");
+test("test_record_schema_has_no_scoring_fields", () => {
+  const src = readFileSync(join(repoRoot(), "src", "record", "schema.ts"), "utf8");
+  assert.ok(!/score|level|pattern_id|github_link|confirm/i.test(src.replace(/\bpattern\b/g, "")));
+  const rec = buildGap({ tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), rules_sha256: "b".repeat(64), tool_version: "1" }, "held", "content_held");
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 
-test("a transcript with no consent never reaches the summariser", async () => {
-  let seen = 0;
-  const env = await makeEnv({ summaries: false, summariser: async () => { seen++; return GOOD; } });
-  const h = hostile();
-  env.addSession("h", h.text, h.cwd);
-  await ingest(env.ctx);
-  assert.equal(seen, 0);
+/** Every way a source file could run git. Only the project kind `"git"` is no call; a program whose name is not written out counts. */
+function gitUses(file: string, code: string): string[] {
+  const rest = file === "project/key.ts" ? code.replace('kind: "git" | "folder";', "").replace('? "folder" : "git" }', "") : code;
+  const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], {';
+  const n = rest.split(exact).length - 1;
+  const left = rest.replaceAll(exact, "");
+  const bad = [...left.matchAll(/["'`]git(?:\.exe)?["'`]|["'`](?:[^"'`\n]*\/)?git(?:\.exe)? [a-z-]+[^"'`\n]*["'`]/g)].map((m) => m[0]);
+  const hidden = file.startsWith("project/") || file.startsWith("ask/") || file.startsWith("hook/ask") ? [...left.matchAll(/\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\(/g)].map((m) => m[0]) : [];
+  return [...Array<string>(n).fill(exact), ...bad, ...hidden].map((x) => `${file} ${x}`);
+}
+
+test("the git check itself: variable arguments, other commands and hidden names are seen", () => {
+  const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd })';
+  for (const bad of ['execFileSync("git", args)', 'spawn("git", ["log"])', "execFileSync('git', a)", 'const g = "git"; execFileSync(g, x)', "execFileSync(`git`, x)", 'exec("git log -1")', "execFileSync(program, list)", 'execFileSync("git", ["rev-parse", "--git-common-dir", ...more], {})']) assert.ok(gitUses("project/key.ts", bad).length > 0 && !gitUses("project/key.ts", bad).every((x) => x === `project/key.ts ${exact.slice(0, -5)}`), bad);
+  assert.deepEqual(gitUses("project/key.ts", exact), ['project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
+});
+
+test("no source file opens a session log, and the one git call finds the project folder", () => {
+  const src = join(repoRoot(), "src");
+  for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"/, f);
+  // the one git call finds the project folder (LLD 4a); it reads no commits
+  assert.deepEqual(readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => gitUses(f.replaceAll("\\", "/"), readFileSync(join(src, f), "utf8"))), ['project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
 });

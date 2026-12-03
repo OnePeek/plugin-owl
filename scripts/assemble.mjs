@@ -32,7 +32,7 @@ if (existsSync(out)) stop(`${out} exists already`);
 rmSync(join(root, "dist"), { recursive: true, force: true });
 execFileSync(process.execPath, [join(root, "scripts", "build.mjs"), "--env", env], { stdio: "inherit" });
 mkdirSync(out, { recursive: true });
-for (const p of [[".claude-plugin", "plugin.json"], ["dist", "src"], ["dist", "build-info.json"], ["hooks"], ["skills"], ["prompt"], ["LICENSE"], ["NOTICE"], ["README.md"]]) cpSync(join(root, ...p), join(out, ...p), { recursive: true });
+for (const p of [[".claude-plugin", "plugin.json"], ["dist", "src"], ["dist", "build-info.json"], ["hooks"], ["skills"], ["prompt"], [".mcp.json"], ["LICENSE"], ["NOTICE"], ["README.md"]]) cpSync(join(root, ...p), join(out, ...p), { recursive: true });
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const manifest = JSON.parse(readFileSync(join(root, ".claude-plugin", "plugin.json"), "utf8"));
 if (manifest.version !== pkg.version) stop(`plugin.json is ${manifest.version} but package.json is ${pkg.version}`);

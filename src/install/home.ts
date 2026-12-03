@@ -5,8 +5,8 @@ import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, r
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 
-/** What the hooks and the helper read at run time: the compiled code, its build info, the hook manifest, the summary prompt. */
-const PARTS = [["dist", "src"], ["dist", "build-info.json"], ["hooks"], ["prompt"], ["package.json"]] as const;
+/** What the hooks and the helper read at run time: the compiled code, its build info, and what the rules hash covers (src/rules.ts). */
+const PARTS = [["dist", "src"], ["dist", "build-info.json"], ["hooks"], ["skills"], ["prompt"], [".mcp.json"], ["package.json"]] as const;
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,31}$/;
 
 export function owlBase(home: string = homedir()): string {

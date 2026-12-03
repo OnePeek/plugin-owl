@@ -12,7 +12,7 @@ import { open, seal } from "../../src/keystore/crypto.js";
 import { openMasterKey } from "../../src/keystore/os.js";
 import { randomBytes } from "node:crypto";
 
-const meta = (seq: number, prev: string) => ({ tool: "claude_code" as const, env: "prod" as const, install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq, prev_hash: prev, created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software" as const, plugin_version: "0.1.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "2.1.332" });
+const meta = (seq: number, prev: string) => ({ tool: "claude_code" as const, env: "prod" as const, install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq, prev_hash: prev, created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software" as const, plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), rules_sha256: "b".repeat(64), tool_version: "2.1.332" });
 
 test("test_rfc8785_vectors", () => {
   // RFC 8785 section 3.2.3: members sort by UTF-16 code units of their names
@@ -31,7 +31,7 @@ test("test_rfc8785_vectors", () => {
 test("test_record_hash_sig", () => {
   for (const alg of ["Ed25519", "P-256"] as const) {
     const s = softwareSigner(generateSoftwareKey(alg));
-    const env = signRecord(buildGap(meta(1, GENESIS), "discarded", "discarded_by_person"), s);
+    const env = signRecord(buildGap(meta(1, GENESIS), "expired", "record_too_old"), s);
     assert.equal(env.record_hash, hashRecord(env.record).toString("hex"));
     assert.equal(env.sig.length, 86); // 64 raw bytes, base64url without padding
     assert.equal(env.sig_alg, alg);
@@ -44,9 +44,9 @@ test("test_record_hash_sig", () => {
 
 test("chain: first bad seq is reported", () => {
   const s = softwareSigner(generateSoftwareKey("Ed25519"));
-  const a = signRecord(buildGap(meta(1, GENESIS), "discarded", "discarded_by_person"), s);
-  const b = signRecord(buildGap(meta(2, a.record_hash), "discarded"), s);
-  const c = signRecord(buildGap(meta(3, b.record_hash), "discarded"), s);
+  const a = signRecord(buildGap(meta(1, GENESIS), "expired", "record_too_old"), s);
+  const b = signRecord(buildGap(meta(2, a.record_hash), "held", "content_held"), s);
+  const c = signRecord(buildGap(meta(3, b.record_hash), "held", "content_held"), s);
   assert.equal(firstBadSeq([a, b, c], s.publicJwk), undefined);
   const edited = { ...b, record: { ...b.record, plugin_version: "9.9.9" } };
   assert.equal(firstBadSeq([a, edited, c], s.publicJwk), 2);
@@ -95,13 +95,15 @@ test("dpop proof carries htm, htu without query, ath, nonce and verifies", () =>
 
 test("gap entries are content-free and validate; session fields on a gap are refused", () => {
   assert.deepEqual(validateRecord(buildGap(meta(1, GENESIS), "held", "content_held")), []);
-  assert.deepEqual(validateRecord(buildGap(meta(1, GENESIS), "discarded", "discarded_by_person")), []);
-  assert.ok(validateRecord(buildGap(meta(1, GENESIS), "discarded")).some((e) => e.path === "reason_code" && e.code === "required")); // contract: required on every gap kind
-  assert.ok(validateRecord(buildGap(meta(1, GENESIS), "expired")).some((e) => e.path === "reason_code"));
-  assert.ok(validateRecord(buildGap(meta(1, GENESIS), "held")).some((e) => e.code === "required")); // a held entry needs its reason code
-  const bad = { ...buildGap(meta(1, GENESIS), "discarded", "discarded_by_person"), insight: { summary: "x" } };
+  assert.deepEqual(validateRecord(buildGap(meta(1, GENESIS), "expired", "record_too_old")), []);
+  for (const kind of ["held", "expired"] as const) {
+    const { reason_code: _gone, ...none } = buildGap(meta(1, GENESIS), kind, "content_held"); // contract: required on every gap kind
+    assert.ok(validateRecord(none).some((e) => e.path === "reason_code" && e.code === "required"));
+    for (const k of ["items", "skills", "facts", "commit_ids", "session_ref", "project_ref", "included", "source", "period", "consent_version"]) assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), kind, "content_held"), [k]: "x" }).some((e) => e.path === k && e.code === "forbidden_field"), k);
+  }
+  const bad = { ...buildGap(meta(1, GENESIS), "expired", "record_too_old"), items: [{ topic: "skill", text: "x", asked: false }] };
   assert.ok(validateRecord(bad).some((e) => e.code === "forbidden_field"));
-  assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), "discarded", "discarded_by_person"), surprise: 1 }).some((e) => e.code === "unknown_field"));
+  assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), "expired", "record_too_old"), surprise: 1 }).some((e) => e.code === "unknown_field"));
 });
 
 test("AES-GCM sealing binds to its place", () => {
