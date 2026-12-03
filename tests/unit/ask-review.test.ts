@@ -207,9 +207,13 @@ test("a prompt event saves no folder path, sealed or not, and no name made from 
     if (choice !== undefined) include(w, b, choice);
     const p = projectOf(b)!;
     const before = new Set(opened(w).split("\n"));
-    hook(w, "UserPromptSubmit", b);
+    const said = hook(w, "UserPromptSubmit", b);
     hook(w, "UserPromptSubmit", folder(b, "inner"));
-    const added = opened(w).split("\n").filter((l) => !before.has(l)).join("\n");
+    // an unanswered project gets its question at the next message (decision 621): that note, as at a session start, is the
+    // one thing that names the project; nothing else a prompt leaves does
+    if (choice === undefined) assert.match(said ?? "", /Include logging work in invented-place/);
+    const asks = (l: string): boolean => choice === undefined && /^(asked\/[0-9a-f]+|sessions\/[0-9a-f]+\/question) /.test(l);
+    const added = opened(w).split("\n").filter((l) => !before.has(l) && !asks(l)).join("\n");
     for (const bad of ["invented-place", p.key, w.box.name(p.key)]) assert.ok(!added.includes(bad), `${String(choice)}: ${added}`);
     const raw = files(askDir(w.paths.root)).filter((n) => n.endsWith("times")).map((n) => readFileSync(join(askDir(w.paths.root), n), "utf8")).join("");
     assert.doesNotMatch(raw, /\//);
@@ -284,8 +288,9 @@ test("cleanup forgets no off visit, also of a chat that was quiet for long, and 
     const notes = w.box.list(sessionDir(w.box, "active"));
     onAsk(ev("SessionStart", a, "another"), w.paths, true, now);
     assert.deepEqual(w.box.list(sessionDir(w.box, "active")), notes);
-    assert.equal(stop(w, a, "chat-1", now), undefined, event);
-    assert.ok(stop(w, a, "active", now));
+    // the session start of "another" asked (decision 621), so the next ask is an hour later
+    assert.equal(stop(w, a, "chat-1", now + HOUR), undefined, event);
+    assert.ok(stop(w, a, "active", now + HOUR));
   }
 });
 

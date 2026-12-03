@@ -1,4 +1,4 @@
-// The same limit when Claude shows a box of four waiting items, and when the person answers it (LLD §14). The helper the answer
+// The same limit when Claude shows the box of four flagged items a save offered, and when the person answers it (LLD §14). The helper the answer
 // starts is an empty program here: the hook never waits for it, and a test never reaches a key store.
 import assert from "node:assert/strict";
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -6,12 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { onAsk } from "../../src/hook/ask.js";
-import { Drafts } from "../../src/insight/drafts.js";
 import { saveInsight } from "../../src/insight/save.js";
 import { saveDeps } from "../../src/mcp/wire.js";
 import { openToken } from "../../src/ask/token.js";
 import { pathsFor } from "../../src/paths.js";
-import { allChoices, yesOf } from "../../src/project/choices.js";
+import { allChoices } from "../../src/project/choices.js";
 import type { BoxQuestion } from "../../src/project/question.js";
 import { Box } from "../../src/state/store.js";
 import { addedByHook, LIMIT_MS, shown, signIn } from "../helpers/latency.js";
@@ -26,12 +25,8 @@ async function offer(home: string): Promise<BoxQuestion[]> {
   const box = Box.open(paths)!;
   const c = allChoices(box)[0]!;
   const now = Date.now();
-  const about = { projectId: c.ref, sessionId: SID, source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, createdAt: now, yes: yesOf(c) } as const;
-  await new Drafts(join(paths.root, "insight"), async () => KEY).change(box.who, (l) => {
-    for (let i = 0; i < 4; i++) l.waiting.push({ ...about, id: `item-${i}`, topic: "quality", text: `Checked the ${["first", "second", "third", "fourth"][i]} slow path with care.` });
-  });
   const token = openToken({ projectId: c.ref, sessionId: SID, sessionRef: "ref", source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", now, paths });
-  const r = await saveInsight(saveDeps(paths, Date.now, async () => KEY), { token, items: [] });
+  const r = await saveInsight(saveDeps(paths, Date.now, async () => KEY), { token, items: ["first", "second", "third", "fourth"].map((n) => ({ topic: "quality", text: `Checked the ${n} slow path with care.`, ask_user: true })) });
   const qs = (r as { offer?: BoxQuestion[] }).offer ?? [];
   assert.equal(qs.length, 4);
   return qs;

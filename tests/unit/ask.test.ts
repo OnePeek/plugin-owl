@@ -249,23 +249,38 @@ test("the choices page: own host, one-time secret, only what was ticked, names e
 
 // ---- the ask
 
-test("the ask: past first, then hourly, then daily from the last report; counts from hook events only", () => {
+test("the ask: the past 30 days at the session start, then hourly from the last report; counts from hook events only", () => {
   const w = world();
   const cwd = shop(w);
   include(w, cwd);
-  onAsk(ev("SessionStart", cwd, "chat-1", { model: "sample-model-1" }), w.paths, true, T0 - 1000);
-  const first = takeToken(tokenIn(stop(w, cwd)), T0 + 5, w.paths)!;
-  assert.deepEqual([first.source, first.periodStart, first.periodEnd, first.facts], ["past", "2026-10-21", "2026-11-20", undefined]);
-  assert.equal(stop(w, cwd, "chat-1", T0 + HOUR - 1), undefined);
+  const start = ctxOf(onAsk(ev("SessionStart", cwd, "chat-1", { model: "sample-model-1" }), w.paths, true, T0 - 1000));
+  const first = takeToken(tokenIn(start), T0 + 5, w.paths)!;
+  assert.deepEqual([first.source, first.periodStart, first.periodEnd, first.facts], ["session_start", "2026-10-21", "2026-11-20", undefined]);
+  assert.equal(stop(w, cwd), undefined, "not within the hour of the session start ask");
+  assert.equal(stop(w, cwd, "chat-1", T0 + HOUR - 1001), undefined);
   const second = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + HOUR)), T0 + HOUR, w.paths)!;
   assert.equal(second.source, "hourly");
-  assert.deepEqual(second.facts, { started_at_device: "2026-11-20T10:00:00.000Z", ended_at_device: "2026-11-20T11:00:00.000Z", turn_count: 3, model_id: "sample-model-1" });
+  assert.deepEqual([second.periodStart, second.periodEnd], ["2026-11-20", "2026-11-20"]);
+  assert.equal(second.facts?.model_id, "sample-model-1");
   assert.match(second.sessionRef, /^[0-9a-f-]{36}$/);
   assert.equal(second.sessionRef, first.sessionRef);
   assert.equal(second.projectId, choiceOf(w.box, projectOf(cwd)!.key)!.ref);
   const day = 4 * 24 * HOUR;
   const third = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + day)), T0 + day, w.paths)!;
-  assert.deepEqual([third.source, third.periodStart, third.periodEnd], ["daily", "2026-11-20", "2026-11-24"]);
+  assert.deepEqual([third.source, third.periodStart, third.periodEnd], ["hourly", "2026-11-20", "2026-11-24"]);
+});
+
+test("no answer: the next hour asks again over the past 30 days, and a late answer still counts", () => {
+  const w = world();
+  const cwd = shop(w);
+  include(w, cwd);
+  const unanswered = tokenIn(stop(w, cwd));
+  assert.ok(unanswered);
+  const again = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + HOUR)), T0 + HOUR, w.paths)!;
+  assert.deepEqual([again.source, again.periodStart], ["session_start", "2026-10-21"], "nothing was reported yet: the first ask's period");
+  assert.equal(takeToken(unanswered, T0 + HOUR, w.paths), null, "the newer question of the project replaced it");
+  const late = tokenIn(stop(w, cwd, "chat-1", T0 + 2 * HOUR));
+  assert.ok(takeToken(late, T0 + 40 * 24 * HOUR, w.paths), "no expiry: a late answer is taken");
 });
 
 async function parallel(w: World, cwd: string, event: string, now: number): Promise<number> {
@@ -346,7 +361,7 @@ test("test_past_once", () => {
     }
     sources.push(takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + i * HOUR)), T0 + i * HOUR, w.paths)!.source);
   }
-  assert.deepEqual(sources, ["past", "hourly", "hourly", "hourly"]);
+  assert.deepEqual(sources, ["session_start", "hourly", "hourly", "hourly"]);
 });
 
 // ---- tokens

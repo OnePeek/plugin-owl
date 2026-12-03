@@ -11,7 +11,7 @@ import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { recallHere, setHere } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected, type Mode, type Start } from "../state/store.js";
+import { beginStart, boundTo, changeState, dropConnected, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -644,6 +644,7 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
     return false; // the marker stays: the next disconnect or connect finishes it
   }
   for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.askedFile]) rmSync(f, { force: true });
+  dropConnected(paths.root);
   dropModes(paths.stateFile);
   for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
   dropOrders(paths); // all work is gone

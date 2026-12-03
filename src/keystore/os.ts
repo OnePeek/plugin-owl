@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEYSTORE_ENV, pickEnv } from "../state/env.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
+import { DEFAULT_TOOL, type ToolId } from "../adapters/types.js";
 
 export type KeyStoreName = "macos-keychain" | "secret-service" | "windows-dpapi" | "user-file";
 export type ReadResult = { kind: "found"; key: Buffer } | { kind: "missing" } | { kind: "error" };
@@ -47,6 +48,11 @@ export const realExec: Exec = (cmd, args, stdin) =>
 const SERVICE = "onepeek-worklog";
 /** The key entry of the default tool's install. Every other install has its own entry (`master-key-<tool>`, AIP-J1). */
 export const ACCOUNT = "master-key";
+
+/** The key entry of one tool's install: the helper and the save tool open the same one. */
+export function keyAccount(tool: ToolId): string {
+  return tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`;
+}
 const hex32 = (s: string): Buffer | undefined => (/^[0-9a-f]{64}$/.test(s.trim()) ? Buffer.from(s.trim(), "hex") : undefined);
 const found = (b: Buffer | undefined): ReadResult => (b ? { kind: "found", key: b } : { kind: "error" });
 

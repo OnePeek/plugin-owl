@@ -458,6 +458,11 @@ export function noteConnected(root: string, email: string | undefined): void {
   writeJsonPrivate(connectedFile(root), email ? { email } : {});
 }
 
+/** A disconnect leaves no email behind. */
+export function dropConnected(root: string): void {
+  rmSync(connectedFile(root), { force: true });
+}
+
 /** The line, once: of many hooks exactly one takes the note (an atomic rename). */
 export function takeConnected(root: string): string | undefined {
   const mine = `${connectedFile(root)}.${randomBytes(6).toString("hex")}.taken`;

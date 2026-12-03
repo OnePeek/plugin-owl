@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { buildInfo, type BuildInfo } from "../config.js";
-import { ACCOUNT, openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
+import { keyAccount, openMasterKey, type Exec, type MasterKeyStore } from "../keystore/os.js";
 import { readVault, writeVault, type Vault } from "../keystore/vault.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
@@ -57,10 +57,7 @@ export interface Ctx {
   buildSha256(): string;
 }
 
-/** The key entry of one tool's install. */
-export function keyAccount(tool: ToolId): string {
-  return tool === DEFAULT_TOOL ? ACCOUNT : `${ACCOUNT}-${tool}`;
-}
+export { keyAccount };
 
 export class ToolNotShipped extends Error {}
 
