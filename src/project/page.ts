@@ -3,8 +3,8 @@
 // in its address works for one page view's answer, once.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { projectOf, reposInside, type Project } from "./key.js";
-import { allChoices, choiceOf, setChoice } from "./choices.js";
-import { Box, type Binding } from "../state/store.js";
+import { allChoices, choiceOf, endYes, setChoice, yesMayStand } from "./choices.js";
+import { Box, stopAll, type Binding } from "../state/store.js";
 import { plainName } from "./key.js";
 import type { Paths } from "../paths.js";
 
@@ -54,12 +54,21 @@ export class ChoicesPage {
     this.used = true;
     const form = new URLSearchParams(req.body ?? "");
     const view = this.views[Number(form.get("view") ?? NaN)];
+    let failed: unknown;
     this.rows.forEach((r, i) => {
       const want = form.get(`p${i}`) === "on";
       const was = choiceOf(box, r.key);
       if (want && (!view || view[i] !== was?.rev)) return; // chosen since this tab was opened: a No stays
-      if (was ? was.included !== want || !was.answered : want) setChoice(box, r, want, this.now());
+      if (!(was ? was.included !== want || !was.answered : want)) return;
+      try {
+        setChoice(box, r, want, this.now());
+      } catch (e) {
+        failed = e; // told; the other rows still count
+        const c = choiceOf(box, r.key);
+        if (!want && yesMayStand(box, r.key) && c?.rev === was?.rev && !endYes(box, r.key, was?.ref)) stopAll(this.paths);
+      }
     });
+    if (failed) throw failed;
     return { status: 200, html: done("Saved. You can close this page."), done: true };
   }
 }

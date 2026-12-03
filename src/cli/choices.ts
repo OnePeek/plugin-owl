@@ -1,17 +1,18 @@
 // `choices`: the choices page (LLD 4a), for when the question box does not work. The person's clicks are the only answer.
 // Its address is never printed: Claude reads what is printed, and Claude never chooses.
 import { existsSync } from "node:fs";
-import { allChoices } from "../project/choices.js";
+import { allChoices, choiceOf } from "../project/choices.js";
 import { ChoicesPage, done, pageRows } from "../project/page.js";
 import { openBrowser } from "../send/loopback.js";
 import { servePage, type PageAnswer, type PageRequest } from "../send/page.js";
-import { Box, saveOrder, wipeAsk } from "../state/store.js";
+import { Box, readState, saveOrder, wipeAsk } from "../state/store.js";
 import { withLock } from "./lock.js";
 import { endIfDisconnected, NOT_DELETED, purge } from "./waiting.js";
 import type { Ctx } from "./ctx.js";
 import type { Out } from "./commands.js";
 
-const NOT_SAVED = "Your choices could not all be saved. Run the command again.";
+const NOT_SAVED = "Your choices could not all be saved. A project you unticked is off, or Owl is paused everywhere. Free some space and run the command again.";
+const LOST = "Your choices could not all be saved, and a project you unticked may still be on. To stop Owl, run /onepeek-pause.";
 
 const SAID = {
   timeout: "The page closed without an answer. Nothing was changed.",
@@ -40,8 +41,11 @@ export async function choices(ctx: Ctx, out: Out, cwd: string, o: { timeoutMs?: 
       a = page.handle(req, ownHost);
     } catch {
       if (req.method !== "POST") throw new Error("the page could not be shown");
-      problem = NOT_SAVED;
-      a = { status: 500, html: done(NOT_SAVED), done: true };
+      const now = Box.open(paths);
+      const on = readState(paths.stateFile).global === "on";
+      const form = new URLSearchParams(req.body ?? "");
+      problem = on && now && rows.some((r, i) => form.get(`p${i}`) !== "on" && choiceOf(now, r.key)?.included) ? LOST : NOT_SAVED;
+      a = { status: 500, html: done(problem), done: true };
     }
     if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || !existsSync(paths.vaultFile)) wipeAsk(paths); // a disconnect ran meanwhile
     if (!a.done) return a;

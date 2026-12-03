@@ -4,7 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { answeredBatch, endBatch, holds } from "../ask/items.js";
 import { learnNames, readBlocklist } from "../clean/learned.js";
-import { allChoices, choiceOf, folderOff, offNames } from "../project/choices.js";
+import { allChoices, choiceOf, folderOff, offNames, yesOf } from "../project/choices.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { isOff } from "../state/off.js";
@@ -42,6 +42,29 @@ export async function purge(ctx: Ctx): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * The drafts under a Yes that no longer stands go, also without an order (a kill before it was saved). Under the file lock.
+ * A choice that cannot be read now holds its drafts. Busy: the next run does it; nothing of it is sent.
+ */
+export async function sweepDrafts(ctx: Ctx): Promise<void> {
+  const box = Box.open(ctx.paths);
+  if (!box || box.who.installId !== ctx.vault().install?.install_id || !existsSync(join(ctx.drafts.dir, "drafts.enc"))) return;
+  try {
+    await ctx.drafts.change({ installId: box.who.installId, accountId: box.who.accountId }, (c) => {
+      const all = allChoices(box);
+      const sure = box.readable("choices");
+      const keep = (d: { projectId: string; yes?: string }): boolean => {
+        const x = all.find((y) => y.ref === d.projectId);
+        return x ? x.included && (d.yes === undefined || d.yes === yesOf(x)) : !sure;
+      };
+      c.ready = c.ready.filter(keep);
+      c.waiting = c.waiting.filter(keep);
+    });
+  } catch {
+    // the next run
   }
 }
 

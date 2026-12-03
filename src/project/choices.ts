@@ -1,10 +1,10 @@
 // The person's choice for each project. Every project starts off (AIP-C1). A choice is made only by the person: in the
 // question box or on the choices page. Names and paths are sealed and never leave this computer.
 import { randomUUID } from "node:crypto";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, rmSync, truncateSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Paths } from "../paths.js";
-import { Box, projectKey, readState, tokenDir, type Mode, type State } from "../state/store.js";
+import { Box, projectKey, readState, saveOrder, tokenDir, type Mode, type State } from "../state/store.js";
 import { ancestors, folderKey, placesOf, plainName, projectOf, type Project } from "./key.js";
 
 export interface Choice extends Project {
@@ -46,6 +46,45 @@ export const yesOf = (c: Choice): string => c.yes ?? c.rev;
 export function firstYes(box: Box, p: Project, now: number): boolean {
   const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: randomUUID(), included: true, answered: true, at: now, rev: randomUUID(), yes: randomUUID() };
   return box.create(rel(box, p.key), c);
+}
+
+/** Is there a Yes, or anything that could be one and cannot be read now? */
+export function yesMayStand(box: Box, key: string): boolean {
+  const c = choiceOf(box, key);
+  if (c) return c.included;
+  try {
+    lstatSync(box.path(rel(box, key)));
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/** A No that cannot be saved: the Yes goes without any new data, for this project only. False: it may still stand. */
+export function voidYes(box: Box, key: string): boolean {
+  const file = box.path(rel(box, key));
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    try {
+      truncateSync(file); // the folder cannot be written, but its file may be: empty is no choice
+      return true;
+    } catch {
+      // told by the caller
+    }
+  }
+  return !yesMayStand(box, key);
+}
+
+/** A No that could not be saved: the Yes is removed, and what waits is ordered deleted. False: the Yes may still stand. */
+export function endYes(box: Box, key: string, ref: string | undefined): boolean {
+  const gone = voidYes(box, key);
+  try {
+    if (ref) saveOrder(box.paths, { installId: box.who.installId, accountId: box.who.accountId, reason: "project_off", projects: [ref] });
+  } catch {
+    // without the Yes its work is not sent
+  }
+  return gone;
 }
 
 /** Apart from the choice, one per `rev`: marking one as sent never writes a choice. */

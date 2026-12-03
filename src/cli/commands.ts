@@ -10,7 +10,8 @@ import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
-import { boundTo, changeState, dropModes, dropOrders, ordersWait, readJson, readState, saveOrder, wipeAsk, writeBinding, type Mode } from "../state/store.js";
+import { placesOf } from "../project/key.js";
+import { boundTo, changeState, dropModes, dropOrders, ordersWait, projectKey, readJson, readState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -453,6 +454,20 @@ export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: stri
 
 const NOT_SAVED = "Owl could not save your order to delete the work that waits on this computer.";
 
+function modeIsSet(paths: Paths, mode: Mode, cwd: string | undefined): boolean {
+  const { global, projects } = readState(paths.stateFile);
+  return cwd === undefined ? global === mode : placesOf(cwd).every((p) => (projects[projectKey(p)] ?? "on") === mode);
+}
+
+/** A mode command that broke off: what counts now, on the disk, decides what is said. */
+function modeFailed(paths: Paths, saved: boolean, mode: Mode, cwd: string | undefined): string {
+  const { global } = readState(paths.stateFile);
+  const who = cwd === undefined ? "Capture" : "This project";
+  const now = modeIsSet(paths, mode, cwd) ? `${who} is ${mode}, but Owl could not finish the change.` : "Owl could not save the new mode, so it did not change.";
+  const all = mode === "on" ? "" : global !== "on" ? ` Owl is ${global} everywhere, so nothing is sent.` : saved && modeIsSet(paths, mode, cwd) ? "" : " Owl could not be paused everywhere either, so work can still be sent.";
+  return `${saved ? "" : `${NOT_SAVED} `}${now}${all}${saved ? " What waits is still deleted." : ""} Free some space and run the command again.`;
+}
+
 /**
  * The person's command, without the file lock and without the key: the order to delete is saved, then the new mode counts.
  * False: that could not be done. Then nothing is sent: a resume is refused, and any other command leaves Owl not on.
@@ -478,7 +493,8 @@ export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | unde
     if (mode !== "on") save();
     if (!saved && readState(paths.stateFile).global === "on") setMode({ paths }, out, "paused", undefined);
   } catch {
-    out.line(saved ? "Owl could not save the new mode, so it did not change. What waits is still deleted. Run the command again." : `${NOT_SAVED} The new mode could not be saved either. Run the command again.`);
+    if (mode !== "on" && readState(paths.stateFile).global === "on" && !(saved && modeIsSet(paths, mode, cwd))) stopAll(paths);
+    out.line(modeFailed(paths, saved, mode, cwd));
     return false;
   } finally {
     endIfDisconnected(paths);

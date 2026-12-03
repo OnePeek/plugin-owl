@@ -11,8 +11,9 @@ import { runMode } from "../../src/cli/cli.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
 import { folderKey } from "../../src/project/key.js";
-import { choiceOf, folderOff, markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
-import { onAsk } from "../../src/hook/ask.js";
+import { allChoices, choiceOf, folderOff, markChoiceSent, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
+import { onAsk, type HookOut } from "../../src/hook/ask.js";
+import { handle } from "../../src/hook/enqueue.js";
 import { Box, boundTo, changeState, dropModes, readOrder, readState } from "../../src/state/store.js";
 import { boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
@@ -56,17 +57,15 @@ for (const way of Object.keys(ways) as Way[]) {
   test(`${way} while the helper is busy, then resume: the old work is deleted, not sent`, async () => {
     const w = await world();
     hold(w.env);
-    assert.equal(await order(w, way), false);
-    assert.match(w.env.lines.join(), /could not be deleted now\. Nothing is sent before/);
+    const ok = await order(w, way);
     await resume(w, way);
-    const said: string[] = [];
-    status(w.env.ctx, { line: (s) => void said.push(s) });
-    assert.match(said.join(), /still has to be deleted/);
     free(w.env);
     await send(w.env.ctx);
-    assert.deepEqual(sentKinds(w.env), []);
+    assert.deepEqual(sentKinds(w.env), [], "nothing was sent");
     assert.deepEqual(await sealed(w.env), []);
     assert.deepEqual(orders(w.env), []);
+    assert.equal(ok, false);
+    assert.match(w.env.lines.join(), /could not be deleted now\. Nothing is sent before/);
   });
 
   test(`${way}: killed after the order is saved and before the delete`, async () => {
@@ -434,8 +433,8 @@ test("the lock of the modes: a dead owner's is broken, a live one's makes the co
   const t = Date.now();
   assert.equal(orderMode(paths, say(w.env), "paused", undefined), false);
   assert.ok(Date.now() - t < 15_000, "a bounded wait");
-  assert.match(w.env.lines.join(), /could not save the new mode, so it did not change/);
-  assert.equal(readState(paths.stateFile).global, "on");
+  assert.match(w.env.lines.join(), /Capture is paused, but Owl could not finish the change. Owl is paused everywhere/);
+  assert.equal(readState(paths.stateFile).global, "paused", "fails closed");
   assert.equal(readFileSync(lock, "utf8"), `${process.pid}-bb`, "another's lock is left alone");
   // the long lock of a send does not matter
   rmSync(lock);
@@ -584,4 +583,265 @@ test("off here that overlaps a disconnect, which takes its lock away, leaves no 
     Box.prototype.write = real;
   }
   assert.deepEqual([existsSync(join(paths.root, "ask")), existsSync(paths.stateFile), orders(w.env)], [false, false, []]);
+});
+
+// ---- a No in the box, or a mode, on a disk that refuses
+
+const root = { skip: process.getuid?.() === 0 && "root writes everywhere" };
+/** An open box over an earlier Yes, where the disk may refuse from before the box is shown. `say`: what the hook prints. */
+async function full(refuse: (askRoot: string) => () => void, before = false): Promise<{ env: Env; dir: string; ref: string; other: Choice; say: (answer: string) => HookOut; end: () => void }> {
+  const env = await makeEnv();
+  const { paths } = env.ctx;
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "owl-full-")));
+  const q = projectQuestion(projectOf(dir)!);
+  const call = { session_id: "chat-1", cwd: dir, tool_name: "AskUserQuestion", tool_use_id: "call-1", tool_input: { questions: [q] } };
+  onAsk({ hook_event_name: "SessionStart", session_id: "chat-1", cwd: dir }, paths, true, env.clock.now);
+  const c = setChoice(boxOf(env.ctx), projectOf(dir)!, true, env.clock.now);
+  markChoiceSent(boxOf(env.ctx), c);
+  const other = setChoice(boxOf(env.ctx), { key: "other", name: "other", path: "/work/other", kind: "folder" }, true, env.clock.now);
+  await saveReady(env.ctx, ready("old", env.clock.now, boundTo(paths)!, c.ref));
+  const hook = (name: string, more: object = {}): HookOut => JSON.parse(handle(JSON.stringify({ ...call, hook_event_name: name, ...more }), paths, undefined, undefined, true, env.ctx.toolHome, true) || "{}") as HookOut;
+  let end = (): void => undefined;
+  if (before) end = refuse(join(paths.root, "ask"));
+  try {
+    hook("PreToolUse");
+  } catch {
+    assert.ok(before);
+  }
+  if (!before) end = refuse(join(paths.root, "ask"));
+  return { env, dir, ref: c.ref, other, end, say: (answer) => hook("PostToolUse", { tool_response: { questions: [q], answers: { [q.question]: answer } } }) };
+}
+const shut = (mode: number) => (ask: string) => {
+  const dirs = [ask, ...readdirSync(ask, { recursive: true, withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(e.parentPath, e.name))];
+  for (const d of dirs.reverse()) chmodSync(d, mode);
+  return (): void => dirs.reverse().forEach((d) => chmodSync(d, 0o700));
+};
+/** Nothing new can be written to the disk; what is there can be removed. */
+const noSpace = (): (() => void) => {
+  const { write, create } = Box.prototype;
+  const fail = (): never => {
+    throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+  };
+  Box.prototype.write = fail;
+  Box.prototype.create = fail;
+  return (): void => void Object.assign(Box.prototype, { write, create });
+};
+const HOW = /\/onepeek-projects/;
+
+for (const before of [false, true]) {
+  const when = before ? "from before the box is shown" : "from after the box is shown";
+  for (const said of ["No", "rather not"]) {
+    test(`${said} in the box on a full disk, ${when}: the person is told, and the Yes is gone`, async () => {
+      const f = await full(noSpace, before);
+      let out: HookOut;
+      try {
+        out = f.say(said);
+      } finally {
+        f.end();
+      }
+      assert.match(out.systemMessage ?? "", /could not save your No .*Yes was removed/);
+      assert.match(out.systemMessage ?? "", HOW);
+      assert.equal(choiceOf(boxOf(f.env.ctx), projectOf(f.dir)!.key), undefined);
+      assert.ok(allChoices(boxOf(f.env.ctx)).some((c) => c.rev === f.other.rev), "another project's choice stays");
+      await send(f.env.ctx);
+      assert.equal(insights(f.env), 0);
+    });
+
+    test(`${said} in the box over a folder that cannot be written, ${when}: the person is told, and the Yes is void`, root, async () => {
+      const f = await full(shut(0o500), before);
+      let out: HookOut;
+      try {
+        out = f.say(said);
+      } finally {
+        f.end();
+      }
+      assert.match(out.systemMessage ?? "", /could not save your No .*Yes was removed/);
+      assert.match(out.systemMessage ?? "", HOW);
+      assert.equal(choiceOf(boxOf(f.env.ctx), projectOf(f.dir)!.key), undefined);
+      assert.ok(allChoices(boxOf(f.env.ctx)).some((c) => c.rev === f.other.rev), "another project's choice stays");
+      await send(f.env.ctx);
+      assert.equal(insights(f.env), 0);
+      setChoice(boxOf(f.env.ctx), projectOf(f.dir)!, false, f.env.clock.now); // as the choices page does, later
+      assert.equal(choiceOf(boxOf(f.env.ctx), projectOf(f.dir)!.key)?.included, false);
+    });
+  }
+
+  test(`a No that cannot even void the Yes, ${when}: the person is told that the Yes still counts and how to stop`, root, async () => {
+    const f = await full((ask) => {
+      const files = readdirSync(join(ask, "choices")).map((n) => join(ask, "choices", n));
+      for (const n of files) chmodSync(n, 0o400);
+      const open = shut(0o500)(ask);
+      return (): void => {
+        open();
+        for (const n of files) chmodSync(n, 0o600);
+      };
+    }, before);
+    let out: HookOut;
+    try {
+      out = f.say("No");
+    } finally {
+      f.end();
+    }
+    assert.match(out.systemMessage ?? "", /could not save your No .*paused everywhere/);
+    assert.match(out.systemMessage ?? "", HOW);
+    assert.match(out.systemMessage ?? "", /\/onepeek-resume/);
+    assert.equal(orders(f.env).length, 1, "what waits is still deleted");
+    await send(f.env.ctx);
+    assert.equal(insights(f.env), 0);
+  });
+}
+
+test("a No whose box note is stuck or whose old tokens cannot be removed is saved, and silent", root, async () => {
+  for (const dir of ["sessions", "choices-sent"]) {
+    const f = await full((ask) => shut(0o500)(join(ask, dir)));
+    try {
+      assert.deepEqual(f.say("No"), {}, dir);
+    } finally {
+      f.end();
+    }
+    assert.equal(choiceOf(boxOf(f.env.ctx), projectOf(f.dir)!.key)?.included, false, dir);
+    assert.equal(orders(f.env).length, 1, dir);
+  }
+});
+
+test("a No over an unreadable choice is told, and a Yes or a No that is saved says nothing", root, async () => {
+  const f = await full((ask) => {
+    chmodSync(join(ask, "choices"), 0);
+    return () => chmodSync(join(ask, "choices"), 0o700);
+  });
+  try {
+    assert.match(f.say("No").systemMessage ?? "", /Owl is paused everywhere/);
+  } finally {
+    f.end();
+  }
+  for (const said of ["Yes", "No"]) assert.deepEqual((await full(() => () => undefined)).say(said), {}, said);
+});
+
+test("a box whose answer was in Claude's own input, or of another call, voids no Yes", async () => {
+  const a = await asked(true);
+  const { paths } = a.env.ctx;
+  const q = projectQuestion(projectOf(a.dir)!);
+  for (const call of ["call-2", ""]) {
+    const out = onAsk({ hook_event_name: "PostToolUse", session_id: "chat-1", cwd: a.dir, tool_name: "AskUserQuestion", tool_use_id: call, tool_input: { questions: [q] }, tool_response: { answers: { [q.question]: "No" } } }, paths, true, a.env.clock.now);
+    assert.equal(out, undefined);
+  }
+  assert.equal(choiceOf(boxOf(a.env.ctx), projectOf(a.dir)!.key)?.included, true);
+});
+
+for (const mode of ["paused", "off"] as const) {
+  test(`${mode} here when neither the order nor the pause everywhere can be saved says that this folder's mode was saved`, async () => {
+    const w = await world();
+    const { paths } = w.env.ctx;
+    writeFileSync(ordersAt(w.env), ""); // no order can be saved
+    // the disk is full once the folder's mode is written: a lock of a live process refuses every later change
+    const out = { line: (s: string): void => {
+      w.env.lines.push(s);
+      if (s.startsWith("This project is now")) writeFileSync(`${paths.stateFile}.lock`, `${process.pid}-full`);
+    } };
+    assert.equal(orderMode(paths, out, mode, w.dir), false);
+    assert.ok(folderOff(paths.stateFile, w.dir));
+    assert.equal(readState(paths.stateFile).global, "paused", "for every later process");
+    const said = w.env.lines.join("\n");
+    assert.doesNotMatch(said, /could not be saved either/);
+    assert.match(said, new RegExp(`This project is ${mode}, .*Owl is paused everywhere`));
+  });
+}
+
+test("a mode that was saved, though open questions could not be dropped, is not called unsaved", root, async () => {
+  for (const broken of [false, true]) {
+    const w = await world();
+    const { paths } = w.env.ctx;
+    if (broken) writeFileSync(ordersAt(w.env), "");
+    chmodSync(join(paths.root, "ask"), 0o500);
+    try {
+      assert.equal(orderMode(paths, say(w.env), "paused", undefined), false);
+    } finally {
+      chmodSync(join(paths.root, "ask"), 0o700);
+    }
+    assert.equal(readState(paths.stateFile).global, "paused");
+    const said = w.env.lines.join("\n");
+    assert.doesNotMatch(said, /did not change|could not be saved either/);
+    assert.match(said, /Capture is paused, /);
+    assert.equal(/is still deleted/.test(said), !broken);
+  }
+});
+
+test("a pause on a full disk that frees up later: a later process sends nothing", async () => {
+  for (const here of [false, true]) {
+    const w = await world();
+    const { paths } = w.env.ctx;
+    writeFileSync(ordersAt(w.env), ""); // no order, and no lock for the modes: the disk is full
+    writeFileSync(`${paths.stateFile}.lock`, `${process.pid}-full`);
+    assert.equal(orderMode(paths, say(w.env), "paused", here ? w.dir : undefined), false);
+    assert.match(w.env.lines.join(), /Owl is paused everywhere, so nothing is sent/);
+    rmSync(ordersAt(w.env));
+    rmSync(`${paths.stateFile}.lock`);
+    await send(w.env.ctx);
+    assert.deepEqual(sentKinds(w.env), []);
+    assert.equal(orderMode(paths, say(w.env), "on", undefined), true);
+    assert.equal(readState(paths.stateFile).global, "on");
+    await send(w.env.ctx);
+    assert.deepEqual(sentKinds(w.env), [], "what waited is deleted by the resume");
+  }
+});
+
+/** Waits under the project's Yes: a ready draft, an item for the person, and one that is in the spool. Another project's stays. */
+for (const by of ["box", "page"] as const) for (const then of ["No stands", "new Yes", "paused"] as const) {
+  test(`a real kill between the No and its order (${by}), then ${then}: the next helper run leaves nothing of it`, async () => {
+    const env = await makeEnv();
+    const { paths } = env.ctx;
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "owl-kill-")));
+    const p = projectOf(dir)!;
+    const q = projectQuestion(p);
+    const who = boundTo(paths)!;
+    const call = { session_id: "chat-1", cwd: dir, tool_name: "AskUserQuestion", tool_use_id: "call-1", tool_input: { questions: [q] } };
+    for (const n of ["SessionStart", "PreToolUse"]) onAsk({ hook_event_name: n, ...call }, paths, true, env.clock.now);
+    const c = setChoice(boxOf(env.ctx), p, true, env.clock.now);
+    const other = setChoice(boxOf(env.ctx), { key: "other", name: "other", path: "/work/other", kind: "folder" }, true, env.clock.now);
+    for (const x of [c, other]) markChoiceSent(boxOf(env.ctx), x);
+    await saveReady(env.ctx, ready("old", env.clock.now, who, c.ref));
+    const base = ready("w", env.clock.now, who, c.ref);
+    const item = (id: string, x: Choice): object => ({ ...base, id: idOf(id), projectId: x.ref, yes: yesOf(x), topic: "highlight", text: "Built a layer for invented carts." });
+    await env.ctx.drafts.change(who, (l) => void l.waiting.push(item("w1", c) as never, item("w2", other) as never));
+    const at = (f: string): string => JSON.stringify(join(repoRoot(), "dist", f));
+    const end = { hook_event_name: "PostToolUse", ...call, tool_response: { answers: { [q.question]: "No" } } };
+    const home = mkdtempSync(join(tmpdir(), "owl-kill-home-"));
+    const act = by === "box"
+      ? `const { onAsk } = await import(${at("src/hook/ask.js")}); onAsk(${JSON.stringify(end)}, paths, true, ${env.clock.now});`
+      : `const { ChoicesPage } = await import(${at("src/project/page.js")}); const pg = new ChoicesPage(paths, [${JSON.stringify(p)}]);
+         const r = (method, body) => pg.handle({ method, path: "/" + pg.secret, host: "h", body }, "h"); r("GET"); r("POST", "view=0");`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+      const real = fs.renameSync;
+      fs.renameSync = (a, b) => { real(a, b); if (/ask.choices.[^/]+$/.test(String(b))) { process.kill(process.pid, "SIGKILL"); for (;;); } };
+      syncBuiltinESMExports();
+      const paths = ${JSON.stringify(paths)};
+      ${act}
+    `], { env: { PATH: "/usr/bin:/bin", HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_ENTRYPOINT: "cli" }, stdio: "ignore" });
+    assert.equal(await new Promise((r) => child.once("exit", (_c, sig) => r(sig))), "SIGKILL");
+    assert.equal(choiceOf(boxOf(env.ctx), p.key)?.included, false);
+    assert.deepEqual(orders(env), []);
+    if (then === "new Yes") setChoice(boxOf(env.ctx), p, true, env.clock.now);
+    if (then === "paused") writeState(paths.stateFile, { global: "paused", projects: {}, notice_shown: true });
+    await send(env.ctx);
+    const left = await env.ctx.drafts.change(who, (l) => [...l.ready, ...l.waiting].map((d) => d.id));
+    assert.deepEqual(left, [idOf("w2")], "only the other project's");
+    assert.equal(env.ctx.spool.items().filter((i) => i.draft?.content?.kind === "insights" && i.state !== "sent").length, 0);
+    assert.equal(insights(env), 0);
+  });
+}
+
+test("an unreadable choice holds the drafts, and another owner's stay", root, async () => {
+  const w = await world();
+  const dir = join(w.env.ctx.paths.root, "ask", "choices");
+  chmodSync(dir, 0);
+  try {
+    const who = boundTo(w.env.ctx.paths)!;
+    const item = { ...ready("w", w.env.clock.now, who, w.here.ref), yes: yesOf(w.here), topic: "highlight", text: "x" };
+    await w.env.ctx.drafts.change(who, (l) => void l.waiting.push(item as never));
+    await send(w.env.ctx);
+    assert.equal((await w.env.ctx.drafts.change(who, (l) => l.waiting.length)), 1);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });

@@ -4,12 +4,12 @@ import { itemQuestion, itemsAnswered, itemsShown } from "../ask/items.js";
 import { askNow } from "../ask/stop.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
-import { folderOff, projectAllowed } from "../project/choices.js";
-import { placesOf, projectOf, treeOf } from "../project/key.js";
-import { boxAnswered, boxShown, callId, HEADER, inputQuestions, startNote } from "../project/question.js";
+import { choiceOf, folderOff, projectAllowed, setChoice, endYes, yesMayStand } from "../project/choices.js";
+import { placesOf, projectOf, treeOf, type Project } from "../project/key.js";
+import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, YES, type BoxQuestion } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
-import { Box, dropOpen, endIfDisconnected, wipeAsk } from "../state/store.js";
+import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from "../state/store.js";
 
 export interface HookOut {
   systemMessage?: string;
@@ -55,6 +55,72 @@ function shownBefore(box: Box, sid: string, ev: Record<string, unknown>): boolea
   return !box.list("items").some((n) => n.startsWith("shown.") && box.read<{ call: string }>(`items/${n}`)?.call === callId(ev));
 }
 
+interface No {
+  project: Project;
+  /** The exact word No, not a free answer. */
+  word: boolean;
+}
+
+/** The person's No in this very box, over a Yes. Without a note that the box was shown (it could not be saved) it counts too. */
+function noOverYes(box: Box, sid: string, ev: Record<string, unknown>): No | undefined {
+  const dir = sessionDir(box, sid);
+  const q = box.read<{ kind: string; ask: BoxQuestion; project: Project }>(`${dir}/question`);
+  const qs = inputQuestions(ev["tool_input"]);
+  const answers = answersOf(ev);
+  if (q?.kind !== "project" || !answers || !callId(ev) || qs.length !== 1 || !sameQuestion(qs[0], q.ask)) return undefined;
+  const shown = box.read<{ call: string }>(`${dir}/shown`)?.call ?? callId(ev);
+  const said = Object.keys(answers).length === 1 ? answers[q.ask.question] : undefined;
+  if (shown !== callId(ev) || said === YES || !yesMayStand(box, q.project.key)) return undefined;
+  return { project: q.project, word: said === "No" };
+}
+
+function orderDelete(box: Box, ref: string | undefined): void {
+  try {
+    if (ref) saveOrder(box.paths, { installId: box.who.installId, accountId: box.who.accountId, reason: "project_off", projects: [ref] });
+  } catch {
+    // the No stands, so its work is not sent; the helper deletes it
+  }
+}
+
+/** A No never gets lost silently: when it cannot be saved, the Yes is removed, and the person is told. */
+function answered(box: Box, sid: string, ev: Record<string, unknown>, now: number): HookOut | undefined {
+  const no = noOverYes(box, sid, ev);
+  const old = no && choiceOf(box, no.project.key);
+  let failed = false;
+  try {
+    boxAnswered(box, sid, ev, now);
+  } catch (e) {
+    if (!no) throw e;
+    failed = true;
+  }
+  if (!no) return undefined;
+  const { project } = no;
+  const stands = (): boolean => yesMayStand(box, project.key) && choiceOf(box, project.key)?.rev === old?.rev; // a newer choice is not this Yes
+  if (!failed && !stands()) return undefined;
+  if (stands()) {
+    try {
+      setChoice(box, project, false, now, no.word || old?.answered === true);
+    } catch {
+      // looked at below
+    }
+  }
+  const c = choiceOf(box, project.key);
+  const unsaved = !c || c.rev === old?.rev;
+  if (!unsaved) {
+    orderDelete(box, old?.ref);
+    return undefined;
+  }
+  const gone = endYes(box, project.key, old?.ref);
+  const stopped = !gone && stopAll(box.paths);
+  const what = `OnePeek Owl could not save your No for ${project.name}: the disk is full, or Owl's folder cannot be written.`;
+  const then = gone
+    ? "Your earlier Yes was removed, so this project is off. Free some space and run /onepeek-projects to check it."
+    : stopped
+      ? "Your earlier Yes could not be removed, so Owl is paused everywhere and nothing is sent. Free some space and untick this project with /onepeek-projects before you run /onepeek-resume."
+      : `${old ? "Your earlier Yes still counts" : "An earlier Yes may still count"}, so work here can still be sent. To stop Owl, run /onepeek-pause. Or free some space and untick this project with /onepeek-projects.`;
+  return { systemMessage: `${what} ${then}` };
+}
+
 function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean, now: number): HookOut | undefined {
   const name = str(ev["hook_event_name"]);
   if (name === "PreToolUse" || name === "PostToolUse") {
@@ -63,8 +129,8 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
       boxShown(box, sid, ev);
       return itemsShown(box, sid, ev, now) === "deny" || shownBefore(box, sid, ev) ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
     }
-    boxAnswered(box, sid, ev, now);
-    return itemsAnswered(box, sid, ev, now) ? { helper: true } : undefined;
+    const told = answered(box, sid, ev, now);
+    return itemsAnswered(box, sid, ev, now) ? { ...told, helper: true } : told;
   }
   const cwd = str(ev["cwd"]).slice(0, 1024);
   const p = projectOf(cwd);

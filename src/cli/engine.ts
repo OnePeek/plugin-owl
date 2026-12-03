@@ -14,7 +14,7 @@ import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, ye
 import type { DeleteReason } from "../insight/drafts.js";
 import { binding, Box, boundTo, dropOpen, ordersWait, readState, wipeAsk, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
-import { applyAnswers, deleteLater, purge } from "./waiting.js";
+import { applyAnswers, deleteLater, purge, sweepDrafts } from "./waiting.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
@@ -204,7 +204,11 @@ export async function send(ctx: Ctx): Promise<SendOutcome> {
   const early = gate(ctx);
   if (early) {
     // nothing is sent, but what must go is deleted also while Owl is paused, off, revoked or waiting
-    if (ordersWait(ctx.paths)) await withLock(ctx.paths.lockFile, () => purge(ctx), 0);
+    await withLock(ctx.paths.lockFile, async () => {
+      if (ordersWait(ctx.paths)) await purge(ctx);
+      await sweepDrafts(ctx);
+      dropStale(ctx);
+    }, 0);
     return early;
   }
   const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx), 120_000);
@@ -234,6 +238,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   wipeSpool(ctx.spool, true); // a helper of an open 0.1.0 session may have written since this one started
   if (!(await purge(ctx))) return "wait";
   await applyAnswers(ctx);
+  await sweepDrafts(ctx);
   const busy = !(await intake(ctx));
 
   /** Signed here and never on the wire without an answer. Whatever else is signed, the server may hold. */

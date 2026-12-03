@@ -40,7 +40,36 @@ export function readState(file: string): State {
   const ok = (m: unknown): m is Mode => m === "on" || m === "paused" || m === "off";
   const projects: Record<string, Mode> = {};
   for (const [k, v] of Object.entries(s.projects ?? {})) if (ok(v)) projects[k] = v;
-  return { global: ok(s.global) ? s.global : "on", projects, notice_shown: s.notice_shown === true };
+  const global = ok(s.global) ? s.global : "on";
+  return { global: global === "on" && existsSync(stopFile(dirname(file))) ? "paused" : global, projects, notice_shown: s.notice_shown === true };
+}
+
+/** There when a stop could not be saved: everything then counts as paused, for every process, until a mode is saved. It is empty. */
+const stopFile = (root: string): string => join(root, "stopped");
+
+/**
+ * A No, pause or off could not be saved. Needs no room for data: an empty file, or an old one under its name. The open
+ * questions go first, which may free some. False: not even that worked.
+ */
+export function stopAll(paths: Paths): boolean {
+  const file = stopFile(paths.root);
+  for (const make of [
+    () => writeFileSync(file, "", { flag: "wx", mode: 0o600 }),
+    () => {
+      for (const d of [tokenDir(paths.root), itemsDir(paths.root)]) rmSync(d, { recursive: true, force: true });
+      writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+    },
+    () => renameSync(epochFile(paths.root), file),
+  ]) {
+    if (existsSync(file)) break;
+    try {
+      make();
+    } catch {
+      // the next way
+    }
+  }
+  endIfDisconnected(paths);
+  return existsSync(file);
 }
 
 /** Pause or off, also of one folder: no question that is open may still be answered. */
@@ -73,12 +102,14 @@ export function changeState(file: string, fn: (s: State) => void): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 10);
   }
   let s: State;
+  const stopped = existsSync(stopFile(dirname(file)));
   try {
     if (existsSync(file)) readFileSync(file); // there but not readable now: it throws, and nothing is written over it
     s = readState(file);
     fn(s);
     if (!isMine()) throw new Error("the lock was broken"); // this process was stopped for very long
     writeJsonPrivate(file, s);
+    if (stopped) rmSync(stopFile(dirname(file)), { force: true }); // the saved mode has it now
   } finally {
     if (isMine()) rmSync(lock, { force: true });
   }
@@ -87,7 +118,7 @@ export function changeState(file: string, fn: (s: State) => void): void {
 
 /** A disconnect, or its end: no lock of a command that died stays. */
 export function dropModes(file: string): void {
-  for (const f of [file, modesLock(file), `${modesLock(file)}.break`]) rmSync(f, { force: true });
+  for (const f of [file, stopFile(dirname(file)), modesLock(file), `${modesLock(file)}.break`]) rmSync(f, { force: true });
 }
 
 /** Capture is allowed only when neither the global nor the project mode stops it. */
@@ -241,7 +272,10 @@ export const dropOrders = (paths: Paths): void => removeDir(ordersDir(paths.root
 
 /** An order saved while a disconnect ran: that one deleted all work, and nothing about the person stays. */
 export function endIfDisconnected(paths: Paths): void {
-  if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) dropOrders(paths);
+  if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) {
+    dropOrders(paths);
+    rmSync(stopFile(paths.root), { force: true });
+  }
 }
 
 /** The install and account as Connect last wrote them, whatever the consent is (for the helper). */
