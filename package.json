@@ -1,6 +1,6 @@
 {
   "name": "@onepeek/owl",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OnePeek Owl, the OnePeek plug-in for Claude Code. It reads no chat and no commits.",
   "license": "Apache-2.0",
   "type": "module",

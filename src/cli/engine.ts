@@ -1,6 +1,6 @@
 // The helper's pipeline: checked draft or choice -> spool -> sign under the lock -> send. A draft of another install or account,
 // without consent, or of a project that is off now is deleted, never sent.
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { buildContent, buildGap, choiceContent, insightContent, type BuildMeta, type Content } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
@@ -24,6 +24,8 @@ import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import type { Owner } from "../insight/types.js";
+import { noteFailure, STEP_CODES } from "../status/history.js";
+import { computeStatus, noteReported, noteReportFailed, reportDue } from "../status/report.js";
 
 const BUSY_WAIT_MS = 5_000;
 const BUSY_TRIES = 3;
@@ -34,6 +36,11 @@ const BATCH_BYTES = 60_000;
 const AFTER_CHAIN: readonly (Reason | undefined)[] = ["content_held", "injection_screen", "no_insights_consent"];
 const DAY_MS = 86_400_000;
 const TOKEN_SLACK_MS = 60_000;
+const MAX_BACKOFF_MS = 15 * 60_000;
+/** A chat with a hook event this recent and no SessionEnd counts as open: the sender keeps retrying while one is. */
+export const OPEN_CHAT_MS = 60 * 60_000;
+/** One retrying sender at a time; a mark older than this was left by one that died. */
+const RETRIER_STALE_MS = 20 * 60_000;
 /** A flagged item is offered right after its save: until then the helper does not count it as a No. */
 const OFFER_SLACK_MS = 5 * 60_000;
 
@@ -128,7 +135,17 @@ const ageOf = (ctx: Ctx): number => (ctx.vault().install?.limits.max_record_age_
 async function intake(ctx: Ctx): Promise<boolean> {
   const box = Box.open(ctx.paths);
   const installId = ctx.vault().install?.install_id;
-  if (!box || box.who.installId !== installId) return true;
+  if (!box || box.who.installId !== installId) {
+    // signed in with insights on, yet the store cannot be opened or names another install: a failure, never silent (audit Major 3)
+    const b = boundTo(ctx.paths);
+    if (installId && b?.consent && !existsSync(ctx.paths.removingFile) && !existsSync(ctx.paths.disconnectedFile)) {
+      const c = ctx.controls();
+      noteFailure(c, b.installId !== installId ? "install_mismatch" : "store_unreadable", ctx.now());
+      ctx.saveControls(c);
+    }
+    return true;
+  }
+  stepsWorked(ctx);
   const { accountId, consentVersion } = box.who;
   const age = ageOf(ctx);
   const owner = { installId, accountId };
@@ -178,7 +195,7 @@ export async function accessToken(ctx: Ctx, api: Api, force = false): Promise<st
   if (r.status !== 200 || !b?.access_token || !b.refresh_token) {
     const c = ctx.controls();
     c.blocked = "reconnect";
-    c.last_error = r.reason ?? r.oauthError ?? `http_${r.status}`;
+    noteFailure(c, r.reason ?? r.oauthError ?? `http_${r.status}`, ctx.now());
     ctx.saveControls(c);
     const { access_token: _a, access_expires_at: _e, ...rest } = ctx.vault();
     ctx.saveVault(rest);
@@ -416,7 +433,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       continue;
     }
     const why: Reason | undefined = reply.reason;
-    c.last_error = why ?? `http_${reply.status}`;
+    noteFailure(c, why ?? `http_${reply.status}`, ctx.now());
     if (reply.status === 422) {
       // the server stored nothing: the record at failed_index will never be sent; a content-free `held` entry takes its seq
       const idx = (reply.body as { failed_index?: number } | undefined)?.failed_index;
@@ -535,14 +552,14 @@ function offline(ctx: Ctx, any: boolean): SendOutcome {
   const c = ctx.controls();
   c.failures = (c.failures ?? 0) + 1;
   c.next_attempt_at = ctx.now() + backoff(c.failures);
-  c.last_error = "network";
+  noteFailure(c, "network", ctx.now());
   ctx.saveControls(c);
   return any ? "sent" : "wait";
 }
 
-/** 1 min doubling to 1 h (§6.3). */
-function backoff(failures: number): number {
-  return Math.min(3_600_000, 60_000 * 2 ** Math.min(Math.max(failures, 1) - 1, 6));
+/** 1, 2, 4, 8, then every 15 minutes (decision 624). */
+export function backoff(failures: number): number {
+  return Math.min(MAX_BACKOFF_MS, 60_000 * 2 ** Math.min(Math.max(failures, 1) - 1, 4));
 }
 
 function untilMidnightUtc(now: number): number {
@@ -550,16 +567,126 @@ function untilMidnightUtc(now: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - now;
 }
 
-/** One background run. Busy drafts are tried a few times; anything else that cannot go now waits for the next hook. */
-export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
-  for (let i = 0; i < BUSY_TRIES; i++) {
-    try {
-      const until = ctx.controls().next_attempt_at ?? 0;
-      if ((await send(ctx)) !== "wait" || until > ctx.now() || (ctx.controls().next_attempt_at ?? 0) > ctx.now()) return;
-    } catch {
-      return; // never in the way: stay silent
+/** The sender's own steps worked: a step failure in the history is over. Written only when one is open. */
+function stepsWorked(ctx: Ctx): void {
+  const c = ctx.controls();
+  if (!(c.history ?? []).some((f) => STEP_CODES.has(f.code) && f.at > (c.steps_ok_at ?? 0))) return;
+  c.steps_ok_at = ctx.now();
+  ctx.saveControls(c);
+}
+
+/**
+ * The device status report (status/report.ts), under the file lock: the token may be refreshed. Posted when the state
+ * changed and otherwise at most every 15 minutes. True when it was stored. Silent on any failure.
+ */
+export async function reportStatus(ctx: Ctx): Promise<boolean> {
+  const now = ctx.now();
+  const c = ctx.controls();
+  const report = computeStatus(ctx.paths, c);
+  if (!reportDue(ctx.paths, c, now, report)) return false;
+  const v = ctx.vault();
+  const signer = ctx.signer();
+  if (!v.install || !signer) return false;
+  const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl, v.dpop_nonce);
+  try {
+    let token = await accessToken(ctx, api);
+    if (!token) return false;
+    const post = (): Promise<Reply> => api.call("POST", PATHS.status(v.install!.install_id), { token: token!, json: report });
+    let r = await post();
+    if (r.status === 401 && (r.reason === "invalid_token" || r.reason === "dpop_invalid")) {
+      token = await accessToken(ctx, api, true);
+      if (!token) return false;
+      r = await post();
     }
-    await sleep(BUSY_WAIT_MS);
+    ctx.saveVault({ ...ctx.vault(), ...(api.nonce ? { dpop_nonce: api.nonce } : {}) });
+    if (r.status === 204 || r.status === 200) {
+      noteReported(ctx.paths.root, report, now);
+      return true;
+    }
+    noteReportFailed(ctx.paths.root, now, r.status === 429 ? (r.retryAfter ?? 60) * 1000 : r.status === 403 || r.status === 404 ? 15 * 60_000 : 0);
+  } catch {
+    noteReportFailed(ctx.paths.root, now, 0);
+  }
+  return false;
+}
+
+/** A chat is open: a hook event within the last hour and no SessionEnd. */
+export function chatOpen(ctx: Ctx): boolean {
+  const box = Box.open(ctx.paths);
+  if (!box) return false;
+  const now = ctx.now();
+  return box.list("sessions").some((n) => {
+    if (existsSync(box.path(`sessions/${n}/ended`))) return false;
+    const seen = (rel: string): number => {
+      try {
+        return statSync(box.path(rel)).mtimeMs;
+      } catch {
+        return 0;
+      }
+    };
+    return now - Math.max(seen(`sessions/${n}`), seen(`sessions/${n}/times`)) < OPEN_CHAT_MS;
+  });
+}
+
+/** A failed send waits for its next try (not a block, a pause or the daily cap's midnight alone). */
+const retryWaits = (c: ReturnType<Ctx["controls"]>): boolean => (c.failures ?? 0) > 0 && c.next_attempt_at !== undefined && !c.blocked;
+
+/** Of many helpers, one retries: true for the one holding the mark. */
+function holdRetrier(file: string, now: number): boolean {
+  for (let i = 0; i < 2; i++) {
+    try {
+      writeFileSync(file, String(process.pid), { flag: "wx", mode: 0o600 });
+      return true;
+    } catch {
+      try {
+        if (now - statSync(file).mtimeMs < RETRIER_STALE_MS) return false;
+        rmSync(file, { force: true });
+      } catch {
+        return false;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * One background run. Busy drafts are tried a few times; then the status is reported. While a chat is open and a send
+ * failed, this run stays and tries again on the backoff (1, 2, 4, 8, then every 15 minutes); every hook also tries.
+ */
+export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
+  const once = async (): Promise<void> => {
+    for (let i = 0; i < BUSY_TRIES; i++) {
+      try {
+        const until = ctx.controls().next_attempt_at ?? 0;
+        if ((await send(ctx)) !== "wait" || until > ctx.now() || (ctx.controls().next_attempt_at ?? 0) > ctx.now()) break;
+      } catch {
+        break; // never in the way: stay silent
+      }
+      await sleep(BUSY_WAIT_MS);
+    }
+    try {
+      await withLock(ctx.paths.lockFile, () => reportStatus(ctx), 0);
+    } catch {
+      // the next hook tries again
+    }
+  };
+  await once();
+  if (!retryWaits(ctx.controls()) || !chatOpen(ctx)) return;
+  const mark = join(ctx.paths.root, "retrier");
+  if (!holdRetrier(mark, Date.now())) return; // real time: the mark is a file
+  try {
+    for (let round = 0; round < 200; round++) {
+      const c = ctx.controls();
+      if (!retryWaits(c) || !chatOpen(ctx)) return;
+      await sleep(Math.min(MAX_BACKOFF_MS, Math.max(1_000, (c.next_attempt_at ?? 0) - ctx.now())));
+      const t = new Date();
+      utimesSync(mark, t, t);
+      await once();
+    }
+  } catch {
+    // silent
+  } finally {
+    rmSync(mark, { force: true });
   }
 }
 

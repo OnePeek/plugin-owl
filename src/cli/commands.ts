@@ -23,6 +23,7 @@ import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
+import { computeStatus } from "../status/report.js";
 
 /** A generic label from the OS and the tool only, `<OS> - <Tool>` (AIP-J1); the machine host name is never sent (rule E1). */
 export function deviceLabel(os: string = osPlatform(), tool: ToolId = DEFAULT_TOOL): string {
@@ -457,7 +458,16 @@ export function status(ctx: Ctx, out: Out): void {
   else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
   else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
   if (c.purge?.length || ordersWait(ctx.paths)) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
-  if (c.last_error && !c.blocked) out.line(`Last problem: ${c.last_error} (will retry).`);
+  const now = computeStatus(ctx.paths, c);
+  if (now.reason === "sends_failing") out.line(`Not sending: sends failing: ${now.last_error ?? "unavailable"}.${c.blocked ? "" : " Owl tries again on its own."}`);
+  else if (now.reason === "plugin_outdated") out.line("Not sending: plug-in out of date: update it.");
+  else if (now.reason === "insights_off") out.line("Not sending: insights are off.");
+  else if (now.state === "waiting_review") out.line("Waiting for your review: a review box is open.");
+  const history = c.history ?? [];
+  if (history.length > 0) {
+    out.line(`Failures (last ${history.length}, newest first):`);
+    for (const f of [...history].reverse()) out.line(`  ${new Date(f.at).toISOString()}  ${f.code}`);
+  }
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }
 

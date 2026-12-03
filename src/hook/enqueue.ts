@@ -16,7 +16,9 @@ import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { readState, savedState, takeConnected } from "../state/store.js";
+import { readJson, readState, savedState, takeConnected } from "../state/store.js";
+import { reportDue } from "../status/report.js";
+import type { Controls } from "../cli/ctx.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -62,6 +64,22 @@ function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: bool
   return true;
 }
 
+/**
+ * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the status
+ * changed or is 15 minutes old. Local files only; never fails the hook.
+ */
+function helperDue(home: Paths, retry: boolean): boolean {
+  if (!existsSync(home.vaultFile)) return false;
+  try {
+    const c = readJson<Controls>(home.controlsFile, {});
+    const now = Date.now();
+    if (retry && (c.failures ?? 0) > 0 && !c.blocked && (c.next_attempt_at ?? 0) <= now) return true;
+    return reportDue(home, c, now);
+  } catch {
+    return false;
+  }
+}
+
 function readStdin(): string {
   try {
     return readFileSync(0, "utf8").slice(0, 262144);
@@ -89,7 +107,7 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
   if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
     const said = adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome) ? onAsk(ev, home, canAsk) : undefined;
-    if (said?.helper) detach(helperJs, adapter, DRAIN_ENV);
+    if (said?.helper || helperDue(home, false)) detach(helperJs, adapter, DRAIN_ENV);
     const { helper: _, ...out } = said ?? {};
     return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
   }
@@ -101,12 +119,13 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (isOff(home) || global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
     if (adapter.id === DEFAULT_TOOL && existsSync(home.vaultFile)) onAsk(ev, home, false); // off or paused, everywhere or here: only notes that keep this chat silent
     if (CLOSING.has(name) && hasOldFiles(home)) detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
+    else if (!disconnected(home, adapter, toolHome) && helperDue(home, false)) detach(helperJs, adapter, DRAIN_ENV); // signs nothing: only says "paused"
     return undefined;
   }
   if (disconnected(home, adapter, toolHome)) return undefined;
   const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
-  if (CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) detach(helperJs, adapter, DRAIN_ENV);
+  if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true))) detach(helperJs, adapter, DRAIN_ENV);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
   // after Connect, the next message shows the one line (decision 621)
   const line = name === "prompt" && existsSync(home.vaultFile) ? takeConnected(home.root) : undefined;
