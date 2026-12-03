@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { breakIfStale } from "../cli/lock.js";
+import { BREAKER_STALE_MS, breakIfStale } from "../cli/lock.js";
 import type { DeleteReason } from "../insight/drafts.js";
 import { open, seal } from "../keystore/crypto.js";
 import type { Paths } from "../paths.js";
@@ -43,17 +43,12 @@ export function readState(file: string): State {
   return { global: ok(s.global) ? s.global : "on", projects, notice_shown: s.notice_shown === true };
 }
 
-export function writeState(file: string, state: State): void {
-  writeJsonPrivate(file, state);
-  dropIfStopped(file, state);
-}
-
 /** Pause or off, also of one folder: no question that is open may still be answered. */
 function dropIfStopped(file: string, state: State): void {
   if (state.global !== "on" || Object.values(state.projects).some((m) => m !== "on")) dropOpen(dirname(file));
 }
 
-const MODES_WAIT_MS = 5_000;
+const MODES_WAIT_MS = BREAKER_STALE_MS + 2_000; // a crash of another command only delays this one
 const modesLock = (file: string): string => `${file}.lock`;
 
 /**
@@ -243,6 +238,11 @@ export function ordersWait(paths: Paths): boolean {
 
 /** A disconnect has deleted all work. */
 export const dropOrders = (paths: Paths): void => removeDir(ordersDir(paths.root));
+
+/** An order saved while a disconnect ran: that one deleted all work, and nothing about the person stays. */
+export function endIfDisconnected(paths: Paths): void {
+  if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) dropOrders(paths);
+}
 
 /** The install and account as Connect last wrote them, whatever the consent is (for the helper). */
 export function boundTo(paths: Pick<Paths, "root">): Binding | undefined {

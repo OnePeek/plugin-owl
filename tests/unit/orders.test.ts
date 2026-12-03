@@ -2,7 +2,7 @@
 // that refuses. Until it is carried out nothing is sent.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,10 +12,14 @@ import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
 import { folderKey } from "../../src/project/key.js";
 import { choiceOf, folderOff, markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
-import { boundTo, changeState, readState, writeState } from "../../src/state/store.js";
+import { onAsk } from "../../src/hook/ask.js";
+import { Box, boundTo, changeState, dropModes, readOrder, readState } from "../../src/state/store.js";
 import { boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
+import { projectOf } from "../../src/project/key.js";
+import { projectQuestion } from "../../src/project/question.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const SOON = 250;
 const say = (env: Env): { line: (s: string) => void } => ({ line: (s) => void env.lines.push(s) });
@@ -440,7 +444,7 @@ test("the lock of the modes: a dead owner's is broken, a live one's makes the co
   free(w.env);
 });
 
-test("a command that lost its lock writes nothing; a state file that cannot be read is not written over", async () => {
+test("a command that lost its lock writes nothing", async () => {
   const w = await world();
   const { stateFile } = w.env.ctx.paths;
   const lock = `${stateFile}.lock`;
@@ -451,9 +455,133 @@ test("a command that lost its lock writes nothing; a state file that cannot be r
   }));
   assert.equal(readState(stateFile).global, "on");
   assert.equal(readFileSync(lock, "utf8"), "1-other");
-  rmSync(lock);
-  rmSync(stateFile);
-  mkdirSync(stateFile); // it is there, and cannot be read
+});
+
+test("a state file that cannot be read is not written over", { skip: process.getuid?.() === 0 && "root reads everything" }, async () => {
+  const w = await world();
+  const { stateFile } = w.env.ctx.paths;
+  writeState(stateFile, { global: "off", projects: { "0badcafe": "off" }, notice_shown: true });
+  const before = readFileSync(stateFile, "utf8");
+  chmodSync(stateFile, 0);
   assert.throws(() => changeState(stateFile, (st) => void (st.global = "paused")));
-  assert.ok(existsSync(stateFile) && !existsSync(lock));
+  chmodSync(stateFile, 0o600);
+  assert.equal(readFileSync(stateFile, "utf8"), before);
+  assert.equal(existsSync(`${stateFile}.lock`), false);
+});
+
+test("a crash while a lock was being broken delays the next command, and does not make it fail", async () => {
+  const w = await world();
+  const { paths } = w.env.ctx;
+  const dead = spawn(process.execPath, ["-e", ""]);
+  await new Promise((r) => dead.once("exit", r));
+  const lock = `${paths.stateFile}.lock`;
+  for (const f of [lock, `${lock}.break`]) writeFileSync(f, `${dead.pid}-aa`); // both died this moment
+  assert.equal(orderMode(paths, say(w.env), "paused", undefined), true, w.env.lines.join());
+  assert.equal(readState(paths.stateFile).global, "paused");
+  assert.deepEqual(readdirSync(paths.root).filter((n) => n.startsWith("state.json.")), []);
+});
+
+// ---- a No in the question box
+
+interface Asked {
+  env: Env;
+  dir: string;
+  ref: string;
+  say: (answer: string) => void;
+}
+/** The box is open in a chat; meanwhile the person chose on the page (`page`), and work of that Yes waits. */
+async function asked(page: boolean | undefined): Promise<Asked> {
+  const env = await makeEnv();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "owl-box-no-")));
+  const p = projectOf(dir)!;
+  const q = projectQuestion(p);
+  const at = (name: string, more: object = {}): unknown => onAsk({ hook_event_name: name, session_id: "chat-1", cwd: dir, ...more }, env.ctx.paths, true, env.clock.now);
+  const call = { tool_name: "AskUserQuestion", tool_use_id: "call-1", tool_input: { questions: [q] } };
+  at("SessionStart");
+  at("PreToolUse", call);
+  let ref = "";
+  if (page !== undefined) {
+    const c = setChoice(boxOf(env.ctx), p, page, env.clock.now);
+    markChoiceSent(boxOf(env.ctx), c);
+    ref = c.ref;
+    if (page) await saveReady(env.ctx, ready("old", env.clock.now, boundTo(env.ctx.paths)!, ref));
+  }
+  return { env, dir, ref, say: (answer) => void at("PostToolUse", { ...call, tool_response: { questions: [q], answers: { [q.question]: answer } } }) };
+}
+const insights = (env: Env): number => env.server.accepted.filter((r) => JSON.stringify(r).includes("versioning cache")).length;
+
+for (const said of ["No", "rather not"]) {
+  test(`${said} in the box over an earlier Yes is an order too, also while the helper is busy and before a new Yes`, async () => {
+    const a = await asked(true);
+    const { env } = a;
+    const who = boundTo(env.ctx.paths)!;
+    hold(env);
+    a.say(said);
+    assert.equal(orders(env).length, 1);
+    assert.deepEqual(readOrder(join(ordersAt(env), orders(env)[0]!)), { installId: who.installId, accountId: who.accountId, reason: "project_off", projects: [a.ref] });
+    const p = projectOf(a.dir)!;
+    assert.equal(choiceOf(boxOf(env.ctx), p.key)?.included, false);
+    setChoice(boxOf(env.ctx), p, true, env.clock.now);
+    free(env);
+    await send(env.ctx);
+    assert.equal(insights(env), 0);
+    assert.deepEqual(await sealed(env), []);
+    assert.deepEqual(orders(env), []);
+  });
+}
+
+test("a No in the box with no Yes before it, and a Yes, are no order", async () => {
+  for (const [page, said] of [[undefined, "No"], [false, "No"], [undefined, "Yes"], [true, "Yes"]] as const) {
+    const a = await asked(page);
+    a.say(said);
+    assert.deepEqual(orders(a.env), [], `${String(page)} ${said}`);
+  }
+});
+
+test("a No in the box whose order cannot be saved still stands, and nothing of that project is sent", async () => {
+  const a = await asked(true);
+  const { env } = a;
+  writeFileSync(ordersAt(env), ""); // a file where the folder should be
+  a.say("No");
+  assert.equal(choiceOf(boxOf(env.ctx), projectOf(a.dir)!.key)?.included, false);
+  await send(env.ctx);
+  rmSync(ordersAt(env));
+  await send(env.ctx);
+  assert.ok(posts(env) > 0, "sending itself works");
+  assert.equal(insights(env), 0);
+});
+
+test("a No in the box that overlaps a disconnect leaves no order behind", async () => {
+  const a = await asked(true);
+  const { paths } = a.env.ctx;
+  const real = Box.prototype.write;
+  Box.prototype.write = function (rel, body) {
+    Box.prototype.write = real;
+    writeFileSync(paths.disconnectedFile, "1");
+    real.call(this, rel, body);
+  };
+  try {
+    a.say("No");
+  } finally {
+    Box.prototype.write = real;
+  }
+  assert.deepEqual([orders(a.env), existsSync(join(paths.root, "ask"))], [[], false]);
+});
+
+test("off here that overlaps a disconnect, which takes its lock away, leaves no sealed name and no order", async () => {
+  const w = await world();
+  const { paths } = w.env.ctx;
+  const real = Box.prototype.write;
+  Box.prototype.write = function (rel, body) {
+    Box.prototype.write = real;
+    writeFileSync(paths.disconnectedFile, "1");
+    dropModes(paths.stateFile);
+    real.call(this, rel, body);
+  };
+  try {
+    assert.equal(orderMode(paths, say(w.env), "off", w.dir), false);
+  } finally {
+    Box.prototype.write = real;
+  }
+  assert.deepEqual([existsSync(join(paths.root, "ask")), existsSync(paths.stateFile), orders(w.env)], [false, false, []]);
 });

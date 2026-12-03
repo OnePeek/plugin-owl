@@ -16,7 +16,8 @@ import { pathsFor, type Paths } from "../../src/paths.js";
 import { choiceOf, setChoice } from "../../src/project/choices.js";
 import { projectOf, type Project } from "../../src/project/key.js";
 import { ChoicesPage } from "../../src/project/page.js";
-import { askDir, Box, projectKey, readState, writeBinding, writeState, type Binding } from "../../src/state/store.js";
+import { askDir, Box, projectKey, readState, writeBinding, type Binding } from "../../src/state/store.js";
+import { writeState } from "../helpers/state.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const HOUR = 3_600_000;

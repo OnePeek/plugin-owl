@@ -14,8 +14,9 @@ import { allChoices, choiceOf, markChoiceSent, offNames, setChoice, unsentChoice
 import { projectOf, type Project } from "../../src/project/key.js";
 import { ChoicesPage, pageRows } from "../../src/project/page.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
-import { askDir, Box, readState, writeBinding, writeJsonPrivate, writeState, wipeAsk, type Binding } from "../../src/state/store.js";
+import { askDir, Box, readState, writeBinding, writeJsonPrivate, wipeAsk, type Binding } from "../../src/state/store.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const HOUR = 3_600_000;

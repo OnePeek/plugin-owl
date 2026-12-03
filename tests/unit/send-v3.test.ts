@@ -12,10 +12,11 @@ import { MAX_READY } from "../../src/insight/drafts.js";
 import { readForm } from "../../src/insight/form.js";
 import { saveInsight } from "../../src/insight/save.js";
 import { NO_V3_NAMES } from "../../src/clean/v3.js";
-import { readState, writeBinding, writeState } from "../../src/state/store.js";
+import { readState, writeBinding } from "../../src/state/store.js";
 import { boxOf, idOf, includeShop, ready, saveReady, SHOP, TEXT } from "../helpers/draft.js";
 import { GOOD, OWNER, rig, ticket } from "../helpers/save.js";
 import { ACCOUNT_ID, makeEnv, type Env } from "../helpers/env.js";
+import { writeState } from "../helpers/state.js";
 
 const HOUR = 3_600_000;
 const OTHER = { key: "key-other", name: "other", path: "/work/other", kind: "git" as const };

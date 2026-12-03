@@ -8,11 +8,13 @@ import { allChoices, choiceOf, folderOff, offNames } from "../project/choices.js
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { isOff } from "../state/off.js";
-import { Box, boundTo, dropOrders, orderFiles, readOrder, readState, saveOrder, wipeAsk, type Mode, type Order } from "../state/store.js";
+import { Box, boundTo, orderFiles, readOrder, readState, saveOrder, wipeAsk, type Mode, type Order } from "../state/store.js";
 import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import type { Ctx } from "./ctx.js";
 import type { Owner } from "../insight/types.js";
+
+export { endIfDisconnected } from "../state/store.js";
 
 export const NOT_DELETED = "Work that waits on this computer could not be deleted now. Nothing is sent before it is deleted; run the command again to try now.";
 
@@ -92,11 +94,6 @@ export async function deleteStopped(ctx: Ctx, cwd?: string): Promise<boolean> {
   const order = orderFor(ctx.paths, global === "paused" ? "paused" : "off", cwd);
   if (order) saveOrder(ctx.paths, order);
   return purge(ctx);
-}
-
-/** An order saved while a disconnect ran: that one deleted all work, and nothing about the person stays. */
-export function endIfDisconnected(paths: Paths): void {
-  if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) dropOrders(paths);
 }
 
 /** Disconnect, once the key is gone. Throws when the list is busy; then the owner stays known and the next run ends it. */

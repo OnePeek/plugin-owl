@@ -6,7 +6,7 @@ import { reposInside, type Project } from "./key.js";
 import { sessionDir } from "../ask/session.js";
 import { renameSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import type { Box } from "../state/store.js";
+import { saveOrder, type Box } from "../state/store.js";
 
 export interface BoxQuestion {
   question: string;
@@ -131,5 +131,16 @@ export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unkn
   const { project } = q;
   if (said === YES) return void firstYes(box, project, now); // a choice on the page meanwhile stays
   const old = choiceOf(box, project.key);
-  if (!old || old.included) setChoice(box, project, false, now, said === NO || old?.answered === true);
+  if (old && !old.included) return;
+  setChoice(box, project, false, now, said === NO || old?.answered === true);
+  if (old) deleteLater(box, old.ref);
+}
+
+/** As the choices page does, and without the file lock: what waits of this project goes before anything is sent. */
+function deleteLater(box: Box, ref: string): void {
+  try {
+    saveOrder(box.paths, { installId: box.who.installId, accountId: box.who.accountId, reason: "project_off", projects: [ref] });
+  } catch {
+    // the No stands: work of a project that is off, or of an earlier Yes, is not sent
+  }
 }

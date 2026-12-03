@@ -16,10 +16,11 @@ import { pathsFor } from "../../src/paths.js";
 import { RULES_INPUTS, rulesSha256 } from "../../src/rules.js";
 import { migrate } from "../../src/state/migrate.js";
 import { Spool } from "../../src/spool/index.js";
-import { projectKey, writeState } from "../../src/state/store.js";
+import { projectKey } from "../../src/state/store.js";
 import { addDrafts } from "../helpers/draft.js";
 import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const MIN = 60_000;
 const quiet = { line: (): void => undefined };

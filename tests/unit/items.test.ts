@@ -21,11 +21,12 @@ import { saveDeps } from "../../src/mcp/wire.js";
 import { choiceOf, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import type { Project } from "../../src/project/key.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
-import { askDir, Box, dropOpen, epoch, readState, writeBinding, writeState } from "../../src/state/store.js";
+import { askDir, Box, dropOpen, epoch, readState, writeBinding } from "../../src/state/store.js";
 import type { RecordV3 } from "../../src/record/schema.js";
 import { boxOf, idOf, ready, SHOP } from "../helpers/draft.js";
 import { makeEnv, type Env } from "../helpers/env.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const HOUR = 3_600_000;
 const T1 = "Kept the queue small.";

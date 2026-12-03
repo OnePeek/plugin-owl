@@ -9,7 +9,7 @@ import { placesOf, projectOf, treeOf } from "../project/key.js";
 import { boxAnswered, boxShown, callId, HEADER, inputQuestions, startNote } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
-import { Box, dropOpen, wipeAsk } from "../state/store.js";
+import { Box, dropOpen, endIfDisconnected, wipeAsk } from "../state/store.js";
 
 export interface HookOut {
   systemMessage?: string;
@@ -32,12 +32,13 @@ export function onAsk(ev: Record<string, unknown>, paths: Paths, canAsk: boolean
     return act(box, ev, sid, canAsk, now);
   } finally {
     if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || !existsSync(paths.vaultFile)) wipeAsk(paths);
+    endIfDisconnected(paths); // nor an order
   }
 }
 
 /** Off or paused: nothing is asked; only what keeps this chat silent later is noted, without its folder. */
 function passing(box: Box, ev: Record<string, unknown>, sid: string): void {
-  if (flagOff(box.paths)) dropOpen(box.paths.root); // a flag file comes without `writeState`
+  if (flagOff(box.paths)) dropOpen(box.paths.root); // a flag file comes without `changeState`
   if (ev["tool_name"] !== undefined) return;
   const cwd = str(ev["cwd"]).slice(0, 1024);
   notePassing(box, sid, projectOf(cwd), placesOf(cwd));

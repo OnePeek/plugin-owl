@@ -438,12 +438,16 @@ export function status(ctx: Ctx, out: Out): void {
 
 export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined): void {
   const was = existsSync(ctx.paths.disconnectedFile);
-  changeState(ctx.paths.stateFile, (st) => {
-    if (cwd !== undefined) setHere(ctx.paths, st, cwd, mode);
-    else st.global = mode;
-  });
+  try {
+    changeState(ctx.paths.stateFile, (st) => {
+      if (cwd !== undefined) setHere(ctx.paths, st, cwd, mode);
+      else st.global = mode;
+    });
+  } finally {
+    // also when a disconnect took the lock away
+    if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // not even a saved name stays
+  }
   if (!was && existsSync(ctx.paths.disconnectedFile)) dropModes(ctx.paths.stateFile); // `uninstall` ran meanwhile
-  if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // nor a saved name
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
 
@@ -476,8 +480,9 @@ export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | unde
   } catch {
     out.line(saved ? "Owl could not save the new mode, so it did not change. What waits is still deleted. Run the command again." : `${NOT_SAVED} The new mode could not be saved either. Run the command again.`);
     return false;
+  } finally {
+    endIfDisconnected(paths);
   }
-  endIfDisconnected(paths);
   if (!saved) out.line(`${NOT_SAVED} It is still here, so nothing is sent while Owl is ${readState(paths.stateFile).global}. Run the command again.`);
   return saved;
 }

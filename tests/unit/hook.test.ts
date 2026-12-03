@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { handle } from "../../src/hook/enqueue.js";
 import { pathsFor } from "../../src/paths.js";
-import { readState, writeState, projectKey } from "../../src/state/store.js";
+import { readState, projectKey } from "../../src/state/store.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const ev = (name: string, sid = "sess-1", cwd = "/work/shop") => JSON.stringify({ hook_event_name: name, session_id: sid, cwd, transcript_path: "/x/y.jsonl" });
 const home = () => pathsFor(mkdtempSync(join(tmpdir(), "owl-hook-")));

@@ -16,11 +16,12 @@ import { KeyStoreUnavailable, openMasterKey, type Exec } from "../../src/keystor
 import { buildContent, type BuildMeta, type Content } from "../../src/record/build.js";
 import { validateRecord } from "../../src/record/schema.js";
 import { DRAIN_ENV, pickEnv } from "../../src/state/env.js";
-import { readState, writeState } from "../../src/state/store.js";
+import { readState } from "../../src/state/store.js";
 import { serveFake } from "../helpers/bridge.js";
 import { connectViaLoopback, makeEnv, type Env } from "../helpers/env.js";
 import { addDrafts } from "../helpers/draft.js";
 import { repoRoot } from "../helpers/paths.js";
+import { writeState } from "../helpers/state.js";
 
 const MIN = 60_000;
 const out = (lines: string[] = []) => ({ line: (s: string) => void lines.push(s) });

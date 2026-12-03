@@ -5,10 +5,11 @@ import { test } from "node:test";
 import { COMMANDS, status, verify } from "../../src/cli/commands.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send, drain } from "../../src/cli/engine.js";
-import { readState, writeState } from "../../src/state/store.js";
+import { readState } from "../../src/state/store.js";
 import { runCommand, parseArgs } from "../../src/cli/cli.js";
 import { addDrafts } from "../helpers/draft.js";
 import { makeEnv, connectViaLoopback, freePort, NO_OS_STORE } from "../helpers/env.js";
+import { writeState } from "../helpers/state.js";
 
 const MIN = 60_000;
 const out = (lines: string[]) => ({ line: (s: string) => void lines.push(s) });
