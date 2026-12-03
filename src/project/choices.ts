@@ -3,8 +3,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
-import { projectKey, readState, tokenDir, type Box } from "../state/store.js";
-import { ancestors, folderKey, plainName, type Project } from "./key.js";
+import type { Paths } from "../paths.js";
+import { Box, projectKey, readState, tokenDir, type Mode, type State } from "../state/store.js";
+import { ancestors, folderKey, placesOf, plainName, projectOf, type Project } from "./key.js";
 
 export interface Choice extends Project {
   /** `project_ref` of the contract: random. */
@@ -89,42 +90,82 @@ export function projectAllowed(box: Box, p: Pick<Project, "key" | "path">): bool
   return choiceOf(box, p.key)?.included === true && !folderOff(box.paths.stateFile, p.path);
 }
 
-/** Names of left-out projects, for the question and the device filter. `inside`: only those in that folder. */
-export function offNames(box: Box, inside?: string): string[] {
-  const all = allChoices(box);
-  const off = all.filter((c) => !c.included && (inside === undefined || c.path.startsWith(`${inside}/`))).map((c) => c.name);
-  const around = inside === undefined ? all.filter((c) => c.included).map((c) => c.path) : [inside];
-  return [...new Set([...off, ...around.flatMap((p) => offHereInside(box, p))])].sort();
+/** A folder that is off here. Sealed, and only after sign-in; `state.json` has no more than its key. */
+interface Here {
+  name: string;
+  path: string;
+  /** The project it was in. */
+  project?: string;
 }
 
-const DEPTH = 4;
+const hereRel = (box: Box, key: string): string => `here/${box.name(key)}`;
+
+/** `--here`: for the folder as it was given and for the real one. Off saves the name, on forgets it. */
+export function setHere(paths: Paths, state: State, cwd: string, mode: Mode): void {
+  const box = Box.open(paths);
+  const places = placesOf(cwd);
+  const path = places[0] ?? cwd;
+  if (mode !== "on") {
+    const project = projectOf(cwd)?.key;
+    for (const p of places) {
+      box?.write(hereRel(box, projectKey(p)), { name: plainName(basename(p)), path, ...(project ? { project } : {}) } satisfies Here); // before the mark
+      state.projects[projectKey(p)] = mode;
+    }
+    return;
+  }
+  const also = box ? Object.keys(state.projects).filter((k) => box.read<Here>(hereRel(box, k))?.path === path) : []; // set by another way to this folder
+  for (const k of [...places.map(projectKey), ...also]) {
+    delete state.projects[k];
+    if (box) rmSync(box.path(hereRel(box, k)), { force: true });
+  }
+}
+
+/**
+ * Names of left-out projects, for the question and the device filter. Undefined: one of them is not known, so stay silent.
+ * `of`: only what is in this project, or in one of these folders of it. Without it every name counts, and the folders that are
+ * off in an included project are looked through for repositories.
+ */
+export function offNames(box: Box, of?: { key: string; folders: string[] }): string[] | undefined {
+  const all = allChoices(box);
+  const yes = all.filter((c) => c.included);
+  const folders = of?.folders ?? yes.map((c) => c.path);
+  const keys = of ? [of.key] : yes.map((c) => c.key);
+  const inside = (path: string): boolean => folders.some((f) => path.startsWith(`${f}/`));
+  const out = new Set(all.filter((c) => !c.included && (!of || inside(c.path))).map((c) => c.name));
+  const { projects } = readState(box.paths.stateFile);
+  const look = new Set<string>();
+  for (const k of Object.keys(projects).filter((x) => projects[x] !== "on")) {
+    const h = box.read<Here>(hereRel(box, k));
+    if (!h) return undefined; // set before sign-in, for another account or by an older build: it could be anywhere
+    const near = inside(h.path) || keys.includes(h.project ?? "");
+    if (of && !near) continue;
+    out.add(h.name).add(plainName(basename(h.path).replace(/\.git$/, "")));
+    if (near) look.add(h.path);
+  }
+  const repos = reposBelow([...look]);
+  if (!repos) return undefined;
+  for (const n of repos) out.add(n);
+  return [...out].sort();
+}
+
 const MOST = 3000;
 
-/** Names of folders in `path` that are off here, and of the repositories in those. Only keys are kept, so it looks (names only). */
-function offHereInside(box: Box, path: string): string[] {
-  const { projects } = readState(box.paths.stateFile);
-  if (!Object.values(projects).some((m) => m !== "on")) return [];
+/** Names of the repositories in these folders, however deep. Undefined: too many folders, or one that cannot be read. */
+function reposBelow(todo: string[]): string[] | undefined {
   const out: string[] = [];
   let seen = 0;
-  let folders = [{ dir: path, off: false }];
-  for (let d = 0; d < DEPTH && folders.length > 0; d++) {
-    const next: typeof folders = [];
-    for (const { dir, off } of folders) {
-      let names: string[] = [];
-      try {
-        names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && e.name !== ".git" && e.name !== "node_modules").map((e) => e.name);
-      } catch {
-        // not readable: nothing to name
+  for (let dir = todo.pop(); dir !== undefined; dir = todo.pop()) {
+    try {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (!e.isDirectory() || e.name === ".git" || e.name === "node_modules") continue;
+        if (++seen > MOST) return undefined;
+        const p = join(dir, e.name);
+        if (existsSync(join(p, ".git"))) out.push(plainName(e.name.replace(/\.git$/, "")));
+        todo.push(p);
       }
-      for (const n of names) {
-        if (++seen > MOST) return out;
-        const p = join(dir, n);
-        const here = (projects[projectKey(p)] ?? "on") !== "on";
-        if (here || (off && existsSync(join(p, ".git")))) out.push(plainName(basename(p).replace(/\.git$/, "")));
-        next.push({ dir: p, off: off || here });
-      }
+    } catch (e) {
+      if (!["ENOENT", "ENOTDIR"].includes(String((e as NodeJS.ErrnoException).code))) return undefined; // gone: nothing to name
     }
-    folders = next;
   }
   return out;
 }

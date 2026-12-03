@@ -4,7 +4,7 @@ import { askNow } from "../ask/stop.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
 import { folderOff, projectAllowed } from "../project/choices.js";
-import { placesOf, projectOf } from "../project/key.js";
+import { placesOf, projectOf, treeOf } from "../project/key.js";
 import { boxAnswered, boxShown, startNote } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
@@ -50,7 +50,7 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
   const p = projectOf(cwd);
   const places = placesOf(cwd);
   (name === "UserPromptSubmit" ? notePassing : noteVisit)(box, sid, p, places);
-  if (p && projectAllowed(box, p) && chatAllowed(box, sid)) noteTime(box, sid, now, name === "Stop", ev["model"]);
+  if (p && projectAllowed(box, p) && chatAllowed(box, sid)) noteTime(box, sid, now, name === "Stop", name === "UserPromptSubmit" ? undefined : ev["model"]);
   if (!canAsk || places.some((x) => folderOff(box.paths.stateFile, x))) return undefined;
   if (name === "SessionStart") {
     sweepChats(box, now);
@@ -59,6 +59,6 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
     return n?.line ? { systemMessage: n.line } : undefined;
   }
   if (name !== "Stop" || ev["stop_hook_active"] !== false) return undefined; // unclear counts as active: never a loop
-  const text = askNow(box, sid, p, now);
+  const text = askNow(box, sid, p, now, p && treeOf(cwd, p));
   return text ? { hookSpecificOutput: { hookEventName: "Stop", additionalContext: text } } : undefined;
 }

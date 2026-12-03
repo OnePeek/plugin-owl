@@ -26,7 +26,8 @@ export function pageRows(box: Box, cwd: string, home?: string): Project[] {
 export class ChoicesPage {
   readonly secret = randomBytes(24).toString("base64url");
   private used = false;
-  private shown: boolean[] = [];
+  /** What each tab was shown: the choice of every row, as its `rev`. */
+  private readonly views: (string | undefined)[][] = [];
   constructor(private readonly paths: Paths, private readonly rows: Project[], private readonly now: () => number = Date.now) {}
 
   /** `host`: the request's Host header; only `127.0.0.1` with the listener's own port is answered. */
@@ -36,17 +37,19 @@ export class ChoicesPage {
     const box = Box.open(this.paths); // again for each request: a disconnect or a consent No closes the page
     if (!box) return gone(410);
     if (req.method === "GET") {
-      this.shown = this.rows.map((r) => choiceOf(box, r.key)?.included === true);
-      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${this.shown[i] ? " checked" : ""}> ${esc(plainName(r.name))}</label><br><small>${esc(r.path)}</small></p>`;
-      return { status: 200, html: doc(`<p>Owl asks and sends only in the projects ticked here.</p><form method="post">${this.rows.map(row).join("")}<button>Save</button></form>`), done: false };
+      const now = this.rows.map((r) => choiceOf(box, r.key));
+      const view = this.views.push(now.map((c) => c?.rev)) - 1;
+      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${now[i]?.included ? " checked" : ""}> ${esc(plainName(r.name))}</label><br><small>${esc(r.path)}</small></p>`;
+      return { status: 200, html: doc(`<p>Owl asks and sends only in the projects ticked here.</p><form method="post"><input type="hidden" name="view" value="${view}">${this.rows.map(row).join("")}<button>Save</button></form>`), done: false };
     }
     if (req.method !== "POST") return gone(405);
     this.used = true;
     const form = new URLSearchParams(req.body ?? "");
+    const view = this.views[Number(form.get("view") ?? NaN)];
     this.rows.forEach((r, i) => {
       const want = form.get(`p${i}`) === "on";
       const was = choiceOf(box, r.key);
-      if (want && this.shown[i]) return; // not clicked: a No that came meanwhile stays
+      if (want && (!view || view[i] !== was?.rev)) return; // chosen since this tab was opened: a No stays
       if (was ? was.included !== want || !was.answered : want) setChoice(box, r, want, this.now());
     });
     return { status: 200, html: doc("<p>Saved. You can close this page.</p>"), done: true };

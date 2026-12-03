@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { noteTime, sessionDir } from "../../src/ask/session.js";
 import { openTokens, takeToken } from "../../src/ask/token.js";
+import { setMode } from "../../src/cli/commands.js";
+import type { Ctx } from "../../src/cli/ctx.js";
 import { onAsk } from "../../src/hook/ask.js";
 import { handle } from "../../src/hook/enqueue.js";
 import { pathsFor, type Paths } from "../../src/paths.js";
@@ -14,7 +16,7 @@ import { choiceOf, markChoiceSent, offNames, setChoice, unsentChoices } from "..
 import { projectOf, type Project } from "../../src/project/key.js";
 import { ChoicesPage } from "../../src/project/page.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
-import { askDir, Box, projectKey, readState, writeBinding, writeState, type Binding, type Mode } from "../../src/state/store.js";
+import { askDir, Box, readState, writeBinding, writeState, type Binding, type Mode } from "../../src/state/store.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const HOUR = 3_600_000;
@@ -60,7 +62,11 @@ const boxEv = (name: string, cwd: string, q: BoxQuestion, answer?: string, call 
 /** Like Claude Code: through the hook's own entry. */
 const hook = (w: World, name: string, cwd: string, sid = "chat-1"): string | undefined => handle(JSON.stringify(ev(name, cwd, sid)), w.paths, "/nowhere.js", undefined, false, "/nowhere", true);
 const mode = (w: World, global: Mode): void => writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), global });
-const offHere = (w: World, ...dirs: string[]): void => writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), projects: Object.fromEntries(dirs.map((d) => [projectKey(d), "off" as const])) });
+/** Exactly these are off here, set by the command itself. */
+const offHere = (w: World, ...dirs: string[]): void => {
+  writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), projects: {} });
+  for (const d of dirs) setMode({ paths: w.paths } as Ctx, { line: () => undefined }, "off", d);
+};
 const folder = (...p: string[]): string => {
   mkdirSync(join(...p), { recursive: true });
   return join(...p);
@@ -186,7 +192,7 @@ test("a child repository set off here in an included parent is in the left-out n
   const names = ["group", "left-out", "nested"];
   const text = stop(w, parent);
   assert.ok(text?.includes(JSON.stringify(names)), text);
-  assert.deepEqual(offNames(w.box, projectOf(parent)!.path), names);
+  assert.deepEqual(offNames(w.box, { key: projectOf(parent)!.key, folders: [parent] }), names);
   assert.deepEqual(takeToken(tokenIn(text), T0, w.paths)?.offNames, names);
 });
 
@@ -363,9 +369,9 @@ test("a No that came after the page was shown is not undone by saving the page",
   const p = include(w, shop(w));
   const page = new ChoicesPage(w.paths, [p], () => T0);
   const at = `/${page.secret}`;
-  page.handle({ method: "GET", path: at, host: "h" }, "h");
+  assert.match(page.handle({ method: "GET", path: at, host: "h" }, "h").html, /name="view" value="0"/);
   setChoice(w.box, p, false, T0);
-  page.handle({ method: "POST", path: at, host: "h", body: "p0=on" }, "h");
+  page.handle({ method: "POST", path: at, host: "h", body: "view=0&p0=on" }, "h");
   assert.equal(choiceOf(w.box, p.key)?.included, false);
 });
 

@@ -9,7 +9,8 @@ import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
 import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
-import { projectKey, readJson, readState, writeState, type Mode } from "../state/store.js";
+import { setHere } from "../project/choices.js";
+import { readJson, readState, wipeAsk, writeState, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -416,14 +417,14 @@ export function status(ctx: Ctx, out: Out): void {
 export function setMode(ctx: Ctx, out: Out, mode: Mode, cwd: string | undefined): void {
   const st = readState(ctx.paths.stateFile);
   if (cwd !== undefined) {
-    if (mode === "on") delete st.projects[projectKey(cwd)];
-    else st.projects[projectKey(cwd)] = mode;
+    setHere(ctx.paths, st, cwd, mode);
   } else {
     st.global = mode;
   }
   const was = existsSync(ctx.paths.disconnectedFile);
   writeState(ctx.paths.stateFile, st);
   if (!was && existsSync(ctx.paths.disconnectedFile)) rmSync(ctx.paths.stateFile, { force: true }); // `uninstall` ran meanwhile
+  if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // nor a saved name
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
 

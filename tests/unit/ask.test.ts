@@ -6,13 +6,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { chatAllowed } from "../../src/ask/session.js";
 import { openToken, openTokens, takeToken, TOKEN_MS, type AskTicket } from "../../src/ask/token.js";
+import { setMode } from "../../src/cli/commands.js";
+import type { Ctx } from "../../src/cli/ctx.js";
 import { onAsk } from "../../src/hook/ask.js";
 import { pathsFor, type Paths } from "../../src/paths.js";
 import { allChoices, choiceOf, markChoiceSent, offNames, setChoice, unsentChoices } from "../../src/project/choices.js";
 import { projectOf, type Project } from "../../src/project/key.js";
 import { ChoicesPage, pageRows } from "../../src/project/page.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
-import { askDir, Box, projectKey, readState, writeBinding, writeJsonPrivate, writeState, wipeAsk, type Binding } from "../../src/state/store.js";
+import { askDir, Box, readState, writeBinding, writeJsonPrivate, writeState, wipeAsk, type Binding } from "../../src/state/store.js";
 import { repoRoot } from "../helpers/paths.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
@@ -109,7 +111,7 @@ test("test_parent_child_off_wins", () => {
   const text = stop(w, parent, "visits-on");
   assert.ok(text?.includes('["left-out"]'));
   assert.deepEqual(takeToken(tokenIn(text), T0, w.paths)?.offNames, ["left-out"]);
-  assert.deepEqual(offNames(w.box, parent), ["left-out"]);
+  assert.deepEqual(offNames(w.box, { key: projectOf(parent)!.key, folders: [parent] }), ["left-out"]);
   assert.match(projectQuestion(projectOf(parent)!).options[0]!.description, /slip through/);
 });
 
@@ -135,7 +137,7 @@ test("off for this folder (--here) counts for the folder and the chat that visit
   const b = repo(join(w.dir, "other"));
   include(w, a);
   include(w, b);
-  writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), projects: { [projectKey(b)]: "off" } });
+  setMode({ paths: w.paths } as Ctx, { line: () => undefined }, "off", b);
   assert.equal(stop(w, b), undefined);
   assert.equal(stop(w, a), undefined);
   assert.ok(stop(w, a, "fresh"));
@@ -237,7 +239,7 @@ test("the choices page: own host, one-time secret, only what was ticked, names e
   const got = page.handle({ method: "GET", path: at, host: "127.0.0.1:1" }, "127.0.0.1:1");
   assert.equal(got.status, 200);
   assert.ok(!got.html.includes("<b>"));
-  assert.equal(page.handle({ method: "POST", path: at, host: "127.0.0.1:1", body: "p0=on" }, "127.0.0.1:1").done, true);
+  assert.equal(page.handle({ method: "POST", path: at, host: "127.0.0.1:1", body: "view=0&p0=on" }, "127.0.0.1:1").done, true);
   assert.equal(page.handle({ method: "POST", path: at, host: "127.0.0.1:1", body: "p1=on" }, "127.0.0.1:1").status, 404);
   assert.equal(choiceOf(w.box, projectOf(parent)!.key)?.included, true);
   assert.equal(choiceOf(w.box, projectOf(child)!.key), undefined);

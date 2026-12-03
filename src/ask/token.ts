@@ -42,6 +42,8 @@ export interface OpenInput {
   periodEnd: string;
   facts?: Facts;
   now: number;
+  /** Left-out names the question gave; the filter gets them too. */
+  off?: string[];
   paths?: Paths;
 }
 
@@ -49,6 +51,7 @@ interface Stored extends Omit<AskTicket, "offNames"> {
   key: string;
   rev: string;
   epoch: string;
+  off: string[];
 }
 
 export const TOKEN_MS = HOUR_MS;
@@ -72,7 +75,7 @@ export function openToken(input: OpenInput): string {
   const dir = `tokens/${box.name(c.key)}`;
   for (const n of box.list(dir)) rmSync(box.path(`${dir}/${n}`), { force: true });
   const { sessionId, sessionRef, source, periodStart, periodEnd, facts } = input;
-  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts && source !== "past" ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, expiresAt: input.now + TOKEN_MS, key: c.key, rev: c.rev, epoch: at };
+  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts && source !== "past" ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, expiresAt: input.now + TOKEN_MS, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
   box.write(`${dir}/${hash(token)}`, s);
   return token;
 }
@@ -99,9 +102,11 @@ export function takeToken(token: string, now: number, paths: Paths = defaultPath
     const c = choiceOf(box, s.key);
     if (!c || c.rev !== s.rev || c.ref !== s.projectId || s.epoch !== epoch(paths.root)) return null;
     if (quiet(paths) || !projectAllowed(box, c) || !chatAllowed(box, s.sessionId)) return null;
+    const off = offNames(box);
+    if (!off) return null; // a left-out name is not known, so the filter would miss it
     reported(box, c.key, now);
-    const { key: _k, rev: _r, epoch: _e, ...ticket } = s;
-    return { ...ticket, offNames: offNames(box) };
+    const { key: _k, rev: _r, epoch: _e, off: asked, ...ticket } = s;
+    return { ...ticket, offNames: [...new Set([...asked, ...off])].sort() };
   }
   return null;
 }

@@ -22,6 +22,9 @@ export function plainName(s: string): string {
   return s.replace(/[^\p{L}\p{N} ._-]/gu, "_").slice(0, NAME_MAX) || "this folder";
 }
 
+/** The one true spelling, also where the disk does not tell letter case apart (the plain call keeps the case it was given). */
+const realFolder = (path: string): string => realpathSync.native(path);
+
 export const folderKey = (real: string): string => sha256(real);
 
 /** A folder and every folder around it. */
@@ -34,7 +37,7 @@ export function ancestors(path: string): string[] {
 /** The folder as the hook was told, and the real one: "off here" counts for both. */
 export function placesOf(cwd: string): string[] {
   try {
-    return [...new Set([realpathSync(cwd), cwd])];
+    return [...new Set([realFolder(cwd), cwd])];
   } catch {
     return [cwd];
   }
@@ -50,11 +53,21 @@ function nearestGit(real: string): { path: string; stat: Stats } | undefined {
   return undefined;
 }
 
+/** The folder of the project this one is in: for a linked worktree, the worktree's own. */
+export function treeOf(cwd: string, p: Project): string {
+  try {
+    const near = p.kind === "folder" ? undefined : nearestGit(realFolder(cwd));
+    return near ? dirname(near.path) : p.path;
+  } catch {
+    return p.path;
+  }
+}
+
 /** The common git folder, `null` when the folder is in no repository, undefined when that is not known (then: off). */
 function commonDir(cwd: string): string | null | undefined {
   try {
     const out = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, env: { ...pickEnv(GIT_ENV), LC_ALL: "C" }, encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).replace(/\r?\n$/, "");
-    return out ? realpathSync(isAbsolute(out) ? out : resolve(cwd, out)) : undefined;
+    return out ? realFolder(isAbsolute(out) ? out : resolve(cwd, out)) : undefined;
   } catch (e) {
     const err = e as { status?: number | null; stderr?: string };
     return err.status === 128 && /^fatal: not a git repository \(or any/.test(String(err.stderr ?? "")) ? null : undefined;
@@ -65,12 +78,12 @@ function commonDir(cwd: string): string | null | undefined {
 export function projectOf(cwd: string, home: string = homedir()): Project | undefined {
   if (!cwd || !isAbsolute(cwd)) return undefined;
   try {
-    const real = realpathSync(cwd);
-    const homeReal = existsSync(home) ? realpathSync(home) : home;
+    const real = realFolder(cwd);
+    const homeReal = existsSync(home) ? realFolder(home) : home;
     const common = commonDir(real);
     if (common === undefined) return undefined;
     const near = nearestGit(real);
-    if (near && (common === null || (!near.stat.isFile() && realpathSync(near.path) !== common))) return undefined; // a broken .git
+    if (near && (common === null || (!near.stat.isFile() && realFolder(near.path) !== common))) return undefined; // a broken .git
     const path = common === null ? real : basename(common) === ".git" ? dirname(common) : common;
     // the home folder itself, a folder above it, or a repository that is the home folder
     if (real === homeReal || path === homeReal || dirname(path) === path || homeReal.startsWith(path.endsWith("/") ? path : `${path}/`)) return undefined;
