@@ -9,6 +9,7 @@ import { defaultPaths, type Paths } from "../paths.js";
 import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL, type Adapter, type ToolId } from "../adapters/types.js";
 import { generateSoftwareKey, softwareSigner, type Signer } from "../sign/keys.js";
+import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { Spool } from "../spool/index.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
@@ -24,6 +25,8 @@ export interface Controls {
   failures?: number;
   last_send_at?: number;
   last_error?: string;
+  /** Waiting drafts that still have to be deleted (the list was busy): nothing is sent before that. */
+  purge?: { installId: string; accountId: string; reason: DeleteReason }[];
 }
 
 export interface Ctx {
@@ -32,6 +35,7 @@ export interface Ctx {
   keyStoreName: string;
   masterStore: MasterKeyStore;
   spool: Spool;
+  drafts: Drafts;
   info: BuildInfo;
   now: () => number;
   fetchImpl?: FetchLike;
@@ -69,6 +73,7 @@ export async function openCtx(over: Partial<Pick<Ctx, "paths" | "now" | "fetchIm
     keyStoreName: store.name,
     masterStore: store,
     spool: new Spool(paths.spoolFile, key),
+    drafts: new Drafts(join(paths.root, "insight"), async () => key),
     info: over.info ?? buildInfo(),
     now: over.now ?? Date.now,
     ...(over.fetchImpl ? { fetchImpl: over.fetchImpl } : {}),

@@ -1,22 +1,21 @@
 // The encrypted, append-only spool (AIP-D5, D9). Every line is AES-256-GCM sealed with its line number as associated data,
 // so a reordered, removed or altered line fails to open. Entries are events; the state of an item is the fold of its
-// events. Drafts are unsigned; a record is signed only inside a send, under the file lock (AIP-D12), so DISCARD can still
-// replace any unsent draft with a content-free chain entry without a gap. Every append happens under that lock: the line
+// events. Drafts are unsigned; a record is signed only inside a send, under the file lock (AIP-D12), so a
+// draft that may no longer be sent can be deleted without a gap. Every append happens under that lock: the line
 // index is part of the associated data, so two writers at once would seal two lines with the same index.
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { open, seal } from "../keystore/crypto.js";
-import type { Commit, Usage } from "../record/usage.js";
-import type { Insight } from "../record/insight.js";
+import type { Content } from "../record/build.js";
 import type { SignedRecord } from "../sign/chain.js";
 
+/** Moved here from the checked drafts (insight/drafts.ts) or from the person's choices, with the owner it was made for. */
 export interface Draft {
-  session_ref: string;
   created_at_device: string;
-  tool_version: string;
-  usage: Usage;
-  commits: Commit[];
-  insight?: Insight;
+  account_id: string;
+  content: Content;
+  /** A project choice: which one it reports. */
+  choice?: { key: string; rev: string };
 }
 export interface Receipt {
   install_id: string;
@@ -28,8 +27,9 @@ export interface Receipt {
 }
 
 export type Event =
-  | { t: "pending"; id: string; at: number; eligible_at: number; draft: Draft; project?: string; install_id?: string }
-  | { t: "discard"; id: string; at: number }
+  | { t: "pending"; id: string; at: number; draft: Draft; install_id?: string }
+  /** The server refused these items; the rest is signed at the same seq, once. */
+  | { t: "trimmed"; id: string; at: number; items: number[]; skills: number[] }
   | { t: "signed"; id: string; at: number; install_id: string; env: SignedRecord }
   /** A server answer other than a receipt or a network error: the signed bytes are void and the draft is re-derived (AIP-D12). */
   | { t: "unsigned"; id: string; at: number }
@@ -43,18 +43,17 @@ export type Event =
   /** An entry that could not be opened was here (state/migrate.ts): only its line is known. */
   | { t: "damaged"; id: string; at: number; line: number };
 
-export type ItemState = "pending" | "discard" | "signed" | "sent" | "held" | "dropped" | "lost" | "stored";
-/** What the draft will become when it is signed: the session record, a `discarded` entry, or a `held` entry. */
-export type Intent = "session" | "discard" | "held";
+export type ItemState = "pending" | "signed" | "sent" | "held" | "dropped" | "lost" | "stored";
 export interface Item {
   id: string;
   state: ItemState;
-  intent: Intent;
-  project?: string;
+  /** The server refused it: it will be signed as a content-free `held` entry. */
+  held?: boolean;
+  /** Refused items were taken out once already. */
+  trimmed?: boolean;
   /** The install the draft was made for; a draft of another install, or of none (v2), is never sent. */
   boundTo?: string;
   created: number;
-  eligibleAt: number;
   draft?: Draft;
   signed?: SignedRecord;
   installId?: string;
@@ -95,6 +94,22 @@ export class Spool {
     renameSync(tmp, this.file);
   }
 
+  /** Deletes drafts with their content. One whose bytes may have been sent leaves only its place and hashes: the server is asked. */
+  forget(ids: ReadonlySet<string>): void {
+    if (ids.size === 0) return;
+    const out: Event[] = [];
+    const { events } = this.events();
+    const signed = new Map(this.items().flatMap((i) => (ids.has(i.id) && i.state === "signed" && i.signed ? [[i.id, i] as const] : [])));
+    for (const e of events) {
+      if (!ids.has(e.id)) out.push(e);
+      const it = signed.get(e.id);
+      if (!it?.signed || !signed.delete(e.id)) continue;
+      const { seq, prev_hash, install_id } = it.signed.record;
+      out.push({ t: "lost", id: e.id, at: it.created, install_id, seq, prev_hash, record_hash: it.signed.record_hash });
+    }
+    this.rewrite(out);
+  }
+
   /** Every event in order, plus the index of the first line that failed to open (edit, removal or reorder). */
   events(): { events: Event[]; firstBadLine: number | undefined } {
     const events: Event[] = [];
@@ -113,26 +128,26 @@ export class Spool {
     const m = new Map<string, Item>();
     for (const e of this.events().events) {
       if (e.t === "pending") {
-        m.set(e.id, { id: e.id, state: "pending", intent: "session", created: e.at, eligibleAt: e.eligible_at, draft: e.draft, ...(e.project ? { project: e.project } : {}), ...(e.install_id ? { boundTo: e.install_id } : {}) });
+        m.set(e.id, { id: e.id, state: "pending", created: e.at, draft: e.draft, ...(e.install_id ? { boundTo: e.install_id } : {}) });
         continue;
       }
       if (e.t === "lost") {
-        m.set(e.id, { id: e.id, state: "lost", intent: "held", created: e.at, eligibleAt: 0, installId: e.install_id, lost: { seq: e.seq, prev_hash: e.prev_hash, record_hash: e.record_hash } });
+        m.set(e.id, { id: e.id, state: "lost", created: e.at, installId: e.install_id, lost: { seq: e.seq, prev_hash: e.prev_hash, record_hash: e.record_hash } });
         continue;
       }
       let it = m.get(e.id);
       if (!it && e.t === "sent") {
         // its earlier entries were damaged: the receipt alone still says which record the server holds
-        it = { id: e.id, state: "sent", intent: "session", created: e.at, eligibleAt: 0 };
+        it = { id: e.id, state: "sent", created: e.at };
         m.set(e.id, it);
       }
       if (!it) continue;
-      if (e.t === "discard") {
-        // a discard reaches every draft that is not signed yet (pending, or held by the cleaner)
-        if (it.state === "pending" || it.state === "held") {
-          it.state = "discard";
-          it.intent = "discard";
-          delete it.reason;
+      if (e.t === "trimmed") {
+        it.trimmed = true;
+        if (it.draft?.content?.kind === "insights") {
+          const c = it.draft.content;
+          const left = (c.skills ?? []).filter((_, i) => !e.skills.includes(i));
+          it.draft = { ...it.draft, content: { ...c, items: c.items.filter((_, i) => !e.items.includes(i)), skills: left } };
         }
       } else if (e.t === "signed") {
         it.state = "signed";
@@ -141,15 +156,15 @@ export class Spool {
       } else if (e.t === "unsigned") {
         if (it.state !== "signed") continue;
         delete it.signed;
-        delete it.installId;
-        it.state = it.intent === "discard" ? "discard" : it.intent === "held" ? "held" : "pending";
+        if (!it.lost) delete it.installId;
+        it.state = it.lost ? "lost" : it.held ? "held" : "pending";
       } else if (e.t === "sent") {
         it.state = "sent";
         it.receipt = e.receipt;
         it.installId ??= e.receipt.install_id;
       } else if (e.t === "held") {
         it.state = "held";
-        it.intent = "held";
+        it.held = true;
         it.reason = e.reason;
       } else if (e.t === "stored") {
         it.state = "stored";

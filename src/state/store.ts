@@ -106,6 +106,12 @@ export function dropOpen(root: string): void {
 
 export const epoch = (root: string): string => readJson<string>(epochFile(root), "");
 
+/** The install and account as Connect last wrote them, whatever the consent is (for the helper). */
+export function boundTo(paths: Paths): Binding | undefined {
+  const b = readJson<Partial<Binding>>(bindingFile(paths.root), {});
+  return b.installId && b.accountId ? { installId: b.installId, accountId: b.accountId, consent: b.consent === true, consentVersion: b.consentVersion ?? "" } : undefined;
+}
+
 /** The hook's own gate on an account: signed in, not disconnecting, insights consent is yes. */
 export function binding(paths: Paths): Binding | undefined {
   if (!existsSync(paths.vaultFile) || existsSync(paths.removingFile) || existsSync(paths.disconnectedFile)) return undefined;

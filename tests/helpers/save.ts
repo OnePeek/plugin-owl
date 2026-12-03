@@ -37,6 +37,10 @@ export function rig(): Rig {
     dir, tokens, clock, signedIn, off, names,
     drafts: new Drafts(dir, async () => KEY),
     now: () => clock.now,
+    peekToken: (t, now) => {
+      const k = tokens.get(t);
+      return k && now < k.expiresAt ? k : null;
+    },
     takeToken: (t, now) => {
       const k = tokens.get(t);
       tokens.delete(t);

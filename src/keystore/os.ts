@@ -174,6 +174,15 @@ function hasState(root: string): boolean {
  * `account` names the key entry on macOS and Linux: one per install, so one tool's uninstall never removes another tool's
  * key (decision 196, AIP-J1). Windows DPAPI and the user-only file already live under the install's own root.
  */
+/** The key this computer chose at its first use. Never makes one: without a recorded store it throws. */
+export async function readMasterKey(root: string, platform: NodeJS.Platform = process.platform, exec: Exec = realExec, account: string = ACCOUNT): Promise<Buffer> {
+  const { store } = readJson<{ store?: KeyStoreName }>(join(root, "keystore.json"), {});
+  const s = [osStore(root, platform, exec, account), platform === "win32" ? undefined : fileStore(root)].find((x) => x !== undefined && x.name === store);
+  const r = await s?.read();
+  if (r?.kind !== "found") throw new KeyStoreUnavailable(store ?? "none");
+  return r.key;
+}
+
 export async function openMasterKey(root: string, platform: NodeJS.Platform = process.platform, exec: Exec = realExec, account: string = ACCOUNT): Promise<{ store: MasterKeyStore; key: Buffer }> {
   const recordFile = join(root, "keystore.json");
   const recorded = readJson<{ store?: KeyStoreName }>(recordFile, {}).store;

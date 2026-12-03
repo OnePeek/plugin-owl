@@ -6,8 +6,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Hooks, skills, question and form, the MCP declaration, and the built MCP server. Absent ones are left out. */
-export const RULES_INPUTS = ["hooks", "skills", "prompt", ".mcp.json", "dist/src/mcp"] as const;
+/** Hooks, skills, question and form, the MCP declaration, the built MCP server, and the form with its topics. Absent ones are left out. */
+export const RULES_INPUTS = ["hooks", "skills", "prompt", ".mcp.json", "dist/src/mcp", "dist/src/insight/form.js", "dist/src/insight/types.js"] as const;
 
 export function rulesSha256(root = fileURLToPath(new URL("../..", import.meta.url))): string {
   const files = (rel: string): string[] => {

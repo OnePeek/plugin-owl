@@ -2,16 +2,14 @@
 // No valid token means nothing is saved. Project, chat, period and owner come from the token, never from the answer.
 import { randomUUID } from "node:crypto";
 import { screenV3, type V3Names } from "../clean/v3.js";
-import type { Drafts } from "./drafts.js";
+import { MAX_READY, MAX_WAITING, type Drafts } from "./drafts.js";
 import { readForm } from "./form.js";
 import { sameOwner, type Owner, type TakeToken } from "./types.js";
 
-/** What waits on this computer stays small. Ready list full: a new answer is refused. Waiting list full: only doubtful items are dropped. */
-export const MAX_READY = 200;
-export const MAX_WAITING = 200;
-
 export interface SaveDeps {
   drafts: Drafts;
+  /** The ticket of a token that is good now, without using it. */
+  peekToken: TakeToken;
   takeToken: TakeToken;
   now: () => number;
   /** The connected install and account, or null: not signed in, consent not yes, paused, off or disconnecting. Writes nothing. */
@@ -27,12 +25,13 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
   const read = readForm(args);
   if (!read.ok) return { ok: false, why: "form", problem: read.problem };
   const { form } = read;
+  // the token is used only at the very end, when the draft is ready to be put in place: a refusal before that keeps it
   try {
     const first = await d.owner();
     if (!first) return NO_TOKEN; // before sign-in nothing is written, not even the lock
-    return await d.drafts.change(first, async (c, dropOthers): Promise<SaveResult> => {
+    const saved = await d.drafts.change(first, async (c, dropOthers, onCommit): Promise<SaveResult> => {
       const now = d.now();
-      const ticket = d.takeToken(form.token, now);
+      const ticket = d.peekToken(form.token, now);
       if (!ticket || now >= ticket.expiresAt) return NO_TOKEN;
       // asked again now that the lock is held: a disconnect or a new account may have come in between
       const owner = await d.owner();
@@ -54,8 +53,10 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }) };
       if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
       for (const { topic, text } of doubtful) c.waiting.push({ id: randomUUID(), ...about, topic, text });
+      onCommit(() => d.takeToken(form.token, now) !== null);
       return { ok: true, saved: sure.length, waiting: doubtful.length, left_out };
     });
+    return saved ?? NO_TOKEN;
   } catch {
     return { ok: false, why: "busy" };
   }

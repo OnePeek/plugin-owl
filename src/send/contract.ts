@@ -20,9 +20,23 @@ export const REASONS = [
   "key_revoked", "install_expired", "install_paused", "key_mismatch", "csrf_rejected", "not_found", "seq_gap", "seq_conflict", "prev_hash_mismatch",
   "install_limit", "reset_limit", "body_too_large", "unsupported_media_type", "duplicate_key", "int_range", "schema_invalid",
   "batch_too_large", "mixed_install", "wrong_env", "hash_mismatch", "bad_signature", "unknown_build", "unknown_prompt", "clock_ahead",
-  "record_too_old", "usage_implausible", "no_text_consent", "content_held", "injection_screen", "scan_timeout", "rate_limited", "daily_cap", "gap_limit", "unavailable",
+  "record_too_old", "usage_implausible", "no_text_consent", "content_held", "injection_screen", "scan_timeout", "no_insights_consent", "unknown_rules", "schema_retired", "rate_limited", "daily_cap", "gap_limit", "unavailable",
 ] as const;
 export type Reason = (typeof REASONS)[number];
+
+/** Refusals of the whole build: no record of it is taken until Owl is updated. */
+export const BUILD_REASONS: readonly (Reason | undefined)[] = ["unknown_rules", "schema_retired", "unknown_build", "unknown_prompt"];
+
+/** Which items and skills a 422 `refused_text` names (paths such as `/records/0/record/items/2`). Places only, never text. */
+export function refusedText(body: unknown): { items: number[]; skills: number[] } {
+  const codes = (body as { field_codes?: unknown } | undefined)?.field_codes;
+  const out = { items: [] as number[], skills: [] as number[] };
+  for (const f of Array.isArray(codes) ? (codes as ({ path?: unknown; code?: unknown } | null)[]) : []) {
+    const m = f?.code === "refused_text" && typeof f.path === "string" ? /\brecord[./](items|skills)[./[](\d{1,3})(?!\d)/.exec(f.path) : null;
+    if (m) out[m[1] as "items" | "skills"].push(Number(m[2]));
+  }
+  return out;
+}
 
 /** Read the reason out of an error body: `reason_code` (RFC 9457 extension), tolerating the older `reason` key and any case. Unknown text becomes undefined; a value from the request is never echoed. */
 export function reasonOf(body: unknown): Reason | undefined {

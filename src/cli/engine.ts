@@ -1,37 +1,117 @@
-// The helper's pipeline: draft -> sign under the lock -> send. Nothing in this build makes a draft: the old log reading is gone
-// and asking Claude comes with the save-insight tool. A draft of another install, or of none (v2), is never sent.
-import { buildGap, buildSession, type BuildMeta } from "../record/build.js";
+// The helper's pipeline: checked draft or choice -> spool -> sign under the lock -> send. A draft of another install or account,
+// without consent, or of a project that is off now is deleted, never sent.
+import { buildContent, buildGap, choiceContent, insightContent, type BuildMeta, type Content } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
 import { Api } from "../send/http.js";
 import { PATHS } from "../send/contract.js";
-import type { Reason } from "../send/contract.js";
-import type { Head, Receipt } from "../spool/index.js";
+import { BUILD_REASONS, refusedText, type Reason } from "../send/contract.js";
+import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
-import { captureAllowed, readState } from "../state/store.js";
+import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices } from "../project/choices.js";
+import type { DeleteReason } from "../insight/drafts.js";
+import { Box, boundTo, readState, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
-const HOLD_DEFAULT_S = 120;
+const BUSY_WAIT_MS = 5_000;
+const BUSY_TRIES = 3;
+const UPDATE_WAIT_MS = 3_600_000;
 const AGE_DEFAULT_DAYS = 7;
 const BATCH_BYTES = 60_000;
 const TOKEN_SLACK_MS = 60_000;
 
-function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv: string): BuildMeta {
-  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), prompt_sha256: rulesSha256(), tool_version: tv.slice(0, 32) };
+function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv = "unknown"): BuildMeta {
+  return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), rules_sha256: rulesSha256(), tool_version: tv.slice(0, 32) };
 }
 
 export type SendOutcome = "idle" | "sent" | "wait" | "stopped";
 
 function applyControls(ctx: Ctx, body: unknown): void {
-  const c = (body as { controls?: { state?: string; build_status?: string } } | undefined)?.controls;
+  const c = (body as { controls?: { state?: string; build_status?: string; insights_consent?: unknown; insights_consent_version?: unknown } } | undefined)?.controls;
   if (!c) return;
   const cur = ctx.controls();
   if (c.state === "active" || c.state === "paused") cur.server_state = c.state;
   if (typeof c.build_status === "string") cur.build_status = c.build_status;
   ctx.saveControls(cur);
+  setConsent(ctx, c.insights_consent === true, typeof c.insights_consent_version === "string" ? c.insights_consent_version : "");
+}
+
+/** The stored answer as the server last said it. A no, or a new version, deletes all that waits under the old one. */
+function setConsent(ctx: Ctx, consent: boolean, consentVersion: string): void {
+  const who = boundTo(ctx.paths);
+  if (!who || who.installId !== ctx.vault().install?.install_id || (who.consent === consent && who.consentVersion === consentVersion)) return;
+  if (who.consent) deleteLater(ctx, "consent_off");
+  writeBinding(ctx.paths, { ...who, consent, consentVersion });
+}
+
+/** Deletes the waiting drafts of whoever is connected, before anything more is sent (under the file lock). */
+function deleteLater(ctx: Ctx, reason: DeleteReason): void {
+  const who = boundTo(ctx.paths);
+  if (!who) return;
+  const c = ctx.controls();
+  ctx.saveControls({ ...c, purge: [...(c.purge ?? []), { installId: who.installId, accountId: who.accountId, reason }] });
+}
+
+/** False: the waiting list is busy or cannot be read, so it must not be used now. */
+async function purge(ctx: Ctx): Promise<boolean> {
+  try {
+    for (let next = ctx.controls().purge?.[0]; next; next = ctx.controls().purge?.[0]) {
+      await ctx.drafts.deleteAll(next, next.reason);
+      const { purge: all, ...c } = ctx.controls();
+      ctx.saveControls(all && all.length > 1 ? { ...c, purge: all.slice(1) } : c);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** May this content still be sent by the connected install? */
+function mayStillGo(ctx: Ctx, it: Item, box: Box | undefined): boolean {
+  if (!it.draft) return true; // a question about a lost receipt has no content
+  const { content, choice, account_id } = it.draft;
+  if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion) return false;
+  if (choice) return choiceOf(box, choice.key)?.rev === choice.rev;
+  const c = allChoices(box).find((x) => x.ref === content.project_ref);
+  return c !== undefined && projectAllowed(box, c);
+}
+
+/** Deletes what may not be sent any more, also bytes a network error left signed. Unknown who is connected: nothing is touched. */
+function dropStale(ctx: Ctx): void {
+  const who = boundTo(ctx.paths);
+  const install = ctx.vault().install?.install_id;
+  if (!who || !install || who.installId !== install) return;
+  const box = Box.open(ctx.paths);
+  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !!i.signed && "items" in i.signed.record) || (i.state === "signed" && i.signed?.record.kind === "project_choice")) && !mayStillGo(ctx, i, box);
+  ctx.spool.forget(new Set(ctx.spool.items().filter((i) => gone(i)).map((i) => i.id)));
+}
+
+/** Waiting drafts and unreported choices go into the spool under their own id; then the draft is removed. A crash between repeats the id. */
+async function intake(ctx: Ctx): Promise<boolean> {
+  const box = Box.open(ctx.paths);
+  const installId = ctx.vault().install?.install_id;
+  if (!box || box.who.installId !== installId) return true;
+  const { accountId, consentVersion } = box.who;
+  const owner = { installId, accountId };
+  const known = new Set(ctx.spool.items().map((i) => i.id));
+  const put = (id: string, createdAt: number, content: Content, choice?: { key: string; rev: string }): void => {
+    if (known.has(id)) return;
+    ctx.spool.append({ t: "pending", id, at: createdAt, install_id: installId, draft: { created_at_device: new Date(createdAt).toISOString(), account_id: accountId, content, ...(choice ? { choice } : {}) } });
+  };
+  for (const c of unsentChoices(box)) put(`choice:${c.rev}:${consentVersion}`, c.at, choiceContent(c, consentVersion), { key: c.key, rev: c.rev });
+  try {
+    for (const d of await ctx.drafts.list(owner)) {
+      const content = insightContent(d);
+      if (content) put(d.id, d.createdAt, content);
+      await ctx.drafts.remove(owner, d.id);
+    }
+    return true;
+  } catch {
+    return false; // busy, or not readable now: what is already in the spool still goes
+  }
 }
 
 /**
@@ -105,6 +185,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   let any = false;
   let resynced = false;
   wipeSpool(ctx.spool, true); // a helper of an open 0.1.0 session may have written since this one started
+  if (!(await purge(ctx))) return "wait";
+  const busy = !(await intake(ctx));
 
   /** Void every signed, unsent record of this install (any server answer other than a receipt re-derives them). The question about a lost receipt keeps its bytes: a second question at that seq could not be told from the lost record. */
   const unsignAll = (): void => {
@@ -112,8 +194,10 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   };
 
   for (let round = 0; round < 64; round++) {
+    if (!(await purge(ctx))) return any ? "sent" : "wait"; // consent went while this was sending
+    dropStale(ctx);
     const items = ctx.spool.items();
-    const st = readState(ctx.paths.stateFile);
+    const box = Box.open(ctx.paths);
     // 1. signed bytes still unsent after a network error: retried first, unchanged
     const picked = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
@@ -124,7 +208,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const lost = items.filter((i) => i.state === "lost" && i.installId === installId && i.lost).sort((a, b) => a.lost!.seq - b.lost!.seq);
     if (picked.length === 0 && lost.length > 0) {
       const it = lost[0]!;
-      const env = signRecord(buildGap(meta(ctx, it.lost!.seq, it.lost!.prev_hash, new Date(ctx.now()).toISOString(), install.key_store, "unknown"), "held", "receipt_lost"), signer);
+      const env = signRecord(buildGap(meta(ctx, it.lost!.seq, it.lost!.prev_hash, new Date(ctx.now()).toISOString(), install.key_store), "held", "receipt_lost"), signer);
       ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
       picked.push({ ...it, state: "signed", signed: env });
     }
@@ -132,18 +216,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     for (const it of items) {
       if (asking || picked.length >= perRequest) break;
       if (it.boundTo !== installId) continue; // another install's, or a v2 draft: never sent
-      if (!it.draft || (it.state !== "pending" && it.state !== "discard" && it.state !== "held")) continue;
-      if (it.state !== "discard" && it.eligibleAt > ctx.now()) continue; // still in the hold window
-      if (it.project !== undefined && !captureAllowed(st, it.project)) continue; // that project is paused or off: stays a draft
+      if (!it.draft || (it.state !== "pending" && it.state !== "held") || !mayStillGo(ctx, it, box)) continue;
       const seq = (head?.seq ?? 0) + 1;
-      const m = meta(ctx, seq, head?.record_hash ?? GENESIS, it.draft.created_at_device, install.key_store, it.draft.tool_version);
+      const m = meta(ctx, seq, head?.record_hash ?? GENESIS, it.draft.created_at_device, install.key_store);
       // a content-free gap entry is dated when it is signed: it passes the server's age and clock checks like any record
       const gm = { ...m, created_at_device: new Date(ctx.now()).toISOString() };
       let rec;
-      if (it.state === "discard") rec = buildGap(gm, "discarded", "discarded_by_person");
-      else if (it.state === "held") rec = buildGap(gm, "held", it.reason ?? "cleaner_hit");
+      if (it.state === "held") rec = buildGap(gm, "held", it.reason ?? "cleaner_hit");
       else if (ctx.now() - it.created > age) rec = buildGap(gm, "expired", "record_too_old"); // aged out: never the full record
-      else rec = buildSession(m, it.draft.session_ref, it.draft.usage, it.draft.commits, it.draft.insight);
+      else rec = buildContent(m, it.draft.content);
       if (validateRecord(rec).length > 0) {
         ctx.spool.append({ t: "held", id: it.id, at: ctx.now(), reason: "schema_invalid" });
         rec = buildGap(gm, "held", "schema_invalid");
@@ -156,7 +237,10 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       bytes += sz;
       head = headOf(env);
     }
-    if (picked.length === 0) return any ? "sent" : "idle";
+    if (picked.length === 0) {
+      if (any) return "sent";
+      return busy ? "wait" : "idle";
+    }
 
     const c = ctx.controls();
     let reply;
@@ -190,7 +274,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const receipts = ((reply.body as { receipts?: Receipt[] } | undefined)?.receipts ?? []) as Receipt[];
       for (const it of picked) {
         const rc = receipts.find((x) => x.record_hash === it.signed!.record_hash);
-        if (rc) ctx.spool.append({ t: "sent", id: it.id, at: ctx.now(), receipt: rc });
+        if (!rc) continue;
+        ctx.spool.append({ t: "sent", id: it.id, at: ctx.now(), receipt: rc });
+        if (it.draft?.choice && it.signed!.record.kind === "project_choice" && box) markChoiceSent(box, it.draft.choice);
       }
       // the server took the question at that seq, so it holds none of the lost records
       if (asking) for (const x of lost) if (x.id !== picked[0]!.id) ctx.spool.append({ t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
@@ -216,17 +302,26 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const at = typeof idx === "number" && idx >= 0 && idx < picked.length ? idx : 0;
       const target = picked[at]!;
       const rec = target.signed!.record;
-      if (rec.kind !== "session") {
-        c.blocked = "needs_reset"; // a gap entry itself was refused: stop, never loop
+      if (rec.kind !== "insights" && rec.kind !== "project_choice") {
+        for (const it of picked) ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now() }); // nothing of this request was stored
+        // Owl is too old or too new for the server: it tries again later, at the latest after an update
+        if (BUILD_REASONS.includes(why)) c.next_attempt_at = ctx.now() + UPDATE_WAIT_MS;
+        else c.blocked = "needs_reset"; // a gap entry itself was refused: stop, never loop
         ctx.saveControls(c);
-        unsignAll();
-        return "stopped";
+        return any ? "sent" : "stopped";
       }
       for (const later of picked.slice(at)) ctx.spool.append({ t: "unsigned", id: later.id, at: ctx.now() }); // re-chained on the next round
+      const named = refusedText(reply.body);
+      if ((why === "content_held" || why === "injection_screen") && !target.trimmed && rec.kind === "insights" && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
+        ctx.spool.append({ t: "trimmed", id: target.id, at: ctx.now(), ...named }); // the rest is signed at the same seq, once (AIP-E4)
+        ctx.saveControls(c);
+        continue;
+      }
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
-      const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store, rec.tool_version); // dated when signed
+      const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
       ctx.spool.append({ t: "signed", id: target.id, at: ctx.now(), install_id: installId, env: signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer) });
       ctx.saveControls(c);
+      if (why === "no_insights_consent") setConsent(ctx, false, ""); // the next `controls` say it anew
       continue;
     }
     if (reply.status === 409 && (why === "seq_gap" || why === "seq_conflict" || why === "prev_hash_mismatch")) {
@@ -252,8 +347,16 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       return any ? "sent" : "stopped";
     }
     unsignAll(); // every other server answer re-derives the records at the next send (AIP-D12)
-    if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) c.blocked = why === "key_revoked" ? "revoked" : "expired";
-    else if (reply.status === 403 && why === "install_paused") {
+    if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) {
+      c.blocked = why === "key_revoked" ? "revoked" : "expired";
+      if (why === "key_revoked") {
+        ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held").map((i) => i.id)));
+        ctx.saveControls(c);
+        deleteLater(ctx, "revoked");
+        await purge(ctx);
+        Object.assign(c, { purge: ctx.controls().purge ?? [] });
+      }
+    } else if (reply.status === 403 && why === "install_paused") {
       c.server_state = "paused";
       c.next_attempt_at = ctx.now() + 600_000;
     } else if (reply.status === 403 && why === "key_mismatch") c.blocked = "reconnect";
@@ -281,17 +384,15 @@ function untilMidnightUtc(now: number): number {
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1) - now;
 }
 
-/** One background run: send; then wait out the hold of anything still pending (never longer than the hold plus a minute). */
+/** One background run. Busy drafts are tried a few times; anything else that cannot go now waits for the next hook. */
 export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
-  const deadline = ctx.now() + (ctx.vault().install?.limits.hold_seconds ?? HOLD_DEFAULT_S) * 1000 + 60_000;
-  for (;;) {
+  for (let i = 0; i < BUSY_TRIES; i++) {
     try {
-      await send(ctx);
+      const until = ctx.controls().next_attempt_at ?? 0;
+      if ((await send(ctx)) !== "wait" || until > ctx.now() || (ctx.controls().next_attempt_at ?? 0) > ctx.now()) return;
     } catch {
       return; // never in the way: stay silent
     }
-    const next = ctx.spool.items().filter((i) => i.state === "pending").map((i) => i.eligibleAt).sort((a, b) => a - b)[0];
-    if (next === undefined || next > deadline) return;
-    await sleep(Math.max(1000, next - ctx.now() + 500));
+    await sleep(BUSY_WAIT_MS);
   }
 }

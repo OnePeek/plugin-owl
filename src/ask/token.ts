@@ -80,8 +80,27 @@ export function openToken(input: OpenInput): string {
   return token;
 }
 
-/** The ticket, once, and only if everything it was made under still holds: account, install, consent, choice, no pause. */
-export function takeToken(token: string, now: number, paths: Paths = defaultPaths()): AskTicket | null {
+interface Good {
+  box: Box;
+  key: string;
+  ticket: AskTicket;
+}
+
+/** Everything the token was made under still holds: account, install, consent, choice, no pause. */
+function check(box: Box, s: Stored | undefined, now: number): Good | null {
+  const { paths } = box;
+  if (!s || now >= s.expiresAt || now < s.expiresAt - TOKEN_MS) return null;
+  if (s.installId !== box.who.installId || s.accountId !== box.who.accountId || s.consentVersion !== box.who.consentVersion) return null;
+  const c = choiceOf(box, s.key);
+  if (!c || c.rev !== s.rev || c.ref !== s.projectId || s.epoch !== epoch(paths.root)) return null;
+  if (quiet(paths) || !projectAllowed(box, c) || !chatAllowed(box, s.sessionId)) return null;
+  const off = offNames(box);
+  if (!off) return null; // a left-out name is not known, so the filter would miss it
+  const { key: _k, rev: _r, epoch: _e, off: asked, ...ticket } = s;
+  return { box, key: c.key, ticket: { ...ticket, offNames: [...new Set([...asked, ...off])].sort() } };
+}
+
+function find(token: string, now: number, paths: Paths, take: boolean): Good | null {
   if (typeof token !== "string" || !TOKEN.test(token)) return null;
   const box = Box.open(paths);
   if (!box) return null;
@@ -89,6 +108,11 @@ export function takeToken(token: string, now: number, paths: Paths = defaultPath
   const h = hash(token);
   for (const dir of box.list("tokens")) {
     const rel = `tokens/${dir}/${h}`;
+    if (!take) {
+      const s = box.read<Stored>(rel);
+      if (s) return check(box, s, now);
+      continue;
+    }
     const mine = `${rel}.${randomBytes(6).toString("hex")}.taken.tmp`;
     try {
       renameSync(box.path(rel), box.path(mine)); // atomic: one caller gets it
@@ -97,18 +121,22 @@ export function takeToken(token: string, now: number, paths: Paths = defaultPath
     }
     const s = box.readAs<Stored>(mine, rel);
     rmSync(box.path(mine), { force: true });
-    if (!s || now >= s.expiresAt || now < s.expiresAt - TOKEN_MS) return null;
-    if (s.installId !== box.who.installId || s.accountId !== box.who.accountId || s.consentVersion !== box.who.consentVersion) return null;
-    const c = choiceOf(box, s.key);
-    if (!c || c.rev !== s.rev || c.ref !== s.projectId || s.epoch !== epoch(paths.root)) return null;
-    if (quiet(paths) || !projectAllowed(box, c) || !chatAllowed(box, s.sessionId)) return null;
-    const off = offNames(box);
-    if (!off) return null; // a left-out name is not known, so the filter would miss it
-    reported(box, c.key, now);
-    const { key: _k, rev: _r, epoch: _e, off: asked, ...ticket } = s;
-    return { ...ticket, offNames: [...new Set([...asked, ...off])].sort() };
+    return check(box, s, now);
   }
   return null;
+}
+
+/** The ticket of a token that is good now. It stays unused. */
+export function peekToken(token: string, now: number, paths: Paths = defaultPaths()): AskTicket | null {
+  return find(token, now, paths, false)?.ticket ?? null;
+}
+
+/** The ticket, once, and only if everything it was made under still holds. */
+export function takeToken(token: string, now: number, paths: Paths = defaultPaths()): AskTicket | null {
+  const good = find(token, now, paths, true);
+  if (!good) return null;
+  reported(good.box, good.key, now);
+  return good.ticket;
 }
 
 /** How many tokens are open (tests and `status`). */
