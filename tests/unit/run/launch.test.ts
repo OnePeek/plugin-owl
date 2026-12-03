@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAnswer } from "../../../src/run/answer.js";
-import { claudeArgs, findClaude, realRunner, runEnv } from "../../../src/run/launch.js";
+import { claudeArgs, findClaude, realRunner, runEnv, usesApiKey } from "../../../src/run/launch.js";
 import { INSIGHTS_SCHEMA } from "../../../src/run/schema.js";
 
 test("run: argv is exactly the LLD's command", () => {
@@ -15,8 +15,16 @@ test("run: argv is exactly the LLD's command", () => {
 });
 
 test("F6: the run's environment is clean and carries ONEPEEK_WORKLOG_INTERNAL=1", () => {
-  const env = runEnv({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_ENTRYPOINT: "cli" });
+  const env = runEnv({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "" });
   assert.deepEqual(env, { PATH: "/bin", HOME: "/h", ONEPEEK_WORKLOG_INTERNAL: "1" });
+  assert.equal(usesApiKey(env), false);
+});
+
+test("decision 688: the API key joins the run env only when set, and then the spend cap is passed", () => {
+  const env = runEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "test-key" });
+  assert.deepEqual(env, { PATH: "/bin", ANTHROPIC_API_KEY: "test-key", ONEPEEK_WORKLOG_INTERNAL: "1" });
+  assert.equal(usesApiKey(env), true);
+  assert.deepEqual(claudeArgs(usesApiKey(env)).slice(-2), ["--max-budget-usd", "0.05"]);
 });
 
 test("F9: claude found in known folders, else on PATH, else not found", () => {

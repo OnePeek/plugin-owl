@@ -29,6 +29,10 @@ export interface Paths {
   removingFile: string;
   /** AIP-C1: the one flag file that turns every tool's capture off (`~/.onepeek/worklog/off`), whichever root this is. */
   sharedOffFile: string;
+  /** Owl v3 job ledger (LLD section 4c): one plain, content-free file per job. */
+  jobsDir: string;
+  /** Owl v3 helper: its machine lock and the plain, content-free state files the hooks read (status, clock, caps). */
+  helperDir: string;
 }
 
 export function pathsFor(root: string, sharedOffFile: string = join(root, "off")): Paths {
@@ -50,6 +54,8 @@ export function pathsFor(root: string, sharedOffFile: string = join(root, "off")
     disconnectedFile: join(root, "disconnected"),
     removingFile: join(root, "removing"),
     sharedOffFile,
+    jobsDir: join(root, "jobs"),
+    helperDir: join(root, "helper"),
   };
 }
 

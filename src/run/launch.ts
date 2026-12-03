@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import { DRAIN_ENV, pickEnv } from "../state/env.js";
+import { DRAIN_ENV, pickEnv, RUN_KEY_ENV } from "../state/env.js";
 import { INSIGHTS_SCHEMA } from "./schema.js";
 
 export const RUN_TIMEOUT_MS = 10 * 60_000;
@@ -15,10 +15,15 @@ export function claudeArgs(apiKey: boolean): string[] {
   return ["-p", "--restricted", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
 }
 
-/** The run's environment: only what it needs, plus the internal flag. */
+/** The run's environment: only what it needs, the person's API key when set (decision 688), plus the internal flag. */
 export function runEnv(src?: NodeJS.ProcessEnv): Record<string, string> {
-  return { ...(src ? pickEnv(DRAIN_ENV, src) : pickEnv(DRAIN_ENV)), ONEPEEK_WORKLOG_INTERNAL: "1" };
+  const pick = (names: readonly string[]): Record<string, string> => (src ? pickEnv(names, src) : pickEnv(names));
+  const key = pick(RUN_KEY_ENV);
+  return { ...pick(DRAIN_ENV), ...(key["ANTHROPIC_API_KEY"] ? key : {}), ONEPEEK_WORKLOG_INTERNAL: "1" };
 }
+
+/** An API key pays for the run: then `--max-budget-usd` is passed. */
+export const usesApiKey = (env: Record<string, string>): boolean => Boolean(env["ANTHROPIC_API_KEY"]);
 
 /** `claude` in the known install folders, then on PATH (F9: undefined = not found). */
 export function findClaude(env: Record<string, string> = runEnv(), home: string = homedir(), exists: (p: string) => boolean = existsSync): string | undefined {
