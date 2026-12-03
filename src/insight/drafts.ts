@@ -3,12 +3,12 @@
 // other is never given out, and the next save that checked who is signed in deletes it. The lock is our own: the helper's may be held during a slow send.
 import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ASK_EVERY_MS } from "../ask/items.js";
 import { screenV3, type V3Names } from "../clean/v3.js";
 import { withLock } from "../cli/lock.js";
 import { open, seal } from "../keystore/crypto.js";
-import { writeJsonPrivate } from "../state/store.js";
+import { boundTo, writeJsonPrivate } from "../state/store.js";
 import { sameOwner, type Answered, type Owner, type ReadyDraft, type Settled, type WaitingItem } from "./types.js";
 
 export { ASK_EVERY_MS };
@@ -87,7 +87,7 @@ export class Drafts {
 
   /**
    * The oldest waiting items to show the person now, word for word: at most `max`, and none if any were shown in the last 3
-   * days. `settle`, under the lock: null when nothing may be offered now; `undrawn`, of the items marked before, those the
+   * days. Only items of the consent version that counts now. `settle`, under the lock: null when nothing may be offered now; `undrawn`, of the items marked before, those the
    * person never saw: they go to the end. The other marked ones are deleted: no answer is no. `last` puts the batch in place
    * with the marks; a no from it leaves everything as it was.
    */
@@ -102,7 +102,9 @@ export class Drafts {
       const again = c.waiting.filter((w) => w.shownAt !== undefined && settled.undrawn.includes(w.id));
       for (const w of again) delete w.shownAt;
       c.waiting = [...c.waiting.filter((w) => w.shownAt === undefined && !again.includes(w)), ...again];
-      const show = c.waiting.filter((w) => allowed(w.projectId, w)).slice(0, max);
+      const bound = boundTo({ root: dirname(this.dir) });
+      const current = (w: WaitingItem): boolean => !bound || w.consentVersion === bound.consentVersion;
+      const show = c.waiting.filter((w) => current(w) && allowed(w.projectId, w)).slice(0, max);
       onCommit(() => settled.last(show));
       if (show.length === 0) return [];
       writeJsonPrivate(this.shownFile, { at: now }); // before anyone sees it: a crash here shows too little, never too much

@@ -347,7 +347,7 @@ test("a hook, or a pause, that overlaps a disconnect leaves nothing behind", asy
   const { paths } = env.ctx;
   let reads = 0;
   env.ctx.paths = new Proxy(paths, { get: (t, k) => {
-    if (k === "stateFile" && ++reads === 2) writeFileSync(t.disconnectedFile, "1"); // between its read and its write
+    if (k === "stateFile" && ++reads === 1) writeFileSync(t.disconnectedFile, "1"); // after it looked whether one had run, before its write
     return t[k as keyof Paths];
   } });
   setMode(env.ctx, { line: () => undefined }, "paused", undefined);

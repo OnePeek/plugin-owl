@@ -77,11 +77,17 @@ export function inputQuestions(input: unknown): unknown[] {
   return Array.isArray(qs) ? qs : [];
 }
 
+const only = (o: Record<string, unknown>, ask: object): boolean => Object.keys(o).every((k) => Object.hasOwn(ask, k));
+
+/** Word for word, and with no field Owl did not ask for: the box could show it to the person. */
 export function sameQuestion(asked: unknown, ask: BoxQuestion): boolean {
   const q = obj(asked);
-  if (!q || q["question"] !== ask.question || q["header"] !== ask.header || (q["multiSelect"] ?? false) !== false) return false;
+  if (!q || !only(q, ask) || q["question"] !== ask.question || q["header"] !== ask.header || (q["multiSelect"] ?? false) !== false) return false;
   const os = q["options"];
-  return Array.isArray(os) && os.length === ask.options.length && ask.options.every((o, i) => obj(os[i])?.["label"] === o.label && obj(os[i])?.["description"] === o.description);
+  return Array.isArray(os) && os.length === ask.options.length && ask.options.every((o, i) => {
+    const x = obj(os[i]);
+    return x !== undefined && only(x, o) && x["label"] === o.label && x["description"] === o.description;
+  });
 }
 
 const sameBox = (input: unknown, ask: BoxQuestion): boolean => {
@@ -89,8 +95,8 @@ const sameBox = (input: unknown, ask: BoxQuestion): boolean => {
   return qs.length === 1 && sameQuestion(qs[0], ask);
 };
 
-/** Claude's input has more than the questions: an answer may be in it. */
-export const prefilled = (input: unknown): boolean => Object.keys(obj(input) ?? {}).some((k) => k !== "questions" && k !== "metadata");
+/** Claude's input has more than the questions: an answer, or words of its own, may be in it. */
+export const prefilled = (input: unknown): boolean => Object.keys(obj(input) ?? {}).some((k) => k !== "questions");
 
 /** The person's answers, by question. */
 export const answersOf = (ev: Record<string, unknown>): Record<string, unknown> | undefined => obj(obj(ev["tool_response"])?.["answers"]);

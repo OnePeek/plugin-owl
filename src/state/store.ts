@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { breakIfStale } from "../cli/lock.js";
 import type { DeleteReason } from "../insight/drafts.js";
 import { open, seal } from "../keystore/crypto.js";
 import type { Paths } from "../paths.js";
@@ -44,8 +45,54 @@ export function readState(file: string): State {
 
 export function writeState(file: string, state: State): void {
   writeJsonPrivate(file, state);
-  // pause or off, also of one folder: no question that is open may still be answered
+  dropIfStopped(file, state);
+}
+
+/** Pause or off, also of one folder: no question that is open may still be answered. */
+function dropIfStopped(file: string, state: State): void {
   if (state.global !== "on" || Object.values(state.projects).some((m) => m !== "on")) dropOpen(dirname(file));
+}
+
+const MODES_WAIT_MS = 5_000;
+const modesLock = (file: string): string => `${file}.lock`;
+
+/**
+ * Changes the controls so that two commands at once lose nothing: read, changed and written under a lock of their own, which
+ * is held for moments and never for a send. A lock whose owner is dead, or that is very old, is broken (cli/lock.ts). Throws
+ * when it cannot be saved now; then nothing was changed.
+ */
+export function changeState(file: string, fn: (s: State) => void): void {
+  const lock = modesLock(file);
+  const mine = `${process.pid}-${randomBytes(6).toString("hex")}`;
+  const isMine = (): boolean => {
+    try {
+      return readFileSync(lock, "utf8") === mine;
+    } catch {
+      return false;
+    }
+  };
+  const end = Date.now() + MODES_WAIT_MS;
+  while (!createOnce(lock, mine)) {
+    if (breakIfStale(lock)) continue;
+    if (Date.now() >= end) throw new Error("another command changes the modes");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 10);
+  }
+  let s: State;
+  try {
+    if (existsSync(file)) readFileSync(file); // there but not readable now: it throws, and nothing is written over it
+    s = readState(file);
+    fn(s);
+    if (!isMine()) throw new Error("the lock was broken"); // this process was stopped for very long
+    writeJsonPrivate(file, s);
+  } finally {
+    if (isMine()) rmSync(lock, { force: true });
+  }
+  dropIfStopped(file, s);
+}
+
+/** A disconnect, or its end: no lock of a command that died stays. */
+export function dropModes(file: string): void {
+  for (const f of [file, modesLock(file), `${modesLock(file)}.break`]) rmSync(f, { force: true });
 }
 
 /** Capture is allowed only when neither the global nor the project mode stops it. */
@@ -177,8 +224,9 @@ export function readOrder(file: string): Order | undefined {
   try {
     const o = JSON.parse(raw) as Partial<Order>;
     if (typeof o.installId !== "string" || typeof o.accountId !== "string" || typeof o.reason !== "string") return undefined;
-    const { projects, ...all } = o as Order;
-    return Array.isArray(projects) ? { ...all, projects: projects.filter((p) => typeof p === "string") } : all;
+    // one bad project: nobody knows which was meant
+    if (o.projects !== undefined && !(Array.isArray(o.projects) && o.projects.length > 0 && o.projects.every((p) => typeof p === "string" && p !== ""))) return undefined;
+    return o as Order;
   } catch {
     return undefined;
   }
@@ -197,7 +245,7 @@ export function ordersWait(paths: Paths): boolean {
 export const dropOrders = (paths: Paths): void => removeDir(ordersDir(paths.root));
 
 /** The install and account as Connect last wrote them, whatever the consent is (for the helper). */
-export function boundTo(paths: Paths): Binding | undefined {
+export function boundTo(paths: Pick<Paths, "root">): Binding | undefined {
   const b = readJson<Partial<Binding>>(bindingFile(paths.root), {});
   return b.installId && b.accountId ? { installId: b.installId, accountId: b.accountId, consent: b.consent === true, consentVersion: b.consentVersion ?? "" } : undefined;
 }

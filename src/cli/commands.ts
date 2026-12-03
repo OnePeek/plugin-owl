@@ -10,7 +10,7 @@ import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
-import { boundTo, dropOrders, ordersWait, readJson, readState, saveOrder, wipeAsk, writeBinding, writeState, type Mode } from "../state/store.js";
+import { boundTo, changeState, dropModes, dropOrders, ordersWait, readJson, readState, saveOrder, wipeAsk, writeBinding, type Mode } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -437,15 +437,12 @@ export function status(ctx: Ctx, out: Out): void {
 }
 
 export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined): void {
-  const st = readState(ctx.paths.stateFile);
-  if (cwd !== undefined) {
-    setHere(ctx.paths, st, cwd, mode);
-  } else {
-    st.global = mode;
-  }
   const was = existsSync(ctx.paths.disconnectedFile);
-  writeState(ctx.paths.stateFile, st);
-  if (!was && existsSync(ctx.paths.disconnectedFile)) rmSync(ctx.paths.stateFile, { force: true }); // `uninstall` ran meanwhile
+  changeState(ctx.paths.stateFile, (st) => {
+    if (cwd !== undefined) setHere(ctx.paths, st, cwd, mode);
+    else st.global = mode;
+  });
+  if (!was && existsSync(ctx.paths.disconnectedFile)) dropModes(ctx.paths.stateFile); // `uninstall` ran meanwhile
   if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // nor a saved name
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
 }
@@ -549,7 +546,8 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
   } catch {
     return false; // the marker stays: the next disconnect or connect finishes it
   }
-  for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.stateFile, paths.askedFile]) rmSync(f, { force: true });
+  for (const f of [paths.vaultFile, paths.spoolFile, paths.controlsFile, paths.consentFile, paths.setupLog, paths.askedFile]) rmSync(f, { force: true });
+  dropModes(paths.stateFile);
   for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
   dropOrders(paths); // all work is gone
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key

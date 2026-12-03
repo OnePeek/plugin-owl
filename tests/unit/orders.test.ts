@@ -6,13 +6,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changeMode, connect, status } from "../../src/cli/commands.js";
+import { changeMode, connect, orderMode, status } from "../../src/cli/commands.js";
 import { runMode } from "../../src/cli/cli.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
 import { folderKey } from "../../src/project/key.js";
-import { choiceOf, markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
-import { boundTo, readState } from "../../src/state/store.js";
+import { choiceOf, folderOff, markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
+import { boundTo, changeState, readState, writeState } from "../../src/state/store.js";
 import { boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
 import { repoRoot } from "../helpers/paths.js";
@@ -343,4 +343,117 @@ test("a connect that is cut off after the old account is forgotten still has its
   await connect(env.ctx, say(env), { reset: true, port, timeoutMs: 8000, holdMs: 50, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open }).catch(() => undefined);
   const { orderFiles, readOrder } = await import("../../src/state/store.js");
   assert.equal(readOrder(orderFiles(env.ctx.paths)[0]!)?.accountId, old.accountId);
+});
+
+test("an order with any bad project in it is damaged: all work of the connected person is deleted", async () => {
+  const { installId, accountId } = boundTo((await world()).env.ctx.paths)!;
+  for (const projects of [[1], [null], [""], [], "here", {}, null, "good and bad"] as unknown[]) {
+    const w = await world();
+    const o = { installId, accountId, reason: "project_off", projects: projects === "good and bad" ? [choiceOf(boxOf(w.env.ctx), SHOP.key)!.ref, 1] : projects };
+    mkdirSync(ordersAt(w.env), { recursive: true });
+    writeFileSync(join(ordersAt(w.env), "aa.json"), JSON.stringify(o));
+    await send(w.env.ctx);
+    assert.deepEqual(sentKinds(w.env), [], JSON.stringify(projects));
+    assert.deepEqual(await sealed(w.env), [], JSON.stringify(projects));
+    assert.deepEqual(orders(w.env), [], "and it is carried out");
+  }
+});
+
+// ---- two mode commands at once
+
+/** A real process that runs these mode commands, each as its own command, when `go` is there. */
+function modeProc(w: World, go: string, calls: [string, string | undefined][]): { up: Promise<void>; said: Promise<string> } {
+  const home = mkdtempSync(join(tmpdir(), "owl-mode-home-"));
+  const at = (f: string): string => JSON.stringify(join(repoRoot(), "dist", f));
+  const p = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { existsSync } from "node:fs";
+    import { orderMode } from ${at("src/cli/commands.js")};
+    process.stdout.write("up ");
+    while (!existsSync(${JSON.stringify(go)})) {}
+    for (const [mode, cwd] of ${JSON.stringify(calls.map(([m, c]) => [m, c ?? null]))}) process.stdout.write(orderMode(${JSON.stringify(w.env.ctx.paths)}, { line() {} }, mode, cwd ?? undefined) ? "ok " : "failed ");
+  `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "ignore"] });
+  let o = "";
+  let ready: () => void;
+  const up = new Promise<void>((r) => (ready = r));
+  p.stdout.on("data", (b: Buffer) => {
+    o += b.toString();
+    ready();
+  });
+  return { up, said: new Promise((r) => p.once("close", () => r(o))) };
+}
+
+test("pause and off --here in two real processes at the same moment: neither is lost", async () => {
+  const w = await world();
+  const { paths } = w.env.ctx;
+  // as an earlier build left it
+  const before = { global: "on", projects: { "0badcafe": "off" }, notice_shown: true };
+  for (let round = 0; round < 12; round++) {
+    writeFileSync(paths.stateFile, JSON.stringify(before));
+    const go = join(mkdtempSync(join(tmpdir(), "owl-mode-go-")), "go");
+    const a = modeProc(w, go, [["off", w.dir]]);
+    const b = modeProc(w, go, [["paused", undefined]]);
+    await Promise.all([a.up, b.up]);
+    writeFileSync(go, "");
+    assert.deepEqual(await Promise.all([a.said, b.said]), ["up ok ", "up ok "]);
+    const st = readState(paths.stateFile);
+    assert.equal(st.global, "paused", `round ${round}`);
+    assert.deepEqual([st.projects["0badcafe"], Object.keys(st.projects).length > 1, st.notice_shown], ["off", true, true], `round ${round}: what was there before stays`);
+    assert.deepEqual(readdirSync(paths.root).filter((n) => n.startsWith("state.json.")), [], "no lock stays");
+  }
+});
+
+test("many mode commands in many real processes: every one of them counts", async () => {
+  const w = await world();
+  const go = join(mkdtempSync(join(tmpdir(), "owl-mode-go-")), "go");
+  const dirs = Array.from({ length: 12 }, () => realpathSync(mkdtempSync(join(tmpdir(), "owl-mode-"))));
+  const runs = [0, 1, 2, 3].map((i) => modeProc(w, go, dirs.slice(i * 3, i * 3 + 3).map((d) => ["off", d])));
+  await Promise.all(runs.map((r) => r.up));
+  writeFileSync(go, "");
+  assert.deepEqual(await Promise.all(runs.map((r) => r.said)), Array(4).fill("up ok ok ok "));
+  const { stateFile } = w.env.ctx.paths;
+  for (const d of dirs) assert.ok(folderOff(stateFile, d), d);
+});
+
+test("the lock of the modes: a dead owner's is broken, a live one's makes the command fail and say so", async () => {
+  const w = await world();
+  const { paths } = w.env.ctx;
+  const lock = `${paths.stateFile}.lock`;
+  const dead = spawn(process.execPath, ["-e", ""]);
+  await new Promise((r) => dead.once("exit", r));
+  writeFileSync(lock, `${dead.pid}-aa`);
+  assert.equal(orderMode(paths, say(w.env), "paused", undefined), true);
+  assert.equal(readState(paths.stateFile).global, "paused");
+  assert.equal(existsSync(lock), false);
+  orderMode(paths, say(w.env), "on", undefined);
+  writeFileSync(lock, `${process.pid}-bb`);
+  w.env.lines.length = 0;
+  const t = Date.now();
+  assert.equal(orderMode(paths, say(w.env), "paused", undefined), false);
+  assert.ok(Date.now() - t < 15_000, "a bounded wait");
+  assert.match(w.env.lines.join(), /could not save the new mode, so it did not change/);
+  assert.equal(readState(paths.stateFile).global, "on");
+  assert.equal(readFileSync(lock, "utf8"), `${process.pid}-bb`, "another's lock is left alone");
+  // the long lock of a send does not matter
+  rmSync(lock);
+  hold(w.env);
+  assert.equal(orderMode(paths, say(w.env), "paused", undefined), true);
+  free(w.env);
+});
+
+test("a command that lost its lock writes nothing; a state file that cannot be read is not written over", async () => {
+  const w = await world();
+  const { stateFile } = w.env.ctx.paths;
+  const lock = `${stateFile}.lock`;
+  writeState(stateFile, { global: "on", projects: {}, notice_shown: true });
+  assert.throws(() => changeState(stateFile, (st) => {
+    st.global = "paused";
+    writeFileSync(lock, "1-other"); // broken as stale, and taken by another command
+  }));
+  assert.equal(readState(stateFile).global, "on");
+  assert.equal(readFileSync(lock, "utf8"), "1-other");
+  rmSync(lock);
+  rmSync(stateFile);
+  mkdirSync(stateFile); // it is there, and cannot be read
+  assert.throws(() => changeState(stateFile, (st) => void (st.global = "paused")));
+  assert.ok(existsSync(stateFile) && !existsSync(lock));
 });

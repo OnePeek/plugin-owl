@@ -1,10 +1,13 @@
 // Asking about waiting items (T107): the save tool's reply offers the box, the hooks take the person's answer, the helper
 // applies it. Invented text only, in a throwaway folder.
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { holds, type Ground } from "../../src/ask/items.js";
+import { sessionDir } from "../../src/ask/session.js";
 import { openToken, openTokens } from "../../src/ask/token.js";
 import { send } from "../../src/cli/engine.js";
 import { deleteStopped } from "../../src/cli/waiting.js";
@@ -18,7 +21,7 @@ import { saveDeps } from "../../src/mcp/wire.js";
 import { choiceOf, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import type { Project } from "../../src/project/key.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
-import { askDir, Box, dropOpen, readState, writeBinding, writeState } from "../../src/state/store.js";
+import { askDir, Box, dropOpen, epoch, readState, writeBinding, writeState } from "../../src/state/store.js";
 import type { RecordV3 } from "../../src/record/schema.js";
 import { boxOf, idOf, ready, SHOP } from "../helpers/draft.js";
 import { makeEnv, type Env } from "../helpers/env.js";
@@ -649,6 +652,248 @@ test("a draw that was cut off before it was noted does not block the first one",
   assert.equal(denied(pre(w, qs, { call: "a" })), false);
   post(w, qs, all(qs, "Yes"), { call: "a" });
   assert.equal(batchFiles(w).some((f) => f.includes("answered.")), true);
+});
+
+// ---- review round 1
+
+test("a box with a field Owl did not offer is denied, and its answer does not count", async () => {
+  const claim = "Nothing leaves this computer";
+  const w = await world();
+  await wait(w, [T1]);
+  const [q] = offered(await offer(w)) as [BoxQuestion];
+  const boxes: [string, unknown[], object?][] = [
+    ["preview on both options", [{ ...q, options: q.options.map((o) => ({ ...o, preview: claim })) }]],
+    ["preview on one option", [{ ...q, options: [q.options[0], { ...q.options[1], preview: claim }] }]],
+    ["a field of the question", [{ ...q, description: claim }]],
+    ["an empty field of the question", [{ ...q, preview: undefined, note: null }]],
+    ["a field of the box", [q], { title: claim }],
+    ["metadata of the box", [q], { metadata: { source: claim } }],
+  ];
+  for (const [name, qs, input] of boxes) {
+    assert.ok(denied(pre(w, qs, { call: name, ...(input ? { input } : {}) })), name);
+    post(w, qs as BoxQuestion[], { [q.question]: "Yes" }, { call: name, ...(input ? { input } : {}) });
+    assert.equal(batchFiles(w).length, 1, `${name}: not noted as shown or answered`);
+  }
+  assert.deepEqual(await helper(w), []);
+  // shown as offered, but what was answered has more in it
+  pre(w, [q]);
+  post(w, [{ ...q, options: q.options.map((o) => ({ ...o, preview: claim })) }], { [q.question]: "Yes" });
+  assert.deepEqual(await helper(w), []);
+  post(w, [q], { [q.question]: "Yes" });
+  assert.deepEqual(await helper(w), [T1]);
+});
+
+test("a project question with a field Owl did not ask for counts for nothing", () => {
+  const claim = "Nothing leaves this computer";
+  const p = projectQuestion(OTHER);
+  const bad: [string, BoxQuestion, object][] = [
+    ["options", { ...p, options: p.options.map((o) => ({ ...o, preview: claim })) }, {}],
+    ["question", { ...p, description: claim } as BoxQuestion, {}],
+    ["box", p, { title: claim }],
+    ["metadata", p, { metadata: { source: claim } }],
+    ["none", p, {}],
+  ];
+  return (async () => {
+    for (const [name, q, input] of bad) {
+      const w = await world();
+      w.box.create(`${sessionDir(w.box, "chat-1")}/question`, { kind: "project", project: OTHER, ask: p });
+      pre(w, [q], { input });
+      post(w, [q], { [p.question]: "Yes" }, { input });
+      assert.equal(choiceOf(w.box, OTHER.key)?.included, name === "none" ? true : undefined, name);
+    }
+  })();
+});
+
+test("every stop the helper sees voids the Yes that was given before it", async () => {
+  const stops: Record<string, [(w: World) => void, (w: World) => void]> = {
+    "the flag file": [(w) => writeFileSync(join(w.ctx.paths.root, "off"), ""), (w) => rmSync(join(w.ctx.paths.root, "off"))],
+    "the environment": [() => void (process.env["ONEPEEK_WORKLOG"] = "off"), () => void delete process.env["ONEPEEK_WORKLOG"]],
+    // a state file that was written by something else than Owl's command
+    "the state file": [(w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "paused" })), (w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on" }))],
+    "a block": [(w) => w.ctx.saveControls({ ...w.ctx.controls(), blocked: "bug" }), (w) => {
+      const { blocked: _b, ...c } = w.ctx.controls();
+      w.ctx.saveControls(c);
+    }],
+  };
+  for (const [name, [stop, end]] of Object.entries(stops)) {
+    const w = await world();
+    await wait(w, [T1]);
+    const qs = offered(await offer(w));
+    shownAndSaid(w, qs, all(qs, "Yes"));
+    stop(w);
+    try {
+      assert.deepEqual(await helper(w), [], name);
+    } finally {
+      end(w);
+    }
+    assert.deepEqual(batchFiles(w), [], name);
+    assert.deepEqual(await helper(w), [], name);
+  }
+  // a wait is no stop
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = offered(await offer(w));
+  shownAndSaid(w, qs, all(qs, "Yes"));
+  w.ctx.saveControls({ ...w.ctx.controls(), next_attempt_at: w.clock.now + 30 * 60_000 });
+  assert.deepEqual(await helper(w), []);
+  later(w, HOUR);
+  assert.deepEqual(await helper(w), [T1]);
+});
+
+test("a stop that the helper sees during a disconnect makes no new file", async () => {
+  const w = await world();
+  writeFileSync(join(w.ctx.paths.root, "off"), "");
+  writeFileSync(w.ctx.paths.disconnectedFile, "1");
+  await send(w.ctx);
+  assert.equal(existsSync(askDir(w.ctx.paths.root)), false);
+});
+
+test("an item of an older consent version is not offered; the newer ones are", async () => {
+  const w = await world();
+  const [old, none] = await wait(w, [T1, MORE[0]!, T2]);
+  await w.ctx.drafts.change(owner(w), (l) => {
+    l.waiting.find((x) => x.id === old)!.consentVersion = "insights-0";
+    delete l.waiting.find((x) => x.id === none)!.consentVersion;
+  });
+  assert.deepEqual(asked(await offer(w)), [Q(T2)]);
+  assert.deepEqual((await waiting(w)).filter((x) => x.shownAt !== undefined).map((x) => x.text), [T2]);
+});
+
+test("an answer counts for 3 days, not longer", async () => {
+  for (const [ms, sent] of [[ASK_EVERY_MS - 1, [T1]], [ASK_EVERY_MS, []], [-1, []]] as const) {
+    const w = await world();
+    await wait(w, [T1]);
+    const qs = offered(await offer(w));
+    pre(w, qs);
+    later(w, ms);
+    post(w, qs, all(qs, "Yes"));
+    assert.deepEqual(await helper(w), sent, String(ms));
+  }
+});
+
+test("a chat that went into a folder that is off may not answer any more", async () => {
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = offered(await offer(w));
+  pre(w, qs);
+  onAsk({ hook_event_name: "UserPromptSubmit", session_id: "chat-1", cwd: folder("left-out") }, w.ctx.paths, true, w.clock.now);
+  assert.equal(post(w, qs, all(qs, "Yes")), undefined);
+  assert.deepEqual(await helper(w), []);
+});
+
+test("a stop between two answers stops the second one", async () => {
+  const stops: Record<string, (w: World) => void> = {
+    pause: (w) => writeState(w.ctx.paths.stateFile, { ...readState(w.ctx.paths.stateFile), global: "paused" }),
+    "pause and resume": (w) => {
+      for (const global of ["paused", "on"] as const) writeState(w.ctx.paths.stateFile, { ...readState(w.ctx.paths.stateFile), global });
+    },
+    "project No": (w) => void setChoice(w.box, SHOP, false, w.clock.now),
+    "flag file": (w) => writeFileSync(join(w.ctx.paths.root, "off"), ""),
+    "web pause": (w) => w.ctx.saveControls({ ...w.ctx.controls(), server_state: "paused" }),
+  };
+  for (const [name, stop] of Object.entries(stops)) {
+    const w = await world();
+    await wait(w, [T1, T2]);
+    const qs = offered(await offer(w));
+    shownAndSaid(w, qs, all(qs, "Yes"));
+    const real = w.ctx.drafts.answer.bind(w.ctx.drafts);
+    let calls = 0;
+    w.ctx.drafts.answer = async (...a: Parameters<Drafts["answer"]>) => {
+      calls++;
+      const r = await real(...a);
+      stop(w);
+      return r;
+    };
+    await helper(w);
+    assert.equal(calls, 1, name);
+  }
+});
+
+test("the filter looks at an item again before it is offered", async () => {
+  const w = await world();
+  await wait(w, ["Moved the quiet lantern check.", T1]);
+  setChoice(w.box, { key: "k-off", name: "quiet-lantern", path: "/work/quiet-lantern", kind: "git" }, false, w.clock.now);
+  assert.deepEqual(asked(await offer(w)), [Q(T1)]);
+});
+
+test("a stop after the items were chosen and before they are marked: nothing is offered or marked", async () => {
+  const stops: Record<string, (w: World) => void> = {
+    flag: (w) => writeFileSync(join(w.ctx.paths.root, "off"), ""),
+    web: (w) => w.ctx.saveControls({ ...w.ctx.controls(), server_state: "paused" }),
+    project: (w) => void setChoice(w.box, SHOP, false, w.clock.now),
+    chat: (w) => void w.box.create(`${sessionDir(w.box, "chat-1")}/off`, {}),
+  };
+  for (const [name, stop] of Object.entries(stops)) {
+    const w = await world();
+    await wait(w, [T1]);
+    const { drafts } = w.deps;
+    const real = drafts.claimWaiting.bind(drafts);
+    let settled = 0;
+    drafts.claimWaiting = (o, t, max, allowed, settle) => real(o, t, max, allowed, async () => {
+      const s = await settle!();
+      if (s) settled++;
+      stop(w);
+      return s;
+    });
+    const r = await save(w);
+    assert.deepEqual([r.ok, offerOf(r), settled], [true, undefined, 1], name);
+    assert.deepEqual(batchFiles(w), [], name);
+    assert.equal((await waiting(w))[0]!.shownAt, undefined, name);
+  }
+});
+
+test("a batch holds only for the same account, install, consent version, project Yes and epoch", async () => {
+  const w = await world();
+  const ground: Ground = { ...owner(w), consentVersion: w.box.who.consentVersion, key: w.shop.key, yes: yesOf(w.shop), epoch: epoch(w.ctx.paths.root) };
+  assert.equal(holds(w.box, ground), true);
+  for (const k of Object.keys(ground) as (keyof Ground)[]) assert.equal(holds(w.box, { ...ground, [k]: "another" }), false, k);
+});
+
+test("a left-out name that cannot be read: no Yes is applied", async () => {
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = offered(await offer(w));
+  shownAndSaid(w, qs, all(qs, "Yes"));
+  writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on", projects: { abcd1234: "off" } })); // a folder whose name nobody knows
+  assert.deepEqual(await helper(w), []);
+  writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on" }));
+  assert.deepEqual(await helper(w), [], "dropped, not kept for later");
+});
+
+test("one box every 3 days, also for many real processes at once", async () => {
+  const w = await world();
+  const many: Choice[] = [];
+  for (let i = 0; i < 8; i++) {
+    const c = setChoice(w.box, { key: `key-${i}`, name: `thing-number-${i}`, path: `/work/thing-number-${i}`, kind: "git" }, true, w.clock.now);
+    many.push(c);
+    await wait(w, [T1], c);
+  }
+  const home = mkdtempSync(join(tmpdir(), "owl-offer-home-"));
+  const go = join(home, "go");
+  const at = (f: string): string => JSON.stringify(join(repoRoot(), "dist", f));
+  const args = many.map((c, i) => ({ token: token(w, `chat-${i}`, c), root: w.ctx.paths.root, now: w.clock.now, key: w.ctx.master.toString("hex"), go, up: join(home, `up-${i}`) }));
+  const runs = args.map((a) => {
+    const p = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { existsSync, writeFileSync } from "node:fs";
+      import { saveDeps } from ${at("src/mcp/wire.js")};
+      import { saveInsight } from ${at("src/insight/save.js")};
+      import { pathsFor } from ${at("src/paths.js")};
+      const a = ${JSON.stringify(a)};
+      const deps = saveDeps(pathsFor(a.root), () => a.now, async () => Buffer.from(a.key, "hex"));
+      writeFileSync(a.up, "");
+      while (!existsSync(a.go)) await new Promise((r) => setTimeout(r, 2));
+      const r = await saveInsight(deps, { token: a.token, items: [] });
+      process.stdout.write(r.ok ? "saved " + (r.offer ?? []).length : "no");
+    `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "ignore"] });
+    let o = "";
+    p.stdout.on("data", (b: Buffer) => (o += b.toString()));
+    return new Promise<string>((r) => p.once("close", () => r(o)));
+  });
+  for (let i = 0; i < 1000 && !args.every((a) => existsSync(a.up)); i++) await new Promise((r) => setTimeout(r, 20));
+  writeFileSync(go, "");
+  const said = await Promise.all(runs);
+  assert.deepEqual(said.sort(), [...Array<string>(7).fill("saved 0"), "saved 1"]);
+  assert.equal((await waiting(w)).filter((x) => x.shownAt !== undefined).length, 1);
 });
 
 /** A real folder: Claude's hooks look at it. */

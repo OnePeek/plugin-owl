@@ -1,5 +1,6 @@
 // The helper's pipeline: checked draft or choice -> spool -> sign under the lock -> send. A draft of another install or account,
 // without consent, or of a project that is off now is deleted, never sent.
+import { existsSync } from "node:fs";
 import { buildContent, buildGap, choiceContent, insightContent, type BuildMeta, type Content } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
@@ -11,7 +12,7 @@ import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
 import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, yesOf } from "../project/choices.js";
 import type { DeleteReason } from "../insight/drafts.js";
-import { binding, Box, boundTo, dropOpen, ordersWait, readState, writeBinding } from "../state/store.js";
+import { binding, Box, boundTo, dropOpen, ordersWait, readState, wipeAsk, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { applyAnswers, deleteLater, purge } from "./waiting.js";
 import { withLock } from "./lock.js";
@@ -169,12 +170,25 @@ export async function accessToken(ctx: Ctx, api: Api, force = false): Promise<st
   return b.access_token;
 }
 
+/** A stop, however it came: what the person answered before it does not count after it. */
+function voidOpen({ paths }: Ctx): void {
+  try {
+    dropOpen(paths.root);
+    if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile)) wipeAsk(paths); // a disconnect runs: nothing new stays
+  } catch {
+    // nothing is sent now; the next run tries again
+  }
+}
+
 /** Why sending must not start now (AIP-D12: nothing is signed while paused, off, blocked or waiting), or undefined. */
 function gate(ctx: Ctx): SendOutcome | undefined {
   const ctl = ctx.controls();
   const local = readState(ctx.paths.stateFile);
-  if (isOff(ctx.paths) || local.global !== "on") return "idle";
-  if (ctl.blocked && ctl.blocked !== "reconnect") return "stopped";
+  const stop = isOff(ctx.paths) || local.global !== "on" ? "idle" : ctl.blocked && ctl.blocked !== "reconnect" ? "stopped" : undefined;
+  if (stop) {
+    voidOpen(ctx);
+    return stop;
+  }
   if ((ctl.blocked_until ?? 0) > ctx.now() || (ctl.next_attempt_at ?? 0) > ctx.now()) return "wait";
   return undefined;
 }

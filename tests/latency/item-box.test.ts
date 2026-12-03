@@ -26,7 +26,7 @@ async function offer(home: string): Promise<BoxQuestion[]> {
   const box = Box.open(paths)!;
   const c = allChoices(box)[0]!;
   const now = Date.now();
-  const about = { projectId: c.ref, sessionId: SID, source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", installId: box.who.installId, accountId: box.who.accountId, createdAt: now, yes: yesOf(c) } as const;
+  const about = { projectId: c.ref, sessionId: SID, source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, createdAt: now, yes: yesOf(c) } as const;
   await new Drafts(join(paths.root, "insight"), async () => KEY).change(box.who, (l) => {
     for (let i = 0; i < 4; i++) l.waiting.push({ ...about, id: `item-${i}`, topic: "quality", text: `Checked the ${["first", "second", "third", "fourth"][i]} slow path with care.` });
   });

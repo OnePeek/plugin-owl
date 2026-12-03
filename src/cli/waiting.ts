@@ -117,8 +117,9 @@ export async function applyAnswers(ctx: Ctx): Promise<void> {
   const done = box && answeredBatch(box);
   if (!box || !done || box.who.installId !== ctx.vault().install?.install_id) return;
   const { ground, answers } = done;
-  const paused = isOff(ctx.paths) || readState(ctx.paths.stateFile).global !== "on" || ctx.controls().server_state === "paused";
-  const good = (): boolean => !paused && holds(box, ground);
+  // all of it is read again before each answer
+  const paused = (): boolean => isOff(ctx.paths) || readState(ctx.paths.stateFile).global !== "on" || ctx.controls().server_state === "paused";
+  const good = (): boolean => !paused() && holds(box, ground);
   const c = choiceOf(box, ground.key);
   const off = offNames(box); // unknown: a left-out name could slip through, so nothing goes
   if (c && off && good()) {
