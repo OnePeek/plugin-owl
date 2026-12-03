@@ -22,6 +22,8 @@ import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } f
 import { HelperLock, type Alive } from "./lock.js";
 import type { HeartbeatBody, Local, Outbox, Server } from "./ports.js";
 
+export type RunSetup = Pick<RunPorts, "runner" | "claude" | "env" | "template" | "reported" | "timeoutMs">;
+
 export interface HelperDeps {
   paths: Pick<Paths, "jobsDir" | "helperDir">;
   local: Local;
@@ -30,7 +32,8 @@ export interface HelperDeps {
   /** Undefined: no review store (then flagged daily and past items are left out, as a No). */
   waiting?: WaitingStore;
   git: GitExec;
-  run: Omit<RunPorts, "git" | "beforeRun">;
+  /** The run's ports but the git port and the run-start hook, which the helper fills. */
+  run: RunSetup;
   /** The laptop clock (only to measure the server clock's offset and the heartbeat interval). */
   localNow?: () => number;
   ledgerIo?: LedgerIo;
