@@ -1,12 +1,12 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
-import { itemsAnswered, itemsShown } from "../ask/items.js";
+import { itemQuestion, itemsAnswered, itemsShown } from "../ask/items.js";
 import { askNow } from "../ask/stop.js";
-import { chatAllowed, notePassing, noteTime, noteVisit, sweepChats } from "../ask/session.js";
+import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
 import { folderOff, projectAllowed } from "../project/choices.js";
 import { placesOf, projectOf, treeOf } from "../project/key.js";
-import { boxAnswered, boxShown, startNote } from "../project/question.js";
+import { boxAnswered, boxShown, callId, HEADER, inputQuestions, startNote } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
 import { Box, dropOpen, wipeAsk } from "../state/store.js";
@@ -18,7 +18,7 @@ export interface HookOut {
   helper?: true;
 }
 
-const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it.";
+const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it. A box that was shown once is not shown again.";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -43,13 +43,24 @@ function passing(box: Box, ev: Record<string, unknown>, sid: string): void {
   notePassing(box, sid, projectOf(cwd), placesOf(cwd));
 }
 
+/** The box about waiting items in a chat that had one, in another call than the one that counts: its answer would be ignored. */
+function shownBefore(box: Box, sid: string, ev: Record<string, unknown>): boolean {
+  const start = itemQuestion("").question.slice(0, -1);
+  const item = inputQuestions(ev["tool_input"]).some((q) => {
+    const { header, question } = (q ?? {}) as Record<string, unknown>;
+    return header === HEADER && str(question).startsWith(start);
+  });
+  if (!item || box.read<{ kind?: string }>(`${sessionDir(box, sid)}/question`)?.kind !== "items") return false;
+  return !box.list("items").some((n) => n.startsWith("shown.") && box.read<{ call: string }>(`items/${n}`)?.call === callId(ev));
+}
+
 function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean, now: number): HookOut | undefined {
   const name = str(ev["hook_event_name"]);
   if (name === "PreToolUse" || name === "PostToolUse") {
     if (ev["tool_name"] !== "AskUserQuestion" || !canAsk) return undefined;
     if (name === "PreToolUse") {
       boxShown(box, sid, ev);
-      return itemsShown(box, sid, ev, now) === "deny" ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
+      return itemsShown(box, sid, ev, now) === "deny" || shownBefore(box, sid, ev) ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
     }
     boxAnswered(box, sid, ev, now);
     return itemsAnswered(box, sid, ev, now) ? { helper: true } : undefined;

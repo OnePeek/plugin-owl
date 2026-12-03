@@ -624,6 +624,33 @@ test("test_consent_off_deletes_waiting_and_batch", async () => {
   }
 });
 
+test("the same exact box drawn a second time is denied, before and after the answer; the first call may repeat", async () => {
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = await offer(w);
+  assert.equal(denied(pre(w, qs, { call: "a" })), false);
+  assert.equal(denied(pre(w, qs, { call: "a" })), false, "the same call: its hook ran again");
+  assert.equal(denied(pre(w, qs, { call: "b" })), true);
+  assert.equal(denied(pre(w, qs, { call: "b" })), true);
+  post(w, qs, all(qs, "Yes"), { call: "a" });
+  assert.equal(denied(pre(w, qs, { call: "c" })), true, "answered, not applied yet");
+  assert.deepEqual(await helper(w), [T1]);
+  assert.equal(denied(pre(w, qs, { call: "d" })), true, "applied: the batch is gone");
+  assert.equal(denied(pre(w, qs, { call: "e", sid: "chat-9" })), false, "a chat Owl never asked in");
+});
+
+test("a draw that was cut off before it was noted does not block the first one", async () => {
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = await offer(w);
+  // the hook was killed while it wrote its note: only a half file is there
+  const open = batchFiles(w).find((f) => f.endsWith("open"))!;
+  writeFileSync(join(dirname(open), "shown.x.tmp"), "");
+  assert.equal(denied(pre(w, qs, { call: "a" })), false);
+  post(w, qs, all(qs, "Yes"), { call: "a" });
+  assert.equal(batchFiles(w).some((f) => f.includes("answered.")), true);
+});
+
 /** A real folder: Claude's hooks look at it. */
 function folder(name: string): string {
   const dir = join(mkdtempSync(join(tmpdir(), "owl-items-")), name);
