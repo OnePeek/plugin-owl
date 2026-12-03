@@ -34,6 +34,7 @@ function world(): World {
   const paths = pathsFor(join(dir, "worklog"));
   mkdirSync(paths.root, { recursive: true });
   writeFileSync(paths.vaultFile, "{}");
+  writeFileSync(join(paths.root, "running"), ""); // as connect leaves it
   writeBinding(paths, WHO);
   return { dir, paths, box: Box.open(paths)! };
 }

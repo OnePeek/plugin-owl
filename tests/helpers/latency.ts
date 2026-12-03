@@ -34,6 +34,7 @@ export function signIn(home: string): string {
   const paths = pathsFor(join(home, ".onepeek", "worklog"));
   mkdirSync(paths.root, { recursive: true });
   writeFileSync(paths.vaultFile, "{}"); // the hook only looks whether it is there
+  writeFileSync(join(paths.root, "running"), ""); // as connect leaves it
   writeBinding(paths, { installId: "install-1", accountId: "account-1", consent: true, consentVersion: "v1" });
   setChoice(Box.open(paths)!, projectOf(cwd)!, true, Date.now());
   return cwd;

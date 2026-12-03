@@ -155,7 +155,7 @@ test("test_cli_has_no_content_arguments / test_no_log_now_command / test_control
 });
 
 test("pause, resume, off, on: global and per project", async () => {
-  const env = await makeEnv({ connected: false });
+  const env = await makeEnv();
   const lines: string[] = [];
   await runCommand(env.ctx, ["pause"], out(lines), "/work/a");
   assert.equal(readState(env.ctx.paths.stateFile).global, "paused");

@@ -35,41 +35,65 @@ export function writeJsonPrivate(file: string, value: unknown): void {
   renameSync(tmp, file);
 }
 
-export function readState(file: string): State {
+/** The modes as they were saved, also when Owl is paused by its missing file. */
+export function savedState(file: string): State {
   const s = readJson<Partial<State>>(file, {});
   const ok = (m: unknown): m is Mode => m === "on" || m === "paused" || m === "off";
   const projects: Record<string, Mode> = {};
   for (const [k, v] of Object.entries(s.projects ?? {})) if (ok(v)) projects[k] = v;
-  const global = ok(s.global) ? s.global : "on";
-  return { global: global === "on" && existsSync(stopFile(dirname(file))) ? "paused" : global, projects, notice_shown: s.notice_shown === true };
+  return { global: ok(s.global) ? s.global : "on", projects, notice_shown: s.notice_shown === true };
 }
 
-/** There when a stop could not be saved: everything then counts as paused, for every process, until a mode is saved. It is empty. */
-const stopFile = (root: string): string => join(root, "stopped");
+/** The modes that count. */
+export function readState(file: string): State {
+  const s = savedState(file);
+  return { ...s, global: s.global === "on" && !existsSync(runFile(dirname(file))) ? "paused" : s.global };
+}
 
 /**
- * A No, pause or off could not be saved. Needs no room for data: an empty file, or an old one under its name. The open
- * questions go first, which may free some. False: not even that worked.
+ * Empty; made by connect and by resume. Without it everything is paused, for every process. So a stop needs no room on the
+ * disk: the file only has to go.
  */
-export function stopAll(paths: Paths): boolean {
-  const file = stopFile(paths.root);
-  for (const make of [
-    () => writeFileSync(file, "", { flag: "wx", mode: 0o600 }),
-    () => {
-      for (const d of [tokenDir(paths.root), itemsDir(paths.root)]) rmSync(d, { recursive: true, force: true });
-      writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+const RUN = "running";
+const runFile = (root: string): string => join(root, RUN);
+
+/** Paused only because the file is missing: a stop that could not be saved, or an install from before this file. */
+export const lacksRunFile = (paths: Pick<Paths, "root" | "stateFile">): boolean => savedState(paths.stateFile).global === "on" && !existsSync(runFile(paths.root));
+
+/** What a connect or a resume does in two steps. A stop in between takes the first step away, so the second one fails. */
+export interface Start {
+  /** The very last step. Throws when Owl could not be started. */
+  finish(): void;
+  cancel(): void;
+}
+
+export function beginStart(paths: Paths): Start {
+  mkdirSync(paths.root, { recursive: true, mode: 0o700 });
+  const mine = `${runFile(paths.root)}.${process.pid}.${randomBytes(4).toString("hex")}`;
+  writeFileSync(mine, "", { flag: "wx", mode: 0o600 });
+  return {
+    finish: () => {
+      renameSync(mine, runFile(paths.root));
+      if (!existsSync(paths.vaultFile) || existsSync(paths.removingFile) || existsSync(paths.disconnectedFile)) stopAll(paths); // a disconnect overlapped
     },
-    () => renameSync(epochFile(paths.root), file),
-  ]) {
-    if (existsSync(file)) break;
-    try {
-      make();
-    } catch {
-      // the next way
-    }
+    cancel: () => rmSync(mine, { force: true }),
+  };
+}
+
+/** Pauses everything: nothing is written, so it works on a full disk. The first step of every stop. False: it did not work. */
+export function stopAll({ root }: Pick<Paths, "root">): boolean {
+  try {
+    for (const n of readdirSync(root)) if (n.startsWith(`${RUN}.`)) rmSync(join(root, n), { force: true });
+  } catch {
+    // the file itself is what counts
   }
-  endIfDisconnected(paths);
-  return existsSync(file);
+  try {
+    rmSync(runFile(root), { force: true });
+    syncDir(root);
+  } catch {
+    // looked at below
+  }
+  return !existsSync(runFile(root));
 }
 
 /** Pause or off, also of one folder: no question that is open may still be answered. */
@@ -102,14 +126,12 @@ export function changeState(file: string, fn: (s: State) => void): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 10);
   }
   let s: State;
-  const stopped = existsSync(stopFile(dirname(file)));
   try {
     if (existsSync(file)) readFileSync(file); // there but not readable now: it throws, and nothing is written over it
-    s = readState(file);
+    s = savedState(file);
     fn(s);
     if (!isMine()) throw new Error("the lock was broken"); // this process was stopped for very long
     writeJsonPrivate(file, s);
-    if (stopped) rmSync(stopFile(dirname(file)), { force: true }); // the saved mode has it now
   } finally {
     if (isMine()) rmSync(lock, { force: true });
   }
@@ -118,7 +140,8 @@ export function changeState(file: string, fn: (s: State) => void): void {
 
 /** A disconnect, or its end: no lock of a command that died stays. */
 export function dropModes(file: string): void {
-  for (const f of [file, stopFile(dirname(file)), modesLock(file), `${modesLock(file)}.break`]) rmSync(f, { force: true });
+  stopAll({ root: dirname(file) });
+  for (const f of [file, modesLock(file), `${modesLock(file)}.break`]) rmSync(f, { force: true });
 }
 
 /** Capture is allowed only when neither the global nor the project mode stops it. */
@@ -274,7 +297,7 @@ export const dropOrders = (paths: Paths): void => removeDir(ordersDir(paths.root
 export function endIfDisconnected(paths: Paths): void {
   if (existsSync(paths.disconnectedFile) && !existsSync(paths.removingFile)) {
     dropOrders(paths);
-    rmSync(stopFile(paths.root), { force: true });
+    stopAll(paths);
   }
 }
 

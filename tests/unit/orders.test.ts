@@ -723,13 +723,13 @@ test("a box whose answer was in Claude's own input, or of another call, voids no
   const q = projectQuestion(projectOf(a.dir)!);
   for (const call of ["call-2", ""]) {
     const out = onAsk({ hook_event_name: "PostToolUse", session_id: "chat-1", cwd: a.dir, tool_name: "AskUserQuestion", tool_use_id: call, tool_input: { questions: [q] }, tool_response: { answers: { [q.question]: "No" } } }, paths, true, a.env.clock.now);
-    assert.equal(out, undefined);
+    assert.match(out?.systemMessage ?? "", /was not saved.*still counts/);
   }
   assert.equal(choiceOf(boxOf(a.env.ctx), projectOf(a.dir)!.key)?.included, true);
 });
 
 for (const mode of ["paused", "off"] as const) {
-  test(`${mode} here when neither the order nor the pause everywhere can be saved says that this folder's mode was saved`, async () => {
+  test(`${mode} here when the order cannot be saved: this folder's mode is saved and Owl is paused everywhere`, async () => {
     const w = await world();
     const { paths } = w.env.ctx;
     writeFileSync(ordersAt(w.env), ""); // no order can be saved
@@ -739,11 +739,12 @@ for (const mode of ["paused", "off"] as const) {
       if (s.startsWith("This project is now")) writeFileSync(`${paths.stateFile}.lock`, `${process.pid}-full`);
     } };
     assert.equal(orderMode(paths, out, mode, w.dir), false);
+    assert.match(w.env.lines.join(), /nothing is sent while Owl is paused everywhere.*then \/onepeek-resume/);
     assert.ok(folderOff(paths.stateFile, w.dir));
     assert.equal(readState(paths.stateFile).global, "paused", "for every later process");
     const said = w.env.lines.join("\n");
     assert.doesNotMatch(said, /could not be saved either/);
-    assert.match(said, new RegExp(`This project is ${mode}, .*Owl is paused everywhere`));
+    assert.match(said, new RegExp(`This project is now ${mode}`));
   });
 }
 
@@ -834,6 +835,9 @@ for (const by of ["box", "page"] as const) for (const then of ["No stands", "new
 test("an unreadable choice holds the drafts, and another owner's stay", root, async () => {
   const w = await world();
   const dir = join(w.env.ctx.paths.root, "ask", "choices");
+  const other = { ...boundTo(w.env.ctx.paths)!, installId: "install-2", accountId: "account-2" };
+  const theirs = (): Promise<number | null> => w.env.ctx.drafts.change(other, (l) => l.waiting.length);
+  await w.env.ctx.drafts.change(other, (l) => void l.waiting.push({ ...ready("o", w.env.clock.now, other, "ref-2"), yes: "y", topic: "highlight", text: "x" } as never));
   chmodSync(dir, 0);
   try {
     const who = boundTo(w.env.ctx.paths)!;
@@ -841,6 +845,7 @@ test("an unreadable choice holds the drafts, and another owner's stay", root, as
     await w.env.ctx.drafts.change(who, (l) => void l.waiting.push(item as never));
     await send(w.env.ctx);
     assert.equal((await w.env.ctx.drafts.change(who, (l) => l.waiting.length)), 1);
+    assert.equal(await theirs(), 1);
   } finally {
     chmodSync(dir, 0o700);
   }

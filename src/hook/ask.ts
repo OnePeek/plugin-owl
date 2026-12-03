@@ -1,6 +1,6 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
-import { itemQuestion, itemsAnswered, itemsShown } from "../ask/items.js";
+import { itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items.js";
 import { askNow } from "../ask/stop.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
@@ -26,9 +26,14 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export function onAsk(ev: Record<string, unknown>, paths: Paths, canAsk: boolean, now = Date.now()): HookOut | undefined {
   const box = Box.open(paths);
   const sid = str(ev["session_id"]);
-  if (!box || !ID.test(sid) || envOff()) return undefined;
+  if (!ID.test(sid)) return undefined;
+  const closed = ev["hook_event_name"] === "PostToolUse" && ev["tool_name"] === "AskUserQuestion" && canAsk ? owlNo(ev) : undefined;
+  if (!box || envOff()) return closed && signedIn(paths) ? told(closed, UNKNOWN_YES) : undefined;
   try {
-    if (quiet(paths)) return void passing(box, ev, sid);
+    if (quiet(paths)) {
+      passing(box, ev, sid);
+      return closed && lostWhileQuiet(box, sid, ev, closed);
+    }
     return act(box, ev, sid, canAsk, now);
   } finally {
     if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || !existsSync(paths.vaultFile)) wipeAsk(paths);
@@ -53,6 +58,46 @@ function shownBefore(box: Box, sid: string, ev: Record<string, unknown>): boolea
   });
   if (!item || box.read<{ kind?: string }>(`${sessionDir(box, sid)}/question`)?.kind !== "items") return false;
   return !box.list("items").some((n) => n.startsWith("shown.") && box.read<{ call: string }>(`items/${n}`)?.call === callId(ev));
+}
+
+/** Which of Owl's boxes the person said no in, by its wording alone. A dismissed box is none. */
+function owlNo(ev: Record<string, unknown>): "project" | "item" | undefined {
+  const answers = answersOf(ev) ?? {};
+  const starts = { project: "Include logging work in ", item: itemQuestion("").question.slice(0, -1) };
+  for (const q of inputQuestions(ev["tool_input"])) {
+    const { header, question } = (q ?? {}) as Record<string, unknown>;
+    const said = answers[str(question)];
+    if (header !== HEADER || typeof said !== "string" || said === YES) continue;
+    for (const k of ["project", "item"] as const) if (str(question).startsWith(starts[k])) return k;
+  }
+  return undefined;
+}
+
+const signedIn = (paths: Paths): boolean => existsSync(paths.vaultFile) && !existsSync(paths.removingFile) && !existsSync(paths.disconnectedFile);
+
+const UNKNOWN_YES = "If you said Yes to this project before, that Yes may still count. To turn it off, untick it with /onepeek-projects; to stop Owl everywhere, run /onepeek-pause.";
+const YES_GONE = "Your earlier Yes was removed, so this project is off.";
+const YES_STUCK = "Your earlier Yes could not be removed, so Owl is paused everywhere and nothing is sent. Free some space and untick this project with /onepeek-projects before you run /onepeek-resume.";
+
+/** A No that was not recorded is never silent. */
+function told(what: "project" | "item", then: string): HookOut {
+  const item = "This text is not sent without your Yes. If it still waits, OnePeek Owl may ask about it again.";
+  return { systemMessage: `OnePeek Owl: your No to this question was not saved. ${what === "item" ? item : then}` };
+}
+
+/** Owl is paused or off, so no answer is saved. A Yes can still be removed. */
+function lostWhileQuiet(box: Box, sid: string, ev: Record<string, unknown>, what: "project" | "item"): HookOut | undefined {
+  const no = noOverYes(box, sid, ev);
+  if (no) return told(what, endYes(box, no.project.key, choiceOf(box, no.project.key)?.ref) ? YES_GONE : (stopAll(box.paths) ? YES_STUCK : UNKNOWN_YES));
+  return what === "item" ? told(what, "") : unheard(box, sid);
+}
+
+/** A No in a box that does not count: the project this chat was asked about, unless it is off by a choice already. */
+function unheard(box: Box, sid: string): HookOut | undefined {
+  const q = box.read<{ kind: string; project: Project }>(`${sessionDir(box, sid)}/question`);
+  if (q?.kind !== "project") return told("project", UNKNOWN_YES);
+  if (choiceOf(box, q.project.key)?.included === false) return undefined;
+  return told("project", yesMayStand(box, q.project.key) ? "Only the first box in a chat counts, so your earlier Yes still counts. To turn this project off, untick it with /onepeek-projects." : "This project is off, because there is no Yes to it. To choose on a page, run /onepeek-projects.");
 }
 
 interface No {
@@ -114,9 +159,9 @@ function answered(box: Box, sid: string, ev: Record<string, unknown>, now: numbe
   const stopped = !gone && stopAll(box.paths);
   const what = `OnePeek Owl could not save your No for ${project.name}: the disk is full, or Owl's folder cannot be written.`;
   const then = gone
-    ? "Your earlier Yes was removed, so this project is off. Free some space and run /onepeek-projects to check it."
+    ? `${YES_GONE} Free some space and run /onepeek-projects to check it.`
     : stopped
-      ? "Your earlier Yes could not be removed, so Owl is paused everywhere and nothing is sent. Free some space and untick this project with /onepeek-projects before you run /onepeek-resume."
+      ? YES_STUCK
       : `${old ? "Your earlier Yes still counts" : "An earlier Yes may still count"}, so work here can still be sent. To stop Owl, run /onepeek-pause. Or free some space and untick this project with /onepeek-projects.`;
   return { systemMessage: `${what} ${then}` };
 }
@@ -129,8 +174,11 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
       boxShown(box, sid, ev);
       return itemsShown(box, sid, ev, now) === "deny" || shownBefore(box, sid, ev) ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
     }
-    const told = answered(box, sid, ev, now);
-    return itemsAnswered(box, sid, ev, now) ? { ...told, helper: true } : told;
+    const said = answered(box, sid, ev, now);
+    if (itemsAnswered(box, sid, ev, now)) return { ...said, helper: true };
+    const no = said ? undefined : owlNo(ev);
+    if (no === "item") return lastBatch(box).busy ? undefined : told(no, ""); // busy: saved already
+    return no ? unheard(box, sid) : said;
   }
   const cwd = str(ev["cwd"]).slice(0, 1024);
   const p = projectOf(cwd);

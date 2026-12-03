@@ -33,6 +33,7 @@ function world(): World {
   const paths = pathsFor(join(dir, "worklog"));
   mkdirSync(paths.root, { recursive: true });
   writeFileSync(paths.vaultFile, "{}");
+  writeFileSync(join(paths.root, "running"), ""); // as connect leaves it
   writeBinding(paths, WHO);
   return { dir, paths, box: Box.open(paths)! };
 }
@@ -307,6 +308,7 @@ test("test_headless_silent (own process): no question and no ask, whatever the s
   const paths = pathsFor(root);
   mkdirSync(root, { recursive: true });
   writeFileSync(paths.vaultFile, "{}");
+  writeFileSync(join(paths.root, "running"), ""); // as connect leaves it
   writeBinding(paths, WHO);
   // the real hook code in its own process; the helper path does not exist, so no key store is ever opened
   const js = `import { handle } from ${JSON.stringify(join(repoRoot(), "dist/src/hook/enqueue.js"))}; import { pathsFor } from ${JSON.stringify(join(repoRoot(), "dist/src/paths.js"))}; process.stdout.write(handle(process.argv[1], pathsFor(process.argv[2]), "/nonexistent/drain.js") ?? "");`;

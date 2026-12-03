@@ -16,7 +16,7 @@ import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { readState } from "../state/store.js";
+import { readState, savedState } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -97,7 +97,8 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (!hook) return undefined;
   const { event: name, cwd } = hook;
 
-  if (isOff(home) || readState(home.stateFile).global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
+  const { global } = (existsSync(home.vaultFile) ? readState : savedState)(home.stateFile); // before sign-in there is nothing that could run
+  if (isOff(home) || global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
     if (adapter.id === DEFAULT_TOOL && existsSync(home.vaultFile)) onAsk(ev, home, false); // off or paused, everywhere or here: only notes that keep this chat silent
     if (CLOSING.has(name) && hasOldFiles(home)) detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
     return undefined;

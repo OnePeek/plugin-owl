@@ -24,7 +24,10 @@ test("a prompt, a log path and account fields are never written down, connected 
   const raw = (name: string) => JSON.stringify({ hook_event_name: name, session_id: "s-1", cwd: "/work/shop", transcript_path: "/planted/log.jsonl", prompt: "planted words", user_email: "planted@person.example" });
   const all = (): string => (existsSync(h.root) ? readdirSync(h.root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name), "utf8")).join("\n") : "");
   for (const connected of [false, true]) {
-    if (connected) writeFileSync(h.vaultFile, "{}");
+    if (connected) {
+      writeFileSync(h.vaultFile, "{}");
+      writeFileSync(join(h.root, "running"), ""); // as connect leaves it
+    }
     for (const n of ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"]) handle(raw(n), h, "/nonexistent/drain.js", undefined, false);
     assert.ok(!all().includes("planted"));
     assert.equal(existsSync(h.queueDir), false);

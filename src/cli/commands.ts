@@ -11,7 +11,7 @@ import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { setHere } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { boundTo, changeState, dropModes, dropOrders, ordersWait, projectKey, readJson, readState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode } from "../state/store.js";
+import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, ordersWait, projectKey, readJson, readState, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -340,9 +340,11 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     const old = boundTo(ctx.paths);
     const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email) || (old !== undefined && old.accountId !== accountId);
     const left = ctx.controls().purge ?? [];
+    const paused = !other && ctx.vault().install !== undefined && lacksRunFile(ctx.paths); // signing in again lifts no pause
     if (old) deleteLater(ctx, old, other ? "other_account" : "disconnected"); // first: after a crash below, its owner may not be known any more
     dropUnsent(ctx.paths, ctx.spool, other);
     if (o.reset) ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
+    const start = paused ? undefined : beginStart(ctx.paths); // before anything is saved; a stop from here on wins
     // quiet while the new install is saved; the same account keeps its choices
     if (other) wipeAsk(ctx.paths);
     else if (old) writeBinding(ctx.paths, { ...old, consent: false });
@@ -359,6 +361,12 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     // no version from the server: nothing is asked or sent until it says one
     writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
     rmSync(ctx.paths.disconnectedFile, { force: true });
+    try {
+      start?.finish();
+    } catch {
+      // told below
+    }
+    if (lacksRunFile(ctx.paths)) out.line(PAUSED);
     return true;
   }, 20_000);
   if (saved.ok && saved.value === "stale") {
@@ -396,13 +404,15 @@ export function resultLine(rs: ConnectResult[]): string {
   return off.length ? `${head}; not connected: ${list(off)}.` : `${head}.`;
 }
 
+const PAUSED = "Owl is paused everywhere, so nothing is asked or sent. To start it, run /onepeek-resume.";
+
 export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
 
 /** A command that needs a sign-in, typed before one: says so; makes no key and no file. Returns the exit code. */
 export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" | "choices" | "verify", paths: Paths, out: Out): number {
   if (cmd === "status") {
     out.line("Not connected: run /onepeek-connect.");
-    out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : readState(paths.stateFile).global}.`);
+    out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : savedState(paths.stateFile).global}.`);
     return 0;
   }
   if (cmd === "verify") {
@@ -421,6 +431,7 @@ export function status(ctx: Ctx, out: Out): void {
   const count = (s: string): number => items.filter((i) => i.state === s).length;
   out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
   out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${Object.keys(st.projects).length ? `, ${Object.keys(st.projects).length} project override(s)` : ""}.`);
+  if (v.install && lacksRunFile(ctx.paths)) out.line(PAUSED);
   const hint = ctx.adapter.hookFile?.trustHint;
   if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
@@ -437,19 +448,23 @@ export function status(ctx: Ctx, out: Out): void {
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }
 
-export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined): void {
+/** A resume is `start`ed by its caller, and finished here: last, so a stop that came meanwhile wins. */
+export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined, start?: Start): void {
   const was = existsSync(ctx.paths.disconnectedFile);
   try {
     changeState(ctx.paths.stateFile, (st) => {
       if (cwd !== undefined) setHere(ctx.paths, st, cwd, mode);
       else st.global = mode;
     });
+    if (start && readState(ctx.paths.stateFile).global !== "on") dropOpen(ctx.paths.root); // what was asked before the stop is void
+    start?.finish();
   } finally {
     // also when a disconnect took the lock away
     if (existsSync(ctx.paths.removingFile) || existsSync(ctx.paths.disconnectedFile) || !existsSync(ctx.paths.vaultFile)) wipeAsk(ctx.paths); // not even a saved name stays
   }
   if (!was && existsSync(ctx.paths.disconnectedFile)) dropModes(ctx.paths.stateFile); // `uninstall` ran meanwhile
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
+  if (cwd !== undefined && mode === "on" && lacksRunFile(ctx.paths)) out.line(PAUSED);
 }
 
 const NOT_SAVED = "Owl could not save your order to delete the work that waits on this computer.";
@@ -459,13 +474,16 @@ function modeIsSet(paths: Paths, mode: Mode, cwd: string | undefined): boolean {
   return cwd === undefined ? global === mode : placesOf(cwd).every((p) => (projects[projectKey(p)] ?? "on") === mode);
 }
 
+/** A stop of one folder that paused everything is given again before the resume, or the folder would be on after it. */
+const again = (cwd: string | undefined, global: Mode): string => (cwd !== undefined && global !== "on" ? "run the command again, then /onepeek-resume" : "run the command again");
+
 /** A mode command that broke off: what counts now, on the disk, decides what is said. */
 function modeFailed(paths: Paths, saved: boolean, mode: Mode, cwd: string | undefined): string {
   const { global } = readState(paths.stateFile);
   const who = cwd === undefined ? "Capture" : "This project";
   const now = modeIsSet(paths, mode, cwd) ? `${who} is ${mode}, but Owl could not finish the change.` : "Owl could not save the new mode, so it did not change.";
   const all = mode === "on" ? "" : global !== "on" ? ` Owl is ${global} everywhere, so nothing is sent.` : saved && modeIsSet(paths, mode, cwd) ? "" : " Owl could not be paused everywhere either, so work can still be sent.";
-  return `${saved ? "" : `${NOT_SAVED} `}${now}${all}${saved ? " What waits is still deleted." : ""} Free some space and run the command again.`;
+  return `${saved ? "" : `${NOT_SAVED} `}${now}${all}${saved ? " What waits is still deleted." : ""} Free some space and ${again(cwd, global)}.`;
 }
 
 /**
@@ -473,6 +491,8 @@ function modeFailed(paths: Paths, saved: boolean, mode: Mode, cwd: string | unde
  * False: that could not be done. Then nothing is sent: a resume is refused, and any other command leaves Owl not on.
  */
 export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | undefined): boolean {
+  if (mode === "on" && cwd === undefined) return resume(paths, out);
+  if (cwd === undefined) stopAll(paths); // first: it needs no room on the disk
   let saved = true;
   const save = (): void => {
     const order = orderFor(paths, mode, cwd);
@@ -484,14 +504,14 @@ export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | unde
   };
   save();
   if (mode === "on" && !saved) {
-    out.line(`${NOT_SAVED} So nothing was changed: Owl stays paused or off and nothing is sent. Run the command again.`);
+    out.line(`${NOT_SAVED} ${NOTHING_CHANGED}`);
     return false;
   }
   try {
     setMode({ paths }, out, mode, cwd);
     // again: a helper may have carried the first one out before the mode changed, and a save may have come in between
     if (mode !== "on") save();
-    if (!saved && readState(paths.stateFile).global === "on") setMode({ paths }, out, "paused", undefined);
+    if (!saved && readState(paths.stateFile).global === "on" && !stopAll(paths)) setMode({ paths }, out, "paused", undefined);
   } catch {
     if (mode !== "on" && readState(paths.stateFile).global === "on" && !(saved && modeIsSet(paths, mode, cwd))) stopAll(paths);
     out.line(modeFailed(paths, saved, mode, cwd));
@@ -499,8 +519,37 @@ export function orderMode(paths: Paths, out: Out, mode: Mode, cwd: string | unde
   } finally {
     endIfDisconnected(paths);
   }
-  if (!saved) out.line(`${NOT_SAVED} It is still here, so nothing is sent while Owl is ${readState(paths.stateFile).global}. Run the command again.`);
+  if (!saved) {
+    const { global } = readState(paths.stateFile);
+    out.line(`${NOT_SAVED} It is still here, so nothing is sent while Owl is ${global}${cwd === undefined ? "" : " everywhere"}. Free some space and ${again(cwd, global)}.`);
+  }
   return saved;
+}
+
+const NOTHING_CHANGED = "So nothing was changed: Owl stays paused or off and nothing is sent. Run the command again.";
+
+/** The end of a pause or an off: the order first, then the mode, and last the file that lets Owl run. */
+function resume(paths: Paths, out: Out): boolean {
+  const was = readState(paths.stateFile).global;
+  let start: Start | undefined;
+  let saved = false;
+  try {
+    start = beginStart(paths);
+    const order = orderFor(paths, "on", undefined);
+    if (order) saveOrder(paths, order);
+    saved = true;
+    setMode({ paths }, out, "on", undefined, start);
+  } catch {
+    const { global } = readState(paths.stateFile);
+    const now = global === "on" ? "Owl was on and stays on." : `Owl stays ${global}, so nothing is asked or sent.`;
+    const why = saved ? "Owl could not be started: the disk is full, its folder cannot be written, or you paused it meanwhile." : `${was === "on" ? "Owl could not save this." : NOT_SAVED}`;
+    out.line(`${why} ${now} Free some space and run the command again.`);
+    return false;
+  } finally {
+    start?.cancel();
+    endIfDisconnected(paths);
+  }
+  return true;
 }
 
 /** Carries the order out. False: not now; the helper does it before anything is sent. After a resume it is only tried. */
