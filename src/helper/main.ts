@@ -216,7 +216,7 @@ export class Helper {
     const at = this.at();
     const patch = { outcome: report.outcome, ...(report.outcome === "gave_up" ? { reason: report.reason } : {}), ...(lastError ? { last_error: lastError } : {}) };
     if (j.state !== "written" && !(await this.ledger.move(j.id, "written", patch, at))) return;
-    this.d.outbox.put(j, report);
+    await this.d.outbox.put(j, report);
     await this.ledger.move(j.id, "queued", j.state === "written" ? patch : {}, at);
   }
 
@@ -225,6 +225,7 @@ export class Helper {
     const at = this.at();
     for (const x of r.deliveries) {
       if (x.kind === "acked") await this.ledger.move(x.job_id, "acked", {}, at);
+      else if (x.kind === "dropped") await this.ledger.move(x.job_id, "dropped", { last_error: "not_sent" }, at);
       else if (x.kind === "refused") await this.ledger.move(x.job_id, "gave_up", { reason: "server_refused", last_error: x.code }, at);
     }
     if (r.problem === "needs_signin") this.problem = "sign_in_again";

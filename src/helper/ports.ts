@@ -45,7 +45,8 @@ export type HeartbeatEnd =
 export type Delivery =
   | { job_id: string; kind: "acked" } // 200, or 409 job_already_recorded
   | { job_id: string; kind: "refused"; code: Reason } // other 4xx: gave_up server_refused (F12)
-  | { job_id: string; kind: "later" }; // 5xx, offline, 429: stays queued (F1, F17)
+  | { job_id: string; kind: "later" } // 5xx, offline, 429: stays queued (F1, F17)
+  | { job_id: string; kind: "dropped" }; // deleted unsent: the project is out, or the consent or the Yes changed
 
 export interface Server {
   heartbeat(body: HeartbeatBody): Promise<HeartbeatEnd>;
@@ -54,7 +55,7 @@ export interface Server {
 /** The written reports, before and after signing. `put` must be idempotent by job id (a crash between put and the move). */
 export interface Outbox {
   /** Builds, filters and stores the job's one report for sending (part of the spool); throws on a write error. */
-  put(job: { id: string; kind: JobKind; project_ref: string; window: JobWindow }, report: Report): void;
+  put(job: { id: string; kind: JobKind; project_ref: string; window: JobWindow }, report: Report): void | Promise<void>;
   has(jobId: string): boolean;
   /** Sends what waits, in order; one entry per job it tried. */
   drain(): Promise<{ deliveries: Delivery[]; problem?: "needs_signin" | "disconnected" }>;
