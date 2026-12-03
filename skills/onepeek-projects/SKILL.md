@@ -8,7 +8,7 @@ disable-model-invocation: true
 Run exactly this command with the Bash tool (timeout 360000 ms: it waits up to 5 minutes for the person) and nothing else:
 
 ```
-node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" projects
+node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" choices
 ```
 
 It opens a page on this computer. Only what the person clicks there counts. The page closes itself after one answer. Show what the command prints as is.

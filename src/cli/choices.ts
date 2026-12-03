@@ -1,4 +1,4 @@
-// `projects`: the choices page (LLD 4a), for when the question box does not work. The person's clicks are the only answer.
+// `choices`: the choices page (LLD 4a), for when the question box does not work. The person's clicks are the only answer.
 // Its address is never printed: Claude reads what is printed, and Claude never chooses.
 import { existsSync } from "node:fs";
 import { allChoices } from "../project/choices.js";
@@ -20,7 +20,7 @@ const SAID = {
 } as const;
 
 /** False: nothing was saved, or not all that should go could be deleted. */
-export async function projects(ctx: Ctx, out: Out, cwd: string, o: { timeoutMs?: number; openUrl?: (url: string) => unknown } = {}): Promise<boolean> {
+export async function choices(ctx: Ctx, out: Out, cwd: string, o: { timeoutMs?: number; openUrl?: (url: string) => unknown } = {}): Promise<boolean> {
   const { paths } = ctx;
   const box = Box.open(paths);
   if (!box) {

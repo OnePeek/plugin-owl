@@ -1,4 +1,4 @@
-// The `projects` command: a page on this computer where the person chooses projects. One time, loopback only, own host and
+// The `choices` command: a page on this computer where the person chooses projects. One time, loopback only, own host and
 // origin; a No deletes the project's waiting work. No browser is opened: the test is the browser.
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { parseArgs } from "../../src/cli/cli.js";
 import { connect, notConnected } from "../../src/cli/commands.js";
 import { withLock } from "../../src/cli/lock.js";
-import { projects } from "../../src/cli/projects.js";
+import { choices } from "../../src/cli/choices.js";
 import { choiceOf, setChoice } from "../../src/project/choices.js";
 import { folderKey, projectOf } from "../../src/project/key.js";
 import { servePage } from "../../src/send/page.js";
@@ -61,16 +61,16 @@ async function world(): Promise<{ env: Env; dir: string; key: string }> {
 async function run(env: Env, cwd: string, drive: (url: string) => Promise<void>, timeoutMs = 8000): Promise<boolean> {
   let driven: Promise<void> = Promise.reject(new Error("the page was never opened"));
   driven.catch(() => undefined);
-  const ok = await projects(env.ctx, say(env), cwd, { timeoutMs, openUrl: (u) => void (driven = drive(u)) });
+  const ok = await choices(env.ctx, say(env), cwd, { timeoutMs, openUrl: (u) => void (driven = drive(u)) });
   await driven;
   return ok;
 }
 
-test("projects is a command, takes no content, and says so before a sign-in", async () => {
-  assert.deepEqual(parseArgs(["projects"]), { cmd: "projects", here: false, reset: false });
-  assert.ok("error" in parseArgs(["projects", "--yes"]));
+test("choices is a command, takes no content, and says so before a sign-in", async () => {
+  assert.deepEqual(parseArgs(["choices"]), { cmd: "choices", here: false, reset: false });
+  assert.ok("error" in parseArgs(["choices", "--yes"]));
   const env = await makeEnv({ connected: false });
-  assert.equal(notConnected("projects", env.ctx.paths, say(env)), 1);
+  assert.equal(notConnected("choices", env.ctx.paths, say(env)), 1);
   assert.match(env.lines.join(), /Not connected/);
 });
 
@@ -216,7 +216,7 @@ test("nobody answers: the page closes and nothing changes", async () => {
 test("no browser: it says so, prints no address and stops", async () => {
   const { env, dir } = await world();
   let url = "";
-  const ok = await projects(env.ctx, say(env), dir, { timeoutMs: 8000, openUrl: async (u) => {
+  const ok = await choices(env.ctx, say(env), dir, { timeoutMs: 8000, openUrl: async (u) => {
     url = u;
     return false;
   } });
@@ -230,12 +230,12 @@ test("no yes to insights, or nothing to choose: no page is opened", async () => 
   const opened: string[] = [];
   const none = await makeEnv({ summaries: false });
   none.lines.length = 0;
-  assert.equal(await projects(none.ctx, say(none), tmpdir(), { openUrl: (u) => void opened.push(u) }), false);
+  assert.equal(await choices(none.ctx, say(none), tmpdir(), { openUrl: (u) => void opened.push(u) }), false);
   assert.match(none.lines.join(), /yes/);
   const env = await makeEnv();
   env.lines.length = 0;
   rmSync(join(env.ctx.paths.root, "ask", "choices"), { recursive: true });
-  assert.equal(await projects(env.ctx, say(env), "/", { openUrl: (u) => void opened.push(u) }), false);
+  assert.equal(await choices(env.ctx, say(env), "/", { openUrl: (u) => void opened.push(u) }), false);
   assert.match(env.lines.join(), /no project/i);
   assert.deepEqual(opened, []);
 });

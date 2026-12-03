@@ -143,7 +143,7 @@ test("test_refusal_never_retries_elsewhere", async () => {
 });
 
 test("test_cli_has_no_content_arguments / test_no_log_now_command / test_controls_are_exactly_these", async () => {
-  assert.deepEqual([...COMMANDS].sort(), ["connect", "off", "on", "pause", "projects", "resume", "setup", "status", "uninstall", "verify"]);
+  assert.deepEqual([...COMMANDS].sort(), ["choices", "connect", "off", "on", "pause", "resume", "setup", "status", "uninstall", "verify"]);
   assert.ok("error" in parseArgs(["status", "my insight text"]));
   assert.ok("error" in parseArgs(["log"]));
   assert.ok("error" in parseArgs(["pause", "--note=hello"]));
