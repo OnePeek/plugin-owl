@@ -1,5 +1,5 @@
-// The one hook entry. Before sign-in it writes only what Connect needs: the "asked" marker (AIP-C3). After sign-in it records
-// nothing yet (projects and asking come next); on a starting or closing event it starts the helper detached. It drops the
+// The one hook entry. Before sign-in it writes only what Connect needs: the "asked" marker (AIP-C3). After sign-in it notes
+// folder, event and time, shows the project question and asks (ask.ts); it starts the helper detached. It drops the
 // prompt text (AIP-C4), never opens a session log, never touches the network or a model, never prints on failure, and
 // ALWAYS exits 0 so it can never break the person's session. Imports are builtin and tiny (latency budget: p95 under 50 ms).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,9 +13,15 @@ import { DEFAULT_TOOL, isToolId, type Adapter } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
 import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { hasOldFiles } from "../state/old.js";
+import { onAsk } from "./ask.js";
 import { captureAllowed, projectKey, readState } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
+
+const BOX_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
+
+/** A person sits at this chat: the same signs as for opening the browser, without the need for a desktop. */
+const attended = (): boolean => interactive(undefined, "darwin");
 
 /** AIP-C3: the one line shown when the browser is about to open. */
 export const OPENED = "OnePeek Owl is opening your browser so you can connect. If no page opens, or to do it later, run /onepeek-connect.";
@@ -70,7 +76,7 @@ export function toolAdapter(argv: string[]): Adapter | undefined {
   return isToolId(id) ? adapterFor(id) : undefined;
 }
 
-export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter | undefined = adapterFor(DEFAULT_TOOL), canOpen = interactive(), toolHome = adapter?.defaultHome(pickEnv(TOOL_HOME_ENV)) ?? ""): string | undefined {
+export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fileURLToPath(new URL("../cli/drain.js", import.meta.url)), adapter: Adapter | undefined = adapterFor(DEFAULT_TOOL), canOpen = interactive(), toolHome = adapter?.defaultHome(pickEnv(TOOL_HOME_ENV)) ?? "", canAsk = attended()): string | undefined {
   if (!adapter?.on) return undefined;
   let ev: Record<string, unknown>;
   try {
@@ -79,10 +85,15 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
     return undefined;
   }
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
+  if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
+    if (adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome)) onAsk(ev, home, canAsk);
+    return undefined;
+  }
   const hook = adapter.hookInput(ev); // drops every field but these (AIP-J5)
   if (!hook) return undefined;
   const { event: name, cwd } = hook;
 
+  if (adapter.id === DEFAULT_TOOL && !isOff(home) && readState(home.stateFile).global === "on" && existsSync(home.vaultFile) && !captureAllowed(readState(home.stateFile), projectKey(cwd))) onAsk(ev, home, false); // this folder is off: only notes that the chat was here
   if (isOff(home) || !captureAllowed(readState(home.stateFile), projectKey(cwd))) {
     if (CLOSING.has(name) && hasOldFiles(home)) detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
     return undefined;
@@ -91,7 +102,9 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
   if (CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) detach(helperJs, adapter, DRAIN_ENV);
-  return opened ? JSON.stringify({ systemMessage: OPENED }) : undefined;
+  const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
+  if (!opened && !out) return undefined;
+  return JSON.stringify({ ...out, ...(opened ? { systemMessage: OPENED } : {}) });
 }
 
 function main(): void {

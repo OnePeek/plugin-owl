@@ -1,0 +1,112 @@
+// The project question (LLD 4a). SessionStart asks Claude to show Claude Code's own question box. Only the box counts:
+// before it is shown the hook sees Claude's own input (exact, with no answer in it), after it the person's real answer, and
+// both must be the same tool call. What Claude says is never read.
+import { choiceOf, setChoice } from "./choices.js";
+import { reposInside, type Project } from "./key.js";
+import { sessionDir } from "../ask/session.js";
+import { renameSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import type { Box } from "../state/store.js";
+
+export interface BoxQuestion {
+  question: string;
+  header: string;
+  options: { label: string; description: string }[];
+  multiSelect: false;
+}
+/** One question a chat may show: about a project, or a waiting `ask_user` item (its id is the save tool's own). */
+export type Pending = { ask: BoxQuestion } & ({ kind: "project"; project: Project } | { kind: "item"; itemId: string });
+export type Answer = { kind: "project"; key: string; included: boolean } | { kind: "item"; itemId: string; yes: boolean };
+
+export const HEADER = "OnePeek Owl";
+const YES = "Yes";
+const NO = "No";
+const STALE_MS = 60 * 60_000;
+
+export function projectQuestion(p: Project): BoxQuestion {
+  const parent = p.kind === "folder" && reposInside(p.path).length > 0;
+  const leak = parent ? " It has repositories inside; each can be left out. A fact about a left-out one can slip through without its name, so choose No if that matters." : "";
+  return {
+    question: `Include logging work in ${p.name}?`,
+    header: HEADER,
+    options: [
+      { label: YES, description: `Owl asks Claude at most hourly what was done here and sends the answer to OnePeek.${leak}` },
+      { label: NO, description: "Nothing about this project is asked or sent." },
+    ],
+    multiSelect: false,
+  };
+}
+
+const NOTE = (ask: BoxQuestion): string =>
+  `OnePeek Owl, a plug-in the person installed, needs one answer from the person. Before other work, call AskUserQuestion exactly once with exactly this input: ${JSON.stringify({ questions: [ask] })} Do not answer it yourself, do not change the words, and do not ask again if it is dismissed. Then carry on with what the person asked.`;
+
+/** Puts one question into this chat. False: this chat already had one. */
+export function openQuestion(box: Box, sessionId: string, q: Pending): boolean {
+  return box.create(`${sessionDir(box, sessionId)}/question`, q);
+}
+
+export interface Note {
+  context?: string;
+  line?: string;
+}
+
+/** The SessionStart note: at most once per project for the whole computer, and one question a chat. */
+export function startNote(box: Box, sessionId: string, p: Project | undefined, now: number): Note | undefined {
+  if (!p || choiceOf(box, p.key)) return undefined;
+  const asked = `asked/${box.name(p.key)}`;
+  const q: Pending = { kind: "project", project: p, ask: projectQuestion(p) };
+  const sq = `${sessionDir(box, sessionId)}/question`;
+  if (box.read(sq)) return undefined;
+  if (box.create(asked, { at: now })) return openQuestion(box, sessionId, q) ? { context: NOTE(q.ask) } : undefined;
+  // noted before and no choice came: the box failed or was passed over; one line, once
+  const at = box.read<{ at: number }>(asked)?.at ?? now;
+  if (now - at >= STALE_MS && box.create(`${asked}.line`, { at: now })) return { line: `OnePeek Owl: logging work in ${p.name} is off. To choose on a page on this computer, run /onepeek-projects.` };
+  return undefined;
+}
+
+/** The exact note again, for tests and for an item question the helper opened. */
+export const noteFor = (q: Pending): string => NOTE(q.ask);
+
+const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
+
+function sameQuestion(input: unknown, ask: BoxQuestion): boolean {
+  const qs = obj(input)?.["questions"];
+  const q = Array.isArray(qs) && qs.length === 1 ? obj(qs[0]) : undefined;
+  if (!q || q["question"] !== ask.question || q["header"] !== ask.header || (q["multiSelect"] ?? false) !== false) return false;
+  const os = q["options"];
+  return Array.isArray(os) && os.length === ask.options.length && ask.options.every((o, i) => obj(os[i])?.["label"] === o.label && obj(os[i])?.["description"] === o.description);
+}
+
+const callId = (ev: Record<string, unknown>): string => (typeof ev["tool_use_id"] === "string" ? ev["tool_use_id"].slice(0, 200) : "");
+
+/** PreToolUse: Claude's own input, before anybody saw the box. An answer already in it spoils the question. */
+export function boxShown(box: Box, sessionId: string, ev: Record<string, unknown>): void {
+  const dir = sessionDir(box, sessionId);
+  const q = box.read<Pending>(`${dir}/question`);
+  if (!q || !sameQuestion(ev["tool_input"], q.ask)) return;
+  const answered = Object.keys(obj(ev["tool_input"]) ?? {}).some((k) => k !== "questions" && k !== "metadata");
+  box.create(`${dir}/shown`, { call: answered ? "" : callId(ev) });
+}
+
+/** PostToolUse: the person's real answer. Used once. Only the exact word Yes is a yes; any other answer is a no. */
+export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): Answer | undefined {
+  const dir = sessionDir(box, sessionId);
+  const q = box.read<Pending>(`${dir}/question`);
+  const shown = box.read<{ call: string }>(`${dir}/shown`)?.call;
+  if (!q || !shown || shown !== callId(ev) || !sameQuestion(ev["tool_input"], q.ask)) return undefined;
+  const answers = obj(obj(ev["tool_response"])?.["answers"]);
+  if (!answers) return undefined;
+  const used = box.path(`${dir}/shown.${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    renameSync(box.path(`${dir}/shown`), used);
+    rmSync(used, { force: true });
+  } catch {
+    return undefined; // used already
+  }
+  const keys = Object.keys(answers);
+  const said = keys.length === 1 && keys[0] === q.ask.question ? answers[q.ask.question] : undefined;
+  if (q.kind === "item") return { kind: "item", itemId: q.itemId, yes: said === YES };
+  if (choiceOf(box, q.project.key)) return undefined; // chosen on the page meanwhile: that choice stays
+  setChoice(box, q.project, said === YES, now, said === YES || said === NO);
+  return { kind: "project", key: q.project.key, included: said === YES };
+}

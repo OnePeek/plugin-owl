@@ -1,0 +1,53 @@
+// The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
+import { existsSync } from "node:fs";
+import { askNow } from "../ask/stop.js";
+import { chatAllowed, noteTime, noteVisit, sweepChats } from "../ask/session.js";
+import { quiet } from "../ask/token.js";
+import { projectAllowed } from "../project/choices.js";
+import { projectOf } from "../project/key.js";
+import { boxAnswered, boxShown, startNote } from "../project/question.js";
+import type { Paths } from "../paths.js";
+import { Box, wipeAsk } from "../state/store.js";
+
+export interface HookOut {
+  systemMessage?: string;
+  hookSpecificOutput?: { hookEventName: string; additionalContext: string };
+}
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+export function onAsk(ev: Record<string, unknown>, paths: Paths, canAsk: boolean, now = Date.now()): HookOut | undefined {
+  const box = Box.open(paths);
+  const sid = str(ev["session_id"]);
+  if (!box || !ID.test(sid) || quiet(paths)) return undefined;
+  try {
+    return act(box, ev, sid, canAsk, now);
+  } finally {
+    if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || !existsSync(paths.vaultFile)) wipeAsk(paths);
+  }
+}
+
+function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean, now: number): HookOut | undefined {
+  const name = str(ev["hook_event_name"]);
+  if (name === "PreToolUse" || name === "PostToolUse") {
+    if (ev["tool_name"] !== "AskUserQuestion" || !canAsk) return undefined;
+    if (name === "PreToolUse") boxShown(box, sid, ev);
+    else boxAnswered(box, sid, ev, now); // an `ask_user` item's answer: the last slice joins it to the save tool's waiting items
+    return undefined;
+  }
+  const cwd = str(ev["cwd"]).slice(0, 1024);
+  const p = projectOf(cwd);
+  noteVisit(box, sid, p);
+  if (p && projectAllowed(box, p) && chatAllowed(box, sid)) noteTime(box, sid, now, name === "Stop", ev["model"]);
+  if (!canAsk) return undefined;
+  if (name === "SessionStart") {
+    sweepChats(box, now);
+    const n = startNote(box, sid, p, now);
+    if (n?.context) return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: n.context } };
+    return n?.line ? { systemMessage: n.line } : undefined;
+  }
+  if (name !== "Stop" || ev["stop_hook_active"] !== false) return undefined; // unclear counts as active: never a loop
+  const text = askNow(box, sid, p, now);
+  return text ? { hookSpecificOutput: { hookEventName: "Stop", additionalContext: text } } : undefined;
+}

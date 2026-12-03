@@ -1,5 +1,9 @@
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { open, seal } from "../keystore/crypto.js";
+import type { Paths } from "../paths.js";
+import { removeDir } from "./remove.js";
 
 export type Mode = "on" | "paused" | "off";
 
@@ -23,7 +27,7 @@ export function readJson<T>(file: string, fallback: T): T {
 /** Atomic, user-only write: temp file then rename. */
 export function writeJsonPrivate(file: string, value: unknown): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, file);
@@ -39,6 +43,8 @@ export function readState(file: string): State {
 
 export function writeState(file: string, state: State): void {
   writeJsonPrivate(file, state);
+  // pause or off, also of one folder: no question that is open may still be answered
+  if (state.global !== "on" || Object.values(state.projects).some((m) => m !== "on")) dropOpen(dirname(file));
 }
 
 /** Capture is allowed only when neither the global nor the project mode stops it. */
@@ -57,3 +63,140 @@ export function projectKey(cwd: string): string {
   }
   return h.toString(16).padStart(8, "0");
 }
+
+// ---- Projects and asking (decision 201, LLD 4a). Everything below lives in `<root>/ask`, made only after sign-in.
+
+/** Who this install belongs to, as Connect and every server answer last said. Written by the helper, read by the hook. */
+export interface Binding {
+  installId: string;
+  accountId: string;
+  /** The stored `work_insights` answer; anything but a yes is no. */
+  consent: boolean;
+  consentVersion: string;
+}
+
+export const askDir = (root: string): string => join(root, "ask");
+const bindingFile = (root: string): string => join(askDir(root), "binding.json");
+const keyFile = (root: string): string => join(askDir(root), "key");
+const epochFile = (root: string): string => join(askDir(root), "epoch");
+export const tokenDir = (root: string): string => join(askDir(root), "tokens");
+
+/** Creates `file` whole, or not at all when it exists: of many processes exactly one gets true. */
+function createOnce(file: string, body: string | Buffer): boolean {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, body, { mode: 0o600 });
+    linkSync(tmp, file);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/** Deletes every open token, and voids one that is being made right now (its epoch is over). */
+export function dropOpen(root: string): void {
+  if (!existsSync(askDir(root))) return; // nothing is made before sign-in
+  writeJsonPrivate(epochFile(root), randomBytes(8).toString("hex"));
+  removeDir(tokenDir(root));
+}
+
+export const epoch = (root: string): string => readJson<string>(epochFile(root), "");
+
+/** The hook's own gate on an account: signed in, not disconnecting, insights consent is yes. */
+export function binding(paths: Paths): Binding | undefined {
+  if (!existsSync(paths.vaultFile) || existsSync(paths.removingFile) || existsSync(paths.disconnectedFile)) return undefined;
+  const b = readJson<Partial<Binding>>(bindingFile(paths.root), {});
+  return b.installId && b.accountId && b.consentVersion && b.consent === true ? (b as Binding) : undefined;
+}
+
+/**
+ * Called by the helper, under the file lock, after Connect and whenever the stored answer changes. Another account: every
+ * token, choice, claim and chat note goes. The same account with a new install keeps its choices and claims, never a token.
+ */
+export function writeBinding(paths: Paths, b: Binding): void {
+  const old = readJson<Partial<Binding>>(bindingFile(paths.root), {});
+  if (old.accountId !== b.accountId) {
+    rmSync(bindingFile(paths.root), { force: true }); // first: a run cut off here has no account, not the wrong one
+    removeDir(askDir(paths.root));
+  }
+  if (!existsSync(keyFile(paths.root))) createOnce(keyFile(paths.root), randomBytes(32));
+  writeJsonPrivate(bindingFile(paths.root), b);
+  if (old.installId !== b.installId || !b.consent || old.consentVersion !== b.consentVersion) dropOpen(paths.root);
+}
+
+/** Disconnect: nothing about projects or asking stays. */
+export function wipeAsk(paths: Paths): void {
+  rmSync(bindingFile(paths.root), { force: true });
+  removeDir(askDir(paths.root));
+}
+
+/** Sealed small files. Names on disk are keyed hashes, so neither a folder nor a chat id can be read from them. */
+export class Box {
+  private constructor(readonly paths: Paths, private readonly key: Buffer, readonly who: Binding) {}
+
+  /** Undefined unless someone is signed in and consent is yes. Makes no file. */
+  static open(paths: Paths): Box | undefined {
+    const who = binding(paths);
+    if (!who) return undefined;
+    try {
+      const key = readFileSync(keyFile(paths.root));
+      return key.length === 32 ? new Box(paths, key, who) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  name(s: string): string {
+    return createHmac("sha256", this.key).update(s).digest("hex").slice(0, 32);
+  }
+
+  path(rel: string): string {
+    return join(askDir(this.paths.root), rel);
+  }
+
+  /** The content, only if it was written for this account (and this build could open it). */
+  read<T>(rel: string): T | undefined {
+    return this.readAs<T>(rel, rel);
+  }
+
+  /** `as`: the place it was written to, for a file that was moved. */
+  readAs<T>(rel: string, as: string): T | undefined {
+    try {
+      const v = JSON.parse(open(this.key, readFileSync(this.path(rel), "utf8"), as).toString("utf8")) as { account: string; body: T };
+      return v.account === this.who.accountId ? v.body : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private sealed(rel: string, body: unknown): string {
+    return seal(this.key, Buffer.from(JSON.stringify({ account: this.who.accountId, body })), rel);
+  }
+
+  write(rel: string, body: unknown): void {
+    const file = this.path(rel);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, this.sealed(rel, body), { mode: 0o600 });
+    renameSync(tmp, file);
+  }
+
+  /** True for exactly one of many processes. */
+  create(rel: string, body: unknown): boolean {
+    return createOnce(this.path(rel), this.sealed(rel, body));
+  }
+
+  list(rel: string): string[] {
+    try {
+      return readdirSync(this.path(rel)).filter((n) => !n.endsWith(".tmp"));
+    } catch {
+      return [];
+    }
+  }
+}
+
+export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
