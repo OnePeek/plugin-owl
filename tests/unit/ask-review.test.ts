@@ -49,7 +49,7 @@ function repo(path: string): string {
   return path;
 }
 const ev = (name: string, cwd: string, sid = "chat-1", more: object = {}): Record<string, unknown> => ({ hook_event_name: name, session_id: sid, cwd, ...(name === "Stop" ? { stop_hook_active: false } : {}), ...more });
-const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext;
+const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext ?? (o?.decision === "block" ? o.reason : undefined); // Stop blocks with `reason` (decision 621)
 const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now));
 const tokenIn = (text: string | undefined): string => /token "([A-Za-z0-9_-]{32})"/.exec(text ?? "")?.[1] ?? "";
 const include = (w: World, cwd: string, yes = true): Project => {

@@ -52,7 +52,10 @@ const folder = (...p: string[]): string => {
   return join(...p);
 };
 const ev = (name: string, cwd: string, sid: string, more: object = {}): Record<string, unknown> => ({ hook_event_name: name, session_id: sid, cwd, ...(name === "Stop" ? { stop_hook_active: false } : {}), ...more });
-const stop = (w: World, cwd: string, sid = "chat-1"): string | undefined => onAsk(ev("Stop", cwd, sid), w.paths, true, T0)?.hookSpecificOutput?.additionalContext;
+const stop = (w: World, cwd: string, sid = "chat-1"): string | undefined => (() => {
+  const o = onAsk(ev("Stop", cwd, sid), w.paths, true, T0);
+  return o?.decision === "block" ? o.reason : o?.hookSpecificOutput?.additionalContext; // Stop blocks with `reason` (decision 621)
+})();
 const hook = (w: World, name: string, cwd: string, sid: string): string | undefined => handle(JSON.stringify(ev(name, cwd, sid)), w.paths, "/nowhere.js", undefined, false, "/nowhere", true);
 const tokenIn = (text: string | undefined): string => /token "([A-Za-z0-9_-]{32})"/.exec(text ?? "")?.[1] ?? "";
 const include = (w: World, cwd: string, yes = true): Project => {

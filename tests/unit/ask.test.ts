@@ -48,7 +48,7 @@ function repo(path: string): string {
   return path;
 }
 const ev = (name: string, cwd: string, sid = "chat-1", more: object = {}): Record<string, unknown> => ({ hook_event_name: name, session_id: sid, cwd, ...(name === "Stop" ? { stop_hook_active: false } : {}), ...more });
-const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext;
+const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext ?? (o?.decision === "block" ? o.reason : undefined); // Stop blocks with `reason` (decision 621)
 const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now));
 const tokenIn = (text: string | undefined): string => /token "([A-Za-z0-9_-]{32})"/.exec(text ?? "")?.[1] ?? "";
 const include = (w: World, cwd: string, yes = true): Project => {
@@ -328,7 +328,11 @@ test("test_headless_silent (own process): no question and no ask, whatever the s
   assert.equal(openTokens(paths), 0);
   assert.match(onlyContext(run(ev("Stop", cwd), person)) ?? "", /save_insight/);
 });
-const onlyContext = (out: string): string | undefined => (out ? (JSON.parse(out) as { hookSpecificOutput?: { additionalContext: string } }).hookSpecificOutput?.additionalContext : undefined);
+const onlyContext = (out: string): string | undefined => {
+  if (!out) return undefined;
+  const o = JSON.parse(out) as { decision?: string; reason?: string; hookSpecificOutput?: { additionalContext: string } };
+  return o.decision === "block" ? o.reason : o.hookSpecificOutput?.additionalContext;
+};
 
 test("test_past_once", () => {
   const w = world();
