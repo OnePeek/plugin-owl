@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BREAKER_STALE_MS, breakIfStale } from "../cli/lock.js";
 import type { DeleteReason } from "../insight/drafts.js";
@@ -35,23 +35,47 @@ export function writeJsonPrivate(file: string, value: unknown): void {
   renameSync(tmp, file);
 }
 
-/** The modes as they were saved, also when Owl is paused by its missing file. */
-export function savedState(file: string): State {
-  const s = readJson<Partial<State>>(file, {});
-  const ok = (m: unknown): m is Mode => m === "on" || m === "paused" || m === "off";
-  const projects: Record<string, Mode> = {};
-  for (const [k, v] of Object.entries(s.projects ?? {})) if (ok(v)) projects[k] = v;
-  return { global: ok(s.global) ? s.global : "on", projects, notice_shown: s.notice_shown === true };
-}
+/**
+ * In `projects`: every folder that is not named itself. The file was damaged, so nobody knows which folders were stopped; each
+ * stays stopped until the person turns it on there.
+ */
+export const REST = "*";
 
-/** Is the saved mode surely on? None saved yet is on; one that cannot be read is not. */
-export function savedOn({ stateFile }: Pick<Paths, "stateFile">): boolean {
+/** Nothing can be said about the modes: everything is paused, and so is every folder. */
+const unknownState = (): State => ({ global: "paused", projects: { [REST]: "paused" }, notice_shown: false });
+
+function parseState(raw: string): State | undefined {
+  const plain = (v: unknown): v is object => typeof v === "object" && v !== null && !Array.isArray(v);
+  const ok = (m: unknown): m is Mode => m === "on" || m === "paused" || m === "off";
   try {
-    return (JSON.parse(readFileSync(stateFile, "utf8")) as Partial<State>).global === "on";
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "ENOENT";
+    const s = JSON.parse(raw) as Partial<Record<keyof State, unknown>>;
+    if (!plain(s) || !ok(s.global) || !plain(s.projects) || !Object.values(s.projects).every(ok)) return undefined;
+    return { global: s.global, projects: s.projects as Record<string, Mode>, notice_shown: s.notice_shown === true };
+  } catch {
+    return undefined;
   }
 }
+
+/** The modes as they were saved. `bad`: they are not known, so all counts as paused. No file at all: on, as on a first connect. */
+export function loadState(file: string): { state: State; bad?: "damaged" | "unreadable" } {
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? { state: { ...DEFAULT_STATE, projects: {} } } : { state: unknownState(), bad: "unreadable" };
+  }
+  const state = parseState(raw);
+  return state ? { state } : { state: unknownState(), bad: "damaged" };
+}
+
+/** The modes as they were saved, also when Owl is paused by its missing file. */
+export const savedState = (file: string): State => loadState(file).state;
+
+/** Is the saved mode surely on? */
+export const savedOn = ({ stateFile }: Pick<Paths, "stateFile">): boolean => savedState(stateFile).global === "on";
+
+/** The mode of one folder key by itself. */
+export const modeOf = (projects: Record<string, Mode>, key: string): Mode => projects[key] ?? projects[REST] ?? "on";
 
 /** The modes that count. */
 export function readState(file: string): State {
@@ -136,11 +160,12 @@ export function changeState(file: string, fn: (s: State) => void): void {
   }
   let s: State;
   try {
-    if (existsSync(file)) readFileSync(file); // there but not readable now: it throws, and nothing is written over it
-    s = savedState(file);
+    const { state, bad } = loadState(file);
+    if (bad === "unreadable") throw new Error("the modes cannot be read now"); // nothing is written over them
+    s = state;
     fn(s);
     if (!isMine()) throw new Error("the lock was broken"); // this process was stopped for very long
-    writeJsonPrivate(file, s);
+    writeDurable(file, `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`, JSON.stringify(s));
   } finally {
     if (isMine()) rmSync(lock, { force: true });
   }
@@ -156,8 +181,7 @@ export function dropModes(file: string): void {
 /** Capture is allowed only when neither the global nor the project mode stops it. */
 export function captureAllowed(state: State, projectKey: string): boolean {
   if (state.global !== "on") return false;
-  const p = state.projects[projectKey];
-  return p === undefined || p === "on";
+  return modeOf(state.projects, projectKey) === "on";
 }
 
 /** Device-local project key (never sent): a short hash of the working directory. FNV-1a, so the hook needs no crypto import. */
@@ -234,11 +258,17 @@ export function saveOrder(paths: Paths, order: Order): void {
   const dir = ordersDir(paths.root);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const file = join(dir, `${randomBytes(16).toString("hex")}.json`);
-  const tmp = `${file}.tmp`;
+  writeDurable(file, `${file}.tmp`, JSON.stringify(order));
+  syncDir(paths.root);
+}
+
+/** Whole and on the disk before it gets its name, so a power cut leaves the old file or the new one. */
+function writeDurable(file: string, tmp: string, body: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try {
     const fd = openSync(tmp, "wx", 0o600);
     try {
-      writeSync(fd, JSON.stringify(order));
+      writeFileSync(fd, body);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -248,8 +278,7 @@ export function saveOrder(paths: Paths, order: Order): void {
     rmSync(tmp, { force: true });
     throw e;
   }
-  syncDir(dir);
-  syncDir(paths.root);
+  syncDir(dirname(file));
 }
 
 /** The new name is on the disk too. Not every system can do this to a folder; the file itself is written either way. */
@@ -409,10 +438,6 @@ export class Box {
     } catch (e) {
       return { all: [], sure: (e as NodeJS.ErrnoException).code === "ENOENT" };
     }
-  }
-
-  readable(rel: string): boolean {
-    return this.readAll(rel).sure;
   }
 
   list(rel: string): string[] {

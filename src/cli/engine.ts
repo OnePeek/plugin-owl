@@ -10,9 +10,9 @@ import { PATHS } from "../send/contract.js";
 import { BUILD_REASONS, refusedText, type Reason } from "../send/contract.js";
 import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
-import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, yesOf } from "../project/choices.js";
+import { markChoiceSent, stopsFolder, unsentChoices, yesOf, type Choice } from "../project/choices.js";
 import type { DeleteReason } from "../insight/drafts.js";
-import { binding, Box, boundTo, dropOpen, ordersWait, readState, wipeAsk, writeBinding } from "../state/store.js";
+import { binding, Box, boundTo, dropOpen, loadState, ordersWait, readState, wipeAsk, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { applyAnswers, deleteLater, purge, sweepDrafts } from "./waiting.js";
 import { withLock } from "./lock.js";
@@ -59,22 +59,29 @@ function deleteBound(ctx: Ctx, reason: DeleteReason): void {
   if (who) deleteLater(ctx, who, reason);
 }
 
-/** May this content still be sent by the connected install? The project's own choice decides, as it is right now. */
-function mayStillGo(ctx: Ctx, it: Item, box: Box | undefined): boolean {
-  if (!it.draft) return true; // a question about a lost receipt has no content
-  const { content, choice, account_id, yes } = it.draft;
-  if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion) return false;
-  if (choice) return choiceOf(box, choice.key)?.rev === choice.rev;
-  const c = allChoices(box).find((x) => x.ref === content.project_ref);
-  return c !== undefined && yes === yesOf(c) && projectAllowed(box, c);
+/** `hold`: not sent, and not deleted either, because what decides it cannot be read now. */
+type Verdict = "go" | "hold" | "gone";
+
+/**
+ * May this content still be sent by the connected install? The project's own choice decides, as it is right now. The choices
+ * and the modes are read once for all that is asked of one judge, so what is sent and what is deleted rest on the same read.
+ */
+function judge(ctx: Ctx, box: Box | undefined): (it: Item) => Verdict {
+  let seen: (ReturnType<typeof readChoices> & ReturnType<typeof loadState>) | undefined;
+  return (it) => {
+    if (!it.draft) return "go"; // a question about a lost receipt has no content
+    const { content, choice, account_id, yes } = it.draft;
+    if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion) return "gone";
+    const { all, sure, state, bad } = (seen ??= { ...readChoices(box), ...loadState(ctx.paths.stateFile) });
+    const c = all.find((x) => (choice ? x.key === choice.key : x.ref === content.project_ref));
+    if (!c) return sure ? "gone" : "hold";
+    if (choice) return c.rev === choice.rev ? "go" : "gone";
+    if (!c.included || yes !== yesOf(c)) return "gone";
+    return bad ? "hold" : stopsFolder(state, c.path) ? "gone" : "go";
+  };
 }
 
-/** Its choice is not found, but not every choice can be read now. */
-function unsure(it: Item, box: Box): boolean {
-  const d = it.draft;
-  if (!d?.content || (d.choice ? choiceOf(box, d.choice.key) : allChoices(box).find((x) => x.ref === d.content.project_ref))) return false;
-  return !box.readable("choices");
-}
+const readChoices = (box: Box): { all: Choice[]; sure: boolean } => box.readAll<Choice>("choices");
 
 /** Signed bytes without content: a gap entry or a question about a lost receipt. */
 const isGap = (i: Item): boolean => i.signed?.record.kind === "held" || i.signed?.record.kind === "expired";
@@ -88,10 +95,15 @@ function dropStale(ctx: Ctx): void {
   const install = ctx.vault().install?.install_id;
   if (!who || !install || who.installId !== install) return;
   const box = Box.open(ctx.paths);
-  const blind = keyUnreadable(ctx);
-  const waits = (i: Item): boolean => box !== undefined && unsure(i, box) && ctx.now() - i.created <= ageOf(ctx); // a damaged choice does not hold up the rest for ever
+  const blind = !box && who.consent; // one read of the binding said yes, so a read that failed deletes nothing
+  const verdict = judge(ctx, box);
+  const waits = (i: Item): boolean => ctx.now() - i.created <= ageOf(ctx); // a damaged choice does not hold up the rest for ever
+  const stale = (i: Item): boolean => {
+    const v = verdict(i);
+    return v === "gone" || (v === "hold" && !waits(i));
+  };
   const others = (i: Item): boolean => i.boundTo !== who.installId || i.draft?.account_id !== who.accountId || i.draft.content?.consent_version !== who.consentVersion;
-  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && i.draft !== undefined && (others(i) || (!blind && !mayStillGo(ctx, i, box) && !waits(i)));
+  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && i.draft !== undefined && (others(i) || (!blind && stale(i)));
   ctx.spool.forget(new Set(ctx.spool.items().filter((i) => gone(i)).map((i) => i.id)));
 }
 
@@ -283,7 +295,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     // 1. signed bytes still unsent after a network error: retried first, unchanged, one unbroken run of them
     const signed = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((x, y) => x.signed!.record.seq - y.signed!.record.seq);
     // the first that may not go now and may not be deleted: nothing at its place or behind it is sent
-    const stuck = signed.find((i) => !isGap(i) && !mayStillGo(ctx, i, box))?.signed!.record.seq ?? Infinity;
+    const verdict = judge(ctx, box);
+    const stuck = signed.find((i) => !isGap(i) && verdict(i) !== "go")?.signed!.record.seq ?? Infinity;
     // a question goes alone: what was signed behind it may extend another record at its place
     const run = signed.findIndex((i, n) => i.signed!.record.seq >= stuck || (n > 0 && (i.lost || signed[n - 1]!.lost || i.signed!.record.seq !== signed[n - 1]!.signed!.record.seq + 1)));
     let picked = run < 0 ? [...signed] : signed.slice(0, run);
@@ -297,7 +310,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
     // 2. drafts that are due: signed now, at send time, from the current head
     let head: Head | undefined = ctx.spool.head(installId);
-    const ready = items.filter((it) => it.boundTo === installId && it.draft && (it.state === "pending" || it.state === "held") && mayStillGo(ctx, it, box));
+    const ready = items.filter((it) => it.boundTo === installId && it.draft && (it.state === "pending" || it.state === "held") && verdict(it) === "go");
     if (picked.length === 0 && lost.length === 0 && ready.length === 0) {
       if (any) return "sent";
       return busy ? "wait" : "idle";
@@ -345,8 +358,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const c = ctx.controls();
     let reply: Reply;
     const may = (): boolean => {
-      const open = Box.open(ctx.paths);
-      return gate(ctx) === undefined && !ordersWait(ctx.paths) && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || mayStillGo(ctx, i, open));
+      const now = judge(ctx, Box.open(ctx.paths));
+      return gate(ctx) === undefined && !ordersWait(ctx.paths) && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || now(i) === "go");
     };
     const post = (): Promise<Reply> => api.call("POST", PATHS.records, { token: token!, json: { records: picked.map((i) => i.signed as SignedRecord) }, may });
     try {
@@ -437,7 +450,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       }
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
       // asked again first: after a No or a pause nothing more is signed
-      if (gate(ctx) === undefined && !ordersWait(ctx.paths) && mayStillGo(ctx, target, Box.open(ctx.paths))) {
+      if (gate(ctx) === undefined && !ordersWait(ctx.paths) && judge(ctx, Box.open(ctx.paths))(target) === "go") {
         const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
         signedItem(target, signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer), true);
       }

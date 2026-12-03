@@ -710,7 +710,7 @@ test("every stop the helper sees voids the Yes that was given before it", async 
     "the flag file": [(w) => writeFileSync(join(w.ctx.paths.root, "off"), ""), (w) => rmSync(join(w.ctx.paths.root, "off"))],
     "the environment": [() => void (process.env["ONEPEEK_WORKLOG"] = "off"), () => void delete process.env["ONEPEEK_WORKLOG"]],
     // a state file that was written by something else than Owl's command
-    "the state file": [(w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "paused" })), (w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on" }))],
+    "the state file": [(w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "paused" })), (w) => writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on", projects: {} }))],
     "a block": [(w) => w.ctx.saveControls({ ...w.ctx.controls(), blocked: "bug" }), (w) => {
       const { blocked: _b, ...c } = w.ctx.controls();
       w.ctx.saveControls(c);
@@ -857,7 +857,7 @@ test("a left-out name that cannot be read: no Yes is applied", async () => {
   shownAndSaid(w, qs, all(qs, "Yes"));
   writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on", projects: { abcd1234: "off" } })); // a folder whose name nobody knows
   assert.deepEqual(await helper(w), []);
-  writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on" }));
+  writeFileSync(w.ctx.paths.stateFile, JSON.stringify({ global: "on", projects: {} }));
   assert.deepEqual(await helper(w), [], "dropped, not kept for later");
 });
 

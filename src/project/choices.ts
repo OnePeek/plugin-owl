@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, rmSync, truncateSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { Paths } from "../paths.js";
-import { Box, projectKey, readState, saveOrder, tokenDir, type Mode, type State } from "../state/store.js";
+import { Box, modeOf, projectKey, readState, REST, saveOrder, tokenDir, type Mode, type State } from "../state/store.js";
 import { ancestors, folderKey, placesOf, plainName, projectOf, type Project } from "./key.js";
 
 export interface Choice extends Project {
@@ -108,8 +108,13 @@ export function offNow(box: Box): string[] {
 
 /** `/onepeek-off --here` or pause, for this folder or one it is in. */
 export function folderOff(stateFile: string, path: string): boolean {
-  const { projects } = readState(stateFile);
-  return Object.keys(projects).length > 0 && ancestors(path).some((p) => (projects[projectKey(p)] ?? "on") !== "on");
+  return stopsFolder(readState(stateFile), path);
+}
+
+export function stopsFolder({ projects }: State, path: string): boolean {
+  if (Object.keys(projects).length === 0) return false;
+  const named = ancestors(path).flatMap((p) => projects[projectKey(p)] ?? []);
+  return named.length > 0 ? named.some((m) => m !== "on") : modeOf(projects, REST) !== "on";
 }
 
 /** A project a chat was in, and the very folders. */
@@ -144,6 +149,11 @@ interface Here {
 
 const hereRel = (box: Box, key: string): string => `here/${box.name(key)}`;
 
+/** After damage: the folders whose names were saved with their stop are stopped by name again. */
+export function recallHere(paths: Paths, state: State): void {
+  for (const h of Box.open(paths)?.readAll<Here>("here").all ?? []) for (const p of placesOf(h.path)) if (state.projects[projectKey(p)] !== "on") state.projects[projectKey(p)] ??= "off";
+}
+
 /** `--here`: for the folder as it was given and for the real one. Off saves the name, on forgets it. */
 export function setHere(paths: Paths, state: State, cwd: string, mode: Mode): void {
   const box = Box.open(paths);
@@ -159,7 +169,8 @@ export function setHere(paths: Paths, state: State, cwd: string, mode: Mode): vo
   }
   const also = box ? Object.keys(state.projects).filter((k) => box.read<Here>(hereRel(box, k))?.path === path) : []; // set by another way to this folder
   for (const k of [...places.map(projectKey), ...also]) {
-    delete state.projects[k];
+    if (state.projects[REST]) state.projects[k] = "on";
+    else delete state.projects[k];
     if (box) rmSync(box.path(hereRel(box, k)), { force: true });
   }
 }
@@ -178,9 +189,20 @@ export function offNames(box: Box, of?: { key: string; folders: string[] }): str
   const out = new Set(all.filter((c) => !c.included && (!of || inside(c.path))).map((c) => c.name));
   const { projects } = readState(box.paths.stateFile);
   const look = new Set<string>();
-  for (const k of Object.keys(projects).filter((x) => projects[x] !== "on")) {
+  const stopped: Here[] = [];
+  for (const k of Object.keys(projects).filter((x) => x !== REST && projects[x] !== "on")) {
     const h = box.read<Here>(hereRel(box, k));
     if (!h) return undefined; // set before sign-in, for another account or by an older build: it could be anywhere
+    stopped.push(h);
+  }
+  if (projects[REST]) {
+    const { all: saved, sure } = box.readAll<Here>("here");
+    if (!sure || !box.readAll("choices").sure) return undefined;
+    stopped.push(...saved);
+    // which projects were stopped is not known, so every one that is not on again is left out
+    for (const c of all) if (c.included && (!of || inside(c.path)) && stopsFolder({ global: "on", projects, notice_shown: true }, c.path)) out.add(c.name);
+  }
+  for (const h of stopped) {
     const near = inside(h.path) || keys.includes(h.project ?? "");
     if (of && !near) continue;
     out.add(h.name).add(plainName(basename(h.path).replace(/\.git$/, "")));

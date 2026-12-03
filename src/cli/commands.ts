@@ -9,9 +9,9 @@ import { createInstallSigner, thumbprint, type Signer } from "../sign/keys.js";
 import { Api } from "../send/http.js";
 import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
-import { setHere } from "../project/choices.js";
+import { recallHere, setHere } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, ordersWait, projectKey, readJson, readState, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
+import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
@@ -367,7 +367,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     } catch {
       // told below
     }
-    if (lacksRunFile(ctx.paths)) out.line(PAUSED);
+    if (lacksRunFile(ctx.paths) || loadState(ctx.paths.stateFile).bad) out.line(PAUSED);
     return true;
   }, 20_000);
   if (saved.ok && saved.value === "stale") {
@@ -405,6 +405,9 @@ export function resultLine(rs: ConnectResult[]): string {
   return off.length ? `${head}; not connected: ${list(off)}.` : `${head}.`;
 }
 
+const BAD_MODES = "Owl's saved modes cannot be read, so it is paused everywhere and nothing is asked or sent.";
+/** Pauses of single folders were lost with the damaged file. */
+const STILL_STOPPED = "Owl's saved modes were damaged, so it no longer knows which folders you paused or turned off with --here. Every folder stays paused until you run /onepeek-resume --here in it.";
 const PAUSED = "Owl is paused everywhere, so nothing is asked or sent. To start it, run /onepeek-resume.";
 
 export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
@@ -414,6 +417,7 @@ export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" |
   if (cmd === "status") {
     out.line("Not connected: run /onepeek-connect.");
     out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : savedState(paths.stateFile).global}.`);
+    if (loadState(paths.stateFile).bad) out.line(`${BAD_MODES} After you connect, run /onepeek-resume.`);
     return 0;
   }
   if (cmd === "verify") {
@@ -428,11 +432,14 @@ export function status(ctx: Ctx, out: Out): void {
   const v = ctx.vault();
   const c = ctx.controls();
   const st = readState(ctx.paths.stateFile);
+  const overrides = Object.keys(st.projects).filter((k) => k !== REST).length;
   const items = ctx.spool.items();
   const count = (s: string): number => items.filter((i) => i.state === s).length;
   out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
-  out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${Object.keys(st.projects).length ? `, ${Object.keys(st.projects).length} project override(s)` : ""}.`);
+  out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${overrides > 0 ? `, ${overrides} project override(s)` : ""}.`);
   if (v.install && lacksRunFile(ctx.paths)) out.line(PAUSED);
+  if (loadState(ctx.paths.stateFile).bad) out.line(`${BAD_MODES} To repair them, run /onepeek-resume.`);
+  else if (st.projects[REST]) out.line(STILL_STOPPED);
   const hint = ctx.adapter.hookFile?.trustHint;
   if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
@@ -452,8 +459,11 @@ export function status(ctx: Ctx, out: Out): void {
 /** A resume is `start`ed by its caller, and finished here: last, so a stop that came meanwhile wins. */
 export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: string | undefined, start?: Start): void {
   const was = existsSync(ctx.paths.disconnectedFile);
+  let unknown = false;
   try {
     changeState(ctx.paths.stateFile, (st) => {
+      unknown = st.projects[REST] !== undefined;
+      if (unknown) recallHere(ctx.paths, st);
       if (cwd !== undefined) setHere(ctx.paths, st, cwd, mode);
       else st.global = mode;
     });
@@ -465,6 +475,7 @@ export function setMode(ctx: Pick<Ctx, "paths">, out: Out, mode: Mode, cwd: stri
   }
   if (!was && existsSync(ctx.paths.disconnectedFile)) dropModes(ctx.paths.stateFile); // `uninstall` ran meanwhile
   out.line(`${cwd !== undefined ? "This project" : "Capture"} is now ${mode}.`);
+  if (unknown && mode === "on") out.line(STILL_STOPPED);
   if (cwd !== undefined && mode === "on" && lacksRunFile(ctx.paths)) out.line(PAUSED);
 }
 
@@ -472,7 +483,7 @@ const NOT_SAVED = "Owl could not save your order to delete the work that waits o
 
 function modeIsSet(paths: Paths, mode: Mode, cwd: string | undefined): boolean {
   const { global, projects } = readState(paths.stateFile);
-  return cwd === undefined ? global === mode : placesOf(cwd).every((p) => (projects[projectKey(p)] ?? "on") === mode);
+  return cwd === undefined ? global === mode : placesOf(cwd).every((p) => modeOf(projects, projectKey(p)) === mode);
 }
 
 /** A stop of one folder that paused everything is given again before the resume, or the folder would be on after it. */
