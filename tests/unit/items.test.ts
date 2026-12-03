@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { holds, type Ground } from "../../src/ask/items.js";
+import { BOX_EXPIRY_MS, holds, type Ground } from "../../src/ask/items.js";
 import { sessionDir } from "../../src/ask/session.js";
 import { openToken, openTokens } from "../../src/ask/token.js";
 import { send } from "../../src/cli/engine.js";
@@ -18,6 +18,7 @@ import { saveInsight, type SaveDeps, type SaveResult } from "../../src/insight/s
 import type { WaitingItem } from "../../src/insight/types.js";
 import { reply } from "../../src/mcp/tool.js";
 import { saveDeps } from "../../src/mcp/wire.js";
+import { computeStatus } from "../../src/status/report.js";
 import { choiceOf, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import type { Project } from "../../src/project/key.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
@@ -88,9 +89,9 @@ const post = (w: World, qs: BoxQuestion[], answers: unknown, o: Over = {}) => on
 const all = (qs: BoxQuestion[], said: string): Record<string, string> => Object.fromEntries(qs.map((q) => [q.question, said]));
 const denied = (out: unknown): boolean => (out as { hookSpecificOutput?: { permissionDecision?: string } } | undefined)?.hookSpecificOutput?.permissionDecision === "deny";
 const later = (w: World, ms = 11 * 60_000): void => void (w.clock.now += ms);
-/** The helper's run; the texts the server has then. */
-async function helper(w: World): Promise<string[]> {
-  later(w);
+/** The helper's run, `ms` later (by default past the box expiry); the texts the server has then. */
+async function helper(w: World, ms = 11 * 60_000): Promise<string[]> {
+  later(w, ms);
   await send(w.ctx);
   return w.server.accepted.flatMap((e) => ((e.record as RecordV3).items ?? []).map((i) => i.text));
 }
@@ -318,7 +319,7 @@ test("test_item_prefilled_answer_denied", async () => {
   const qs = offered(await offer(w));
   assert.ok(denied(pre(w, qs, { input: { answers: all(qs, "Yes") } })));
   post(w, qs, all(qs, "Yes"));
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), [], "a run within the expiry");
   assert.ok(!denied(pre(w, qs)), "the exact box is still allowed");
   post(w, qs, all(qs, "Yes"));
   assert.deepEqual(await helper(w), [T1]);
@@ -340,7 +341,7 @@ test("test_item_reworded_box_denied", async () => {
     assert.ok(!JSON.stringify(out).includes(T1) && !JSON.stringify(out).includes("updatedInput"), "a fixed reason, and it never fills answers");
     post(w, x as BoxQuestion[], all(x as BoxQuestion[], "Yes"), { call: `bad-${i}` });
   }
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), []);
   // through the whole hook: the deny is printed
   const raw = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "chat-1", cwd: SHOP.path, tool_name: "AskUserQuestion", tool_use_id: "c", tool_input: { questions: bad[0] } });
   const real = Date.now;
@@ -378,7 +379,7 @@ test("test_item_other_chat_or_call_ignored", async () => {
   pre(w, qs, { call: "call-1" });
   post(w, qs, all(qs, "Yes"), { call: "call-9" });
   post(w, qs, all(qs, "Yes"), { sid: "chat-2" });
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), []);
   post(w, qs, all(qs, "Yes"));
   assert.deepEqual(await helper(w), [T1]);
 });
@@ -424,18 +425,61 @@ test("test_item_missing_answer_is_no", async () => {
   assert.deepEqual(await texts(w), []);
 });
 
-test("test_item_dismissed_deleted_next_batch", async () => {
+const statusOf = (w: World): string => computeStatus(w.ctx.paths, w.ctx.controls(), w.clock.now).state;
+/** Only the helper's run, at the clock as it is. */
+const sendNow = async (w: World): Promise<void> => void (await send(w.ctx));
+const withheldReview = (w: World): number => w.server.accepted.filter((e) => e.record.kind === "withheld" && (e.record as RecordV3).source === "review").length;
+
+test("test_item_esc_is_no_after_expiry_with_no_further_save", async () => {
+  const w = await world();
+  await wait(w, [T1]);
+  const qs = offered(await offer(w));
+  pre(w, qs); // drawn; Esc closes it, so no PostToolUse comes
+  assert.equal(statusOf(w), "waiting_review");
+  later(w, BOX_EXPIRY_MS - 1);
+  await sendNow(w);
+  assert.deepEqual(await texts(w), [T1], "within the expiry the box may still be answered");
+  assert.equal(statusOf(w), "waiting_review");
+  later(w, 1);
+  assert.equal(statusOf(w), "active", "the status leaves waiting_review at the expiry, before any run");
+  await sendNow(w);
+  assert.deepEqual(await texts(w), [], "the closed box is a No");
+  assert.equal(withheldReview(w), 1);
+  assert.ok(!w.server.allBodies.includes(T1));
+  // an answer after the expiry counts for nothing
+  post(w, qs, all(qs, "Yes"));
+  assert.deepEqual(await helper(w), []);
+  assert.equal(withheldReview(w), 1, "counted once");
+});
+
+test("test_item_killed_chat_is_no_after_expiry", async () => {
+  for (const drawn of [false, true]) {
+    const w = await world();
+    await wait(w, [T1, T2]);
+    const qs = offered(await offer(w));
+    if (drawn) pre(w, qs);
+    // the chat is killed: no SessionEnd, no other save, only a later run of the helper
+    assert.equal(statusOf(w), "waiting_review", String(drawn));
+    later(w, BOX_EXPIRY_MS);
+    assert.equal(statusOf(w), "active", String(drawn));
+    assert.deepEqual(await helper(w), [], String(drawn));
+    assert.deepEqual(await texts(w), [], String(drawn));
+    const rec = w.server.accepted.find((e) => e.record.kind === "withheld")?.record as (RecordV3 & { count?: number }) | undefined;
+    assert.equal(rec?.source, "review", String(drawn));
+    assert.ok(!w.server.allBodies.includes(T1) && !w.server.allBodies.includes(T2), String(drawn));
+  }
+});
+
+test("test_item_dismissed_then_next_batch_opens", async () => {
   const w = await world();
   await wait(w, [T1]);
   pre(w, await offer(w)); // drawn, and no answer comes
   assert.deepEqual(await helper(w), []);
-  assert.deepEqual(await texts(w), [T1]);
+  assert.deepEqual(await texts(w), [], "past the expiry the dismissed box is a No");
   await wait(w, [T2]);
   next(w);
   assert.deepEqual(asked(await offer(w, "chat-2")), [Q(T2)]);
-  assert.deepEqual(await helper(w), []);
-  assert.deepEqual(await texts(w), [T2], "the dismissed box is over: a No");
-  assert.ok(w.server.accepted.some((e) => e.record.kind === "withheld" && (e.record as RecordV3).source === "review"));
+  assert.equal(withheldReview(w), 1);
 });
 
 test("test_item_never_drawn_is_no_once_a_newer_box_opens", async () => {
@@ -449,7 +493,7 @@ test("test_item_never_drawn_is_no_once_a_newer_box_opens", async () => {
   // the old box does not count any more
   pre(w, old);
   post(w, old, all(old, "Yes"));
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), [], "the newer box is still open");
   assert.deepEqual(await texts(w), [T2]);
 });
 test("test_item_yes_sends_only_that_text", async () => {
@@ -655,11 +699,11 @@ test("a box with a field Owl did not offer is denied, and its answer does not co
     post(w, qs as BoxQuestion[], { [q.question]: "Yes" }, { call: name, ...(input ? { input } : {}) });
     assert.equal(batchFiles(w).length, 1, `${name}: not noted as shown or answered`);
   }
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), []);
   // shown as offered, but what was answered has more in it
   pre(w, [q]);
   post(w, [{ ...q, options: q.options.map((o) => ({ ...o, preview: claim })) }], { [q.question]: "Yes" });
-  assert.deepEqual(await helper(w), []);
+  assert.deepEqual(await helper(w, 0), []);
   post(w, [q], { [q.question]: "Yes" });
   assert.deepEqual(await helper(w), [T1]);
 });

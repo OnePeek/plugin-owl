@@ -12,6 +12,13 @@ import { chatAllowed, sessionDir } from "./session.js";
 /** A batch is over when its chat ended (its items count as No), or when the next save opens one. */
 export const chatEnded = (box: Box, chat: string): boolean => existsSync(box.path(`${chat}/ended`));
 
+/**
+ * A box not answered this long after its save counts as No ("Box closed = No"): closed with Esc, or its chat killed with no
+ * SessionEnd. The next hook or helper run then counts its items as No, with no further save needed.
+ */
+export const BOX_EXPIRY_MS = 5 * 60_000;
+const expired = (b: { at: number }, now: number): boolean => now - b.at >= BOX_EXPIRY_MS;
+
 /** Why a batch counts: all of it must still hold when the box is drawn, when it is answered and when the answer is applied. */
 export interface Ground {
   installId: string;
@@ -59,15 +66,15 @@ export function lastBatch(box: Box): { busy: boolean; undrawn: string[] } {
 }
 
 /** The items of the open batch that may still be answered: the helper counts every other flagged item as a No. */
-export function openItems(box: Box): string[] {
+export function openItems(box: Box, now: number): string[] {
   const b = box.read<Batch>(OPEN);
-  return b && !chatEnded(box, b.chat) ? b.items : [];
+  return b && !chatEnded(box, b.chat) && !expired(b, now) ? b.items : [];
 }
 
-/** A review box is offered and not answered yet (status `waiting_review`). */
-export function reviewWaits(box: Box): boolean {
+/** A review box is offered and not answered yet, nor closed or left past its expiry (status `waiting_review`). */
+export function reviewWaits(box: Box, now: number): boolean {
   const b = box.read<Batch>(OPEN);
-  return b !== undefined && !chatEnded(box, b.chat) && !existsSync(box.path(answeredRel(b)));
+  return b !== undefined && !chatEnded(box, b.chat) && !expired(b, now) && !existsSync(box.path(answeredRel(b)));
 }
 
 /** Ends the last batch. With items, opens the next one in this chat. */
@@ -86,7 +93,7 @@ export const endBatch = (box: Box): void => removeDir(itemsDir(box.paths.root));
 /** The batch this chat may still answer. */
 function live(box: Box, sessionId: string, now: number): Batch | undefined {
   const b = box.read<Batch>(OPEN);
-  if (!b || b.chat !== sessionDir(box, sessionId) || now < b.at || chatEnded(box, b.chat)) return undefined;
+  if (!b || b.chat !== sessionDir(box, sessionId) || now < b.at || expired(b, now) || chatEnded(box, b.chat)) return undefined;
   return holds(box, b) && chatAllowed(box, sessionId) && !existsSync(box.path(answeredRel(b))) ? b : undefined;
 }
 

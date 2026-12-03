@@ -14,7 +14,7 @@ import { makeEnv, type Env } from "../helpers/env.js";
 import { writeState } from "../helpers/state.js";
 
 const MIN = 60_000;
-const status = (e: Env) => computeStatus(e.ctx.paths, e.ctx.controls());
+const status = (e: Env) => computeStatus(e.ctx.paths, e.ctx.controls(), e.clock.now);
 const setControls = (e: Env, f: (c: ReturnType<Env["ctx"]["controls"]>) => void): void => {
   const c = e.ctx.controls();
   f(c);

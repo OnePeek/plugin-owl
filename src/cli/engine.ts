@@ -17,7 +17,7 @@ import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 import { join } from "node:path";
-import { answeredBatch, endBatch, holds, openItems } from "../ask/items.js";
+import { answeredBatch, BOX_EXPIRY_MS, endBatch, holds, openItems } from "../ask/items.js";
 import { learnNames, readBlocklist } from "../clean/learned.js";
 import { NO_V3_NAMES } from "../clean/v3.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
@@ -41,8 +41,6 @@ const MAX_BACKOFF_MS = 15 * 60_000;
 export const OPEN_CHAT_MS = 60 * 60_000;
 /** One retrying sender at a time; a mark older than this was left by one that died. */
 const RETRIER_STALE_MS = 20 * 60_000;
-/** A flagged item is offered right after its save: until then the helper does not count it as a No. */
-const OFFER_SLACK_MS = 5 * 60_000;
 
 function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv = "unknown"): BuildMeta {
   return { env: ctx.vault().install?.env === "local" || ctx.vault().install?.env === "preprod" ? (ctx.vault().install?.env as "local" | "preprod") : "prod", tool: ctx.tool, install_id: ctx.vault().install!.install_id, seq, prev_hash: prev, created_at_device: createdIso, key_store: keyStore, plugin_version: ctx.info.pluginVersion, plugin_build_sha256: ctx.buildSha256(), rules_sha256: rulesSha256(), tool_version: tv.slice(0, 32) };
@@ -582,7 +580,7 @@ function stepsWorked(ctx: Ctx): void {
 export async function reportStatus(ctx: Ctx): Promise<boolean> {
   const now = ctx.now();
   const c = ctx.controls();
-  const report = computeStatus(ctx.paths, c);
+  const report = computeStatus(ctx.paths, c, now);
   if (!reportDue(ctx.paths, c, now, report)) return false;
   const v = ctx.vault();
   const signer = ctx.signer();
@@ -806,7 +804,7 @@ export async function deleteForDisconnect(paths: Paths): Promise<void> {
 /**
  * The person's answers in the review box, once, under the file lock (decision 621): a Yes is sent with `asked: true`, a No
  * is one content-free `withheld` record. If anything the box was made under has changed, the answers are dropped and the
- * items count as No. Flagged items whose box is over (never drawn, dismissed, its chat ended, or a newer box) count as No.
+ * items count as No. Flagged items whose box is over (never drawn, closed with Esc or left unanswered past BOX_EXPIRY_MS, its chat ended, or a newer box) count as No.
  * A busy list leaves it all for the next run.
  */
 export async function applyAnswers(ctx: Ctx): Promise<void> {
@@ -830,10 +828,10 @@ export async function applyAnswers(ctx: Ctx): Promise<void> {
     }
     endBatch(box);
   }
-  const open = openItems(box);
   const now = ctx.now();
+  const open = openItems(box, now);
   try {
-    await ctx.drafts.expire(box.who, (w) => !open.includes(w.id) && now - w.createdAt >= OFFER_SLACK_MS, now);
+    await ctx.drafts.expire(box.who, (w) => !open.includes(w.id) && now - w.createdAt >= BOX_EXPIRY_MS, now);
   } catch {
     // the next run
   }
