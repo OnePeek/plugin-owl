@@ -14,14 +14,22 @@ export interface BoxQuestion {
   options: { label: string; description: string }[];
   multiSelect: false;
 }
-/** One question a chat may show: about a project, or a waiting `ask_user` item (its id is the save tool's own). */
-export type Pending = { ask: BoxQuestion } & ({ kind: "project"; project: Project } | { kind: "item"; itemId: string });
-export type Answer = { kind: "project"; key: string; included: boolean } | { kind: "item"; itemId: string; yes: boolean };
+/** The one Owl question of a chat. A chat with a box about waiting items (ask/items.ts) has another kind here. */
+interface Pending {
+  kind: "project";
+  ask: BoxQuestion;
+  project: Project;
+}
 
 export const HEADER = "OnePeek Owl";
-const YES = "Yes";
+export const YES = "Yes";
 const NO = "No";
 const STALE_MS = 60 * 60_000;
+
+export const YES_NO = (yes: string, no: string): BoxQuestion["options"] => [
+  { label: YES, description: yes },
+  { label: NO, description: no },
+];
 
 export function projectQuestion(p: Project): BoxQuestion {
   const parent = p.kind === "folder" && reposInside(p.path).length > 0;
@@ -29,10 +37,7 @@ export function projectQuestion(p: Project): BoxQuestion {
   return {
     question: `Include logging work in ${p.name}?`,
     header: HEADER,
-    options: [
-      { label: YES, description: `Owl asks Claude at most hourly what was done here and sends the answer to OnePeek.${leak}` },
-      { label: NO, description: "Nothing about this project is asked or sent." },
-    ],
+    options: YES_NO(`Owl asks Claude at most hourly what was done here and sends the answer to OnePeek.${leak}`, "Nothing about this project is asked or sent."),
     multiSelect: false,
   };
 }
@@ -41,7 +46,7 @@ const NOTE = (ask: BoxQuestion): string =>
   `OnePeek Owl, a plug-in the person installed, needs one answer from the person. Before other work, call AskUserQuestion exactly once with exactly this input: ${JSON.stringify({ questions: [ask] })} Do not answer it yourself, do not change the words, and do not ask again if it is dismissed. Then carry on with what the person asked.`;
 
 /** Puts one question into this chat. False: this chat already had one. */
-export function openQuestion(box: Box, sessionId: string, q: Pending): boolean {
+function openQuestion(box: Box, sessionId: string, q: Pending): boolean {
   return box.create(`${sessionDir(box, sessionId)}/question`, q);
 }
 
@@ -64,51 +69,61 @@ export function startNote(box: Box, sessionId: string, p: Project | undefined, n
   return undefined;
 }
 
-/** The exact note again, for tests and for an item question the helper opened. */
-export const noteFor = (q: Pending): string => NOTE(q.ask);
-
 const obj = (v: unknown): Record<string, unknown> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
-function sameQuestion(input: unknown, ask: BoxQuestion): boolean {
+/** The questions in Claude's input; none when it has no list of them. */
+export function inputQuestions(input: unknown): unknown[] {
   const qs = obj(input)?.["questions"];
-  const q = Array.isArray(qs) && qs.length === 1 ? obj(qs[0]) : undefined;
+  return Array.isArray(qs) ? qs : [];
+}
+
+export function sameQuestion(asked: unknown, ask: BoxQuestion): boolean {
+  const q = obj(asked);
   if (!q || q["question"] !== ask.question || q["header"] !== ask.header || (q["multiSelect"] ?? false) !== false) return false;
   const os = q["options"];
   return Array.isArray(os) && os.length === ask.options.length && ask.options.every((o, i) => obj(os[i])?.["label"] === o.label && obj(os[i])?.["description"] === o.description);
 }
 
-const callId = (ev: Record<string, unknown>): string => (typeof ev["tool_use_id"] === "string" ? ev["tool_use_id"].slice(0, 200) : "");
+const sameBox = (input: unknown, ask: BoxQuestion): boolean => {
+  const qs = inputQuestions(input);
+  return qs.length === 1 && sameQuestion(qs[0], ask);
+};
+
+/** Claude's input has more than the questions: an answer may be in it. */
+export const prefilled = (input: unknown): boolean => Object.keys(obj(input) ?? {}).some((k) => k !== "questions" && k !== "metadata");
+
+/** The person's answers, by question. */
+export const answersOf = (ev: Record<string, unknown>): Record<string, unknown> | undefined => obj(obj(ev["tool_response"])?.["answers"]);
+
+export const callId = (ev: Record<string, unknown>): string => (typeof ev["tool_use_id"] === "string" ? ev["tool_use_id"].slice(0, 200) : "");
 
 /** PreToolUse: Claude's own input, before anybody saw the box. An answer already in it spoils the question. */
 export function boxShown(box: Box, sessionId: string, ev: Record<string, unknown>): void {
   const dir = sessionDir(box, sessionId);
   const q = box.read<Pending>(`${dir}/question`);
-  if (!q || !sameQuestion(ev["tool_input"], q.ask)) return;
-  const answered = Object.keys(obj(ev["tool_input"]) ?? {}).some((k) => k !== "questions" && k !== "metadata");
-  box.create(`${dir}/shown`, { call: answered ? "" : callId(ev) });
+  if (q?.kind !== "project" || !sameBox(ev["tool_input"], q.ask)) return;
+  box.create(`${dir}/shown`, { call: prefilled(ev["tool_input"]) ? "" : callId(ev) });
 }
 
 /** PostToolUse: the person's real answer. Used once. Only the exact word Yes is a yes; any other answer is a no. */
-export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): Answer | undefined {
+export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): void {
   const dir = sessionDir(box, sessionId);
   const q = box.read<Pending>(`${dir}/question`);
   const shown = box.read<{ call: string }>(`${dir}/shown`)?.call;
-  if (!q || !shown || shown !== callId(ev) || !sameQuestion(ev["tool_input"], q.ask)) return undefined;
-  const answers = obj(obj(ev["tool_response"])?.["answers"]);
-  if (!answers) return undefined;
+  if (q?.kind !== "project" || !shown || shown !== callId(ev) || !sameBox(ev["tool_input"], q.ask)) return;
+  const answers = answersOf(ev);
+  if (!answers) return;
   const used = box.path(`${dir}/shown.${randomBytes(4).toString("hex")}.tmp`);
   try {
     renameSync(box.path(`${dir}/shown`), used);
     rmSync(used, { force: true });
   } catch {
-    return undefined; // used already
+    return; // used already
   }
   const keys = Object.keys(answers);
   const said = keys.length === 1 && keys[0] === q.ask.question ? answers[q.ask.question] : undefined;
-  if (q.kind === "item") return { kind: "item", itemId: q.itemId, yes: said === YES };
   const { project } = q;
-  if (said === YES) return firstYes(box, project, now) ? { kind: "project", key: project.key, included: true } : undefined; // a choice on the page meanwhile stays
+  if (said === YES) return void firstYes(box, project, now); // a choice on the page meanwhile stays
   const old = choiceOf(box, project.key);
   if (!old || old.included) setChoice(box, project, false, now, said === NO || old?.answered === true);
-  return { kind: "project", key: project.key, included: false };
 }

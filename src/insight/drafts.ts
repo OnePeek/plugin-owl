@@ -4,14 +4,14 @@
 import { createHash, hkdfSync, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { ASK_EVERY_MS } from "../ask/items.js";
 import { screenV3, type V3Names } from "../clean/v3.js";
 import { withLock } from "../cli/lock.js";
 import { open, seal } from "../keystore/crypto.js";
 import { writeJsonPrivate } from "../state/store.js";
-import { sameOwner, type Owner, type ReadyDraft, type WaitingItem } from "./types.js";
+import { sameOwner, type Answered, type Owner, type ReadyDraft, type Settled, type WaitingItem } from "./types.js";
 
-/** A waiting item is shown at most every 3 days, for the whole computer. */
-export const ASK_EVERY_MS = 3 * 24 * 3_600_000;
+export { ASK_EVERY_MS };
 export type DeleteReason = "consent_off" | "project_off" | "paused" | "off" | "revoked" | "disconnected" | "other_account";
 export interface Change {
   ready: ReadyDraft[];
@@ -87,16 +87,23 @@ export class Drafts {
 
   /**
    * The oldest waiting items to show the person now, word for word: at most `max`, and none if any were shown in the last 3
-   * days. Items shown before and not answered are deleted: no answer is no.
+   * days. `settle`, under the lock: null when nothing may be offered now; `undrawn`, of the items marked before, those the
+   * person never saw: they go to the end. The other marked ones are deleted: no answer is no. `last` puts the batch in place
+   * with the marks; a no from it leaves everything as it was.
    */
-  async claimWaiting(owner: Owner, now: number, max: number, allowed: (projectId: string) => boolean): Promise<WaitingItem[]> {
+  async claimWaiting(owner: Owner, now: number, max: number, allowed: (projectId: string, item: WaitingItem) => boolean, settle: () => Promise<Settled | null> = async () => ({ undrawn: [], last: () => true })): Promise<WaitingItem[]> {
     if (!this.hasFile()) return [];
-    const shown = await this.change(owner, (c) => {
+    const shown = await this.change(owner, async (c, _others, onCommit) => {
       const last = this.lastShown(now);
       if (last !== undefined && last > now) writeJsonPrivate(this.shownFile, { at: now }); // the clock was wrong: wait 3 days from here
       if (last !== undefined && now - last < ASK_EVERY_MS) return [];
-      c.waiting = c.waiting.filter((w) => w.shownAt === undefined);
-      const show = c.waiting.filter((w) => allowed(w.projectId)).slice(0, max);
+      const settled = await settle();
+      if (!settled) return [];
+      const again = c.waiting.filter((w) => w.shownAt !== undefined && settled.undrawn.includes(w.id));
+      for (const w of again) delete w.shownAt;
+      c.waiting = [...c.waiting.filter((w) => w.shownAt === undefined && !again.includes(w)), ...again];
+      const show = c.waiting.filter((w) => allowed(w.projectId, w)).slice(0, max);
+      onCommit(() => settled.last(show));
       if (show.length === 0) return [];
       writeJsonPrivate(this.shownFile, { at: now }); // before anyone sees it: a crash here shows too little, never too much
       for (const w of show) w.shownAt = now;
@@ -105,19 +112,22 @@ export class Drafts {
     return shown ?? [];
   }
 
-  /** The person's own answer to an item they were shown. True if it was taken. A yes goes through the filter again. */
-  async answer(owner: Owner, id: string, yes: boolean, now: number, names: V3Names): Promise<boolean> {
-    const taken = await this.change(owner, (c) => {
+  /** The person's own answer to an item they were shown. A yes goes through the filter again. `full`: the item stays and may be offered again. */
+  async answer(owner: Owner, id: string, yes: boolean, now: number, names: V3Names): Promise<Answered> {
+    const taken = await this.change(owner, (c): Answered => {
       const at = c.waiting.findIndex((w) => w.id === id && w.shownAt !== undefined);
-      if (at < 0 || (yes && c.ready.length >= MAX_READY)) return false; // full: the item stays, the yes is not taken
+      if (at < 0) return "gone";
+      if (yes && c.ready.length >= MAX_READY) {
+        delete c.waiting[at]!.shownAt;
+        return "full";
+      }
       const { topic, text, shownAt: _shown, ...asked } = c.waiting.splice(at, 1)[0]!;
-      if (!yes) return true;
-      if (screenV3(text, names) !== null) return false;
+      if (!yes || screenV3(text, names) !== null) return "no";
       // the yes was for this text only, so no skills and no commit ids go with it
       c.ready.push({ ...asked, id: randomUUID(), createdAt: now, items: [{ topic, text, asked: true }], skills: [], commitIds: [] });
-      return true;
+      return "sent";
     });
-    return taken === true;
+    return taken ?? "gone";
   }
 
   /**

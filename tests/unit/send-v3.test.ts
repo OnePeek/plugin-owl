@@ -280,7 +280,7 @@ test("an unreadable last-shown time waits 3 days; a yes stops at 200", async () 
   assert.equal((await show(at)).length, 1);
   await env.ctx.drafts.change(o, (c) => void c.ready.push(...Array.from({ length: MAX_READY }, (_, i) => mk(env, `r${i}`))));
   assert.equal(MAX_READY, 200);
-  assert.equal(await env.ctx.drafts.answer(o, idOf("w"), true, at, NO_V3_NAMES), false);
+  assert.equal(await env.ctx.drafts.answer(o, idOf("w"), true, at, NO_V3_NAMES), "full");
   assert.equal((await env.ctx.drafts.list(o)).length, 200);
 });
 

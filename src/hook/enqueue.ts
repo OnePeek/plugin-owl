@@ -88,8 +88,9 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   }
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
   if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
-    if (adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome)) onAsk(ev, home, canAsk);
-    return undefined;
+    const said = adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome) ? onAsk(ev, home, canAsk) : undefined;
+    if (said?.helper) detach(helperJs, adapter, DRAIN_ENV);
+    return said?.hookSpecificOutput && JSON.stringify({ hookSpecificOutput: said.hookSpecificOutput });
   }
   const hook = adapter.hookInput(ev); // drops every field but these (AIP-J5)
   if (!hook) return undefined;

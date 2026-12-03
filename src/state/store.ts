@@ -97,11 +97,15 @@ function createOnce(file: string, body: string | Buffer): boolean {
   }
 }
 
-/** Deletes every open token, and voids one that is being made right now (its epoch is over). */
+/** The batch of waiting items the person is asked about (ask/items.ts). */
+export const itemsDir = (root: string): string => join(askDir(root), "items");
+
+/** Deletes every open token and the open batch of items, and voids one that is being made right now (its epoch is over). */
 export function dropOpen(root: string): void {
   if (!existsSync(askDir(root))) return; // nothing is made before sign-in
   writeJsonPrivate(epochFile(root), randomBytes(8).toString("hex"));
   removeDir(tokenDir(root));
+  removeDir(itemsDir(root));
 }
 
 export const epoch = (root: string): string => readJson<string>(epochFile(root), "");

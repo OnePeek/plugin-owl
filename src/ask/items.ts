@@ -1,0 +1,141 @@
+// The box about waiting items (decision 516). The save tool opens one batch; before the box is drawn the hook compares Claude's
+// input with the batch, after it the hook takes the person's answer; the helper applies it. These files hold item ids and keyed
+// hashes, never an item's text: their key is an ordinary file, so the hook needs no key store.
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { answersOf, callId, HEADER, inputQuestions, prefilled, sameQuestion, YES, YES_NO, type BoxQuestion } from "../project/question.js";
+import { choiceOf, projectAllowed, yesOf } from "../project/choices.js";
+import { epoch, itemsDir, type Box } from "../state/store.js";
+import { removeDir } from "../state/remove.js";
+import { chatAllowed, sessionDir } from "./session.js";
+
+/** At most one batch every 3 days for the whole computer; a batch is over when the next may come. */
+export const ASK_EVERY_MS = 3 * 24 * 3_600_000;
+
+/** Why a batch counts: all of it must still hold when the box is drawn, when it is answered and when the answer is applied. */
+export interface Ground {
+  installId: string;
+  accountId: string;
+  consentVersion: string;
+  /** The project's key and the Yes to it. */
+  key: string;
+  yes: string;
+  epoch: string;
+}
+interface Batch extends Ground {
+  id: string;
+  /** The chat's own folder name: a keyed hash. */
+  chat: string;
+  items: string[];
+  /** One keyed hash for each question, in order. */
+  hashes: string[];
+  at: number;
+}
+
+const OPEN = "items/open";
+const shownRel = (b: Batch): string => `items/shown.${b.id}`;
+const answeredRel = (b: Batch): string => `items/answered.${b.id}`;
+const hashOf = (box: Box, question: string): string => box.name(`item:${question}`);
+
+const OPTIONS = YES_NO("Only this text is sent to OnePeek.", "It is not sent, and it is deleted from this computer.");
+
+/** The text word for word. A text that a box cannot show exactly is never offered (`showable`). */
+export const itemQuestion = (text: string): BoxQuestion => ({ question: `Send this to OnePeek? "${text}"`, header: HEADER, options: OPTIONS, multiSelect: false });
+export const showable = (text: string): boolean => !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text);
+
+/** Everything the batch was made under still holds. */
+export function holds(box: Box, g: Ground): boolean {
+  const { who } = box;
+  if (g.installId !== who.installId || g.accountId !== who.accountId || g.consentVersion !== who.consentVersion || g.epoch !== epoch(box.paths.root)) return false;
+  const c = choiceOf(box, g.key);
+  return c !== undefined && yesOf(c) === g.yes && projectAllowed(box, c);
+}
+
+export const hadQuestion = (box: Box, sessionId: string): boolean => existsSync(box.path(`${sessionDir(box, sessionId)}/question`));
+
+/** The last batch: `busy`, its answer is not applied yet; `undrawn`, its items, if the person never saw the box. */
+export function lastBatch(box: Box): { busy: boolean; undrawn: string[] } {
+  const b = box.read<Batch>(OPEN);
+  if (!b) return { busy: false, undrawn: [] };
+  return { busy: existsSync(box.path(answeredRel(b))), undrawn: existsSync(box.path(shownRel(b))) ? [] : b.items };
+}
+
+/** Ends the last batch. With items, opens the next one: the one Owl question of this chat. False: the chat had one. */
+export function openBatch(box: Box, sessionId: string, ground: Ground, items: { id: string; text: string }[], now: number): boolean {
+  if (items.length > 0 && !box.create(`${sessionDir(box, sessionId)}/question`, { kind: "items" })) return false;
+  endBatch(box);
+  if (items.length === 0) return true;
+  const b: Batch = { ...ground, id: randomUUID(), chat: sessionDir(box, sessionId), items: items.map((i) => i.id), hashes: items.map((i) => hashOf(box, itemQuestion(i.text).question)), at: now };
+  box.write(OPEN, b);
+  if (ground.epoch === epoch(box.paths.root)) return true;
+  endBatch(box); // a pause or an off came in between
+  return false;
+}
+
+export const endBatch = (box: Box): void => removeDir(itemsDir(box.paths.root));
+
+/** The batch this chat may still answer. */
+function live(box: Box, sessionId: string, now: number): Batch | undefined {
+  const b = box.read<Batch>(OPEN);
+  if (!b || b.chat !== sessionDir(box, sessionId) || now < b.at || now - b.at >= ASK_EVERY_MS) return undefined;
+  return holds(box, b) && chatAllowed(box, sessionId) && !existsSync(box.path(answeredRel(b))) ? b : undefined;
+}
+
+const wording = (q: unknown): string | undefined => {
+  const t = q && typeof q === "object" ? (q as Record<string, unknown>)["question"] : undefined;
+  return typeof t === "string" ? t : undefined;
+};
+const isOwl = (q: unknown): boolean => {
+  const h = q && typeof q === "object" ? (q as Record<string, unknown>)["header"] : undefined;
+  return typeof h === "string" && h.trim().toLowerCase() === HEADER.toLowerCase();
+};
+
+/** All questions, in order, unchanged: the wordings, or undefined. */
+function exact(box: Box, b: Batch, input: unknown): string[] | undefined {
+  const qs = inputQuestions(input);
+  if (qs.length !== b.hashes.length) return undefined;
+  const out: string[] = [];
+  for (const [i, q] of qs.entries()) {
+    const text = wording(q);
+    if (text === undefined || hashOf(box, text) !== b.hashes[i] || !sameQuestion(q, { ...itemQuestion(""), question: text })) return undefined;
+    out.push(text);
+  }
+  return out;
+}
+
+/** PreToolUse. `deny`: an Owl box that is not the one offered, or that has an answer in it, so nobody answers wrong text. */
+export function itemsShown(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): "deny" | undefined {
+  const b = live(box, sessionId, now);
+  if (!b) return undefined;
+  const input = ev["tool_input"];
+  if (exact(box, b, input) && !prefilled(input)) {
+    box.create(shownRel(b), { call: callId(ev) });
+    return undefined;
+  }
+  const mine = inputQuestions(input).some((q) => isOwl(q) || b.hashes.includes(hashOf(box, wording(q) ?? "")));
+  return mine ? "deny" : undefined;
+}
+
+/** PostToolUse: the person's real answer, taken once. True: there is one to apply. */
+export function itemsAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): boolean {
+  const b = live(box, sessionId, now);
+  if (!b) return false;
+  const call = box.read<{ call: string }>(shownRel(b))?.call;
+  const asked = exact(box, b, ev["tool_input"]);
+  const answers = answersOf(ev);
+  if (!call || call !== callId(ev) || !asked || !answers) return false;
+  const clear = Object.keys(answers).every((k) => asked.includes(k));
+  return box.create(answeredRel(b), asked.map((q, i) => ({ id: b.items[i]!, yes: clear && answers[q] === YES })) satisfies ItemAnswer[]);
+}
+
+export interface ItemAnswer {
+  id: string;
+  yes: boolean;
+}
+
+/** For the helper: the batch that was answered. */
+export function answeredBatch(box: Box): { ground: Ground; answers: ItemAnswer[] } | undefined {
+  const b = box.read<Batch>(OPEN);
+  const answers = b && box.read<ItemAnswer[]>(answeredRel(b));
+  return answers ? { ground: b, answers } : undefined;
+}

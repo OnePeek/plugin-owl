@@ -198,17 +198,17 @@ test("test_ask_user_waits_three_days: word for word, one claim per 3 days for th
 
   const second = await r.drafts.claimWaiting(OWNER, T0 + 3 * DAY, 4, (p) => p === "project-2");
   assert.deepEqual(second.map((w) => w.text), ["Wrote a clear plan."]);
-  assert.equal(await r.drafts.answer(OWNER, shown[0]!.id, true, T0 + 3 * DAY, NO_V3_NAMES), false, "no answer in 3 days meant no");
+  assert.equal(await r.drafts.answer(OWNER, shown[0]!.id, true, T0 + 3 * DAY, NO_V3_NAMES), "gone", "no answer in 3 days meant no");
 
-  assert.equal(await r.drafts.answer(OWNER, second[0]!.id, true, T0 + 3 * DAY + 5, NO_V3_NAMES), true);
-  assert.equal(await r.drafts.answer(OWNER, second[0]!.id, true, T0 + 3 * DAY + 5, NO_V3_NAMES), false, "one answer only");
+  assert.equal(await r.drafts.answer(OWNER, second[0]!.id, true, T0 + 3 * DAY + 5, NO_V3_NAMES), "sent");
+  assert.equal(await r.drafts.answer(OWNER, second[0]!.id, true, T0 + 3 * DAY + 5, NO_V3_NAMES), "gone", "one answer only");
   const [d, ...more] = await r.drafts.list(OWNER);
   assert.equal(more.length, 0);
   assert.deepEqual([d!.projectId, d!.sessionId, d!.items, d!.skills, d!.commitIds], ["project-2", "session-2", [{ topic: "quality", text: "Wrote a clear plan.", asked: true }], [], []]);
 
   const third = await r.drafts.claimWaiting(OWNER, T0 + 6 * DAY, 4, () => true);
   assert.deepEqual(third.map((w) => w.text), ["Chose one worker."]);
-  assert.equal(await r.drafts.answer(OWNER, third[0]!.id, false, T0 + 6 * DAY, NO_V3_NAMES), true);
+  assert.equal(await r.drafts.answer(OWNER, third[0]!.id, false, T0 + 6 * DAY, NO_V3_NAMES), "no");
   assert.equal((await r.drafts.list(OWNER)).length, 1, "no means deleted");
   assert.deepEqual(await r.drafts.claimWaiting(OWNER, T0 + 9 * DAY, 4, () => true), []);
 });
@@ -219,9 +219,9 @@ test("an item that was not shown cannot be answered, and a yes is filtered again
   await saveInsight(r, answer(A, { items: [doubt("Moved the quiet lantern check.")] }));
   let id = "";
   await r.drafts.change(OWNER, (c) => void (id = c.waiting[0]!.id));
-  assert.equal(await r.drafts.answer(OWNER, id, true, T0, NO_V3_NAMES), false);
+  assert.equal(await r.drafts.answer(OWNER, id, true, T0, NO_V3_NAMES), "gone");
   await r.drafts.claimWaiting(OWNER, T0, 1, () => true);
-  assert.equal(await r.drafts.answer(OWNER, id, true, T0, { ...NO_V3_NAMES, off: ["quiet-lantern"] }), false);
+  assert.equal(await r.drafts.answer(OWNER, id, true, T0, { ...NO_V3_NAMES, off: ["quiet-lantern"] }), "no");
   assert.deepEqual(await r.drafts.list(OWNER), []);
 });
 

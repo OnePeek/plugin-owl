@@ -1,9 +1,12 @@
 // Deleting what waits on this computer (LLD §7): pause, off, project off, a new connect and disconnect. Called after the new
 // choice is written and with the file lock held.
 import { join } from "node:path";
-import { allChoices } from "../project/choices.js";
+import { answeredBatch, endBatch, holds } from "../ask/items.js";
+import { learnNames, readBlocklist } from "../clean/learned.js";
+import { allChoices, choiceOf, offNames } from "../project/choices.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
+import { isOff } from "../state/off.js";
 import { Box, boundTo, readState, wipeAsk } from "../state/store.js";
 import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
@@ -69,4 +72,28 @@ export async function deleteForDisconnect(paths: Paths): Promise<void> {
   if (who) await new Drafts(dir, () => Promise.reject(new Error("no key"))).deleteAll(who, "disconnected");
   wipeAsk(paths);
   removeDir(dir);
+}
+
+/**
+ * The person's answers about waiting items, once each, under the file lock. If anything the box was made under has changed
+ * they are dropped: the items are not sent and go with the next batch. A busy list leaves them for the next run.
+ */
+export async function applyAnswers(ctx: Ctx): Promise<void> {
+  const box = Box.open(ctx.paths);
+  const done = box && answeredBatch(box);
+  if (!box || !done || box.who.installId !== ctx.vault().install?.install_id) return;
+  const { ground, answers } = done;
+  const paused = isOff(ctx.paths) || readState(ctx.paths.stateFile).global !== "on" || ctx.controls().server_state === "paused";
+  const good = (): boolean => !paused && holds(box, ground);
+  const c = choiceOf(box, ground.key);
+  const off = offNames(box); // unknown: a left-out name could slip through, so nothing goes
+  if (c && off && good()) {
+    const names = { ...(await learnNames(c.path, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off };
+    try {
+      for (const a of answers) if (good()) await ctx.drafts.answer(box.who, a.id, a.yes, ctx.now(), names);
+    } catch {
+      return;
+    }
+  }
+  endBatch(box);
 }

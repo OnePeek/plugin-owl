@@ -13,7 +13,7 @@ import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, ye
 import type { DeleteReason } from "../insight/drafts.js";
 import { binding, Box, boundTo, dropOpen, readState, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
-import { deleteLater, purge } from "./waiting.js";
+import { applyAnswers, deleteLater, purge } from "./waiting.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 
@@ -215,6 +215,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   let resynced = false;
   wipeSpool(ctx.spool, true); // a helper of an open 0.1.0 session may have written since this one started
   if (!(await purge(ctx))) return "wait";
+  await applyAnswers(ctx);
   const busy = !(await intake(ctx));
 
   /** Signed here and never on the wire without an answer. Whatever else is signed, the server may hold. */

@@ -2,18 +2,24 @@
 // only after sign-in and never makes one.
 import { join } from "node:path";
 import { learnNames, readBlocklist } from "../clean/learned.js";
-import { NO_V3_NAMES } from "../clean/v3.js";
+import { NO_V3_NAMES, screenV3 } from "../clean/v3.js";
+import { hadQuestion, holds, itemQuestion, lastBatch, openBatch, showable, type Ground } from "../ask/items.js";
+import { chatAllowed } from "../ask/session.js";
 import { peekToken, quiet, takeToken } from "../ask/token.js";
 import { Drafts } from "../insight/drafts.js";
 import type { SaveDeps } from "../insight/save.js";
 import { readMasterKey } from "../keystore/os.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { allChoices, offNames, projectAllowed, yesOf } from "../project/choices.js";
-import { Box } from "../state/store.js";
+import { Box, epoch } from "../state/store.js";
+
+/** Claude Code's box takes at most four questions. */
+const MAX_OFFER = 4;
 
 export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date.now, key: () => Promise<Buffer> = () => readMasterKey(paths.root)): SaveDeps {
-  return {
-    drafts: new Drafts(join(paths.root, "insight"), key),
+  const drafts = new Drafts(join(paths.root, "insight"), key);
+  const deps: SaveDeps = {
+    drafts,
     peekToken: (t, at) => peekToken(t, at, paths),
     takeToken: (t, at) => takeToken(t, at, paths),
     now,
@@ -28,5 +34,38 @@ export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date
       if (!box || !c || !off || !projectAllowed(box, c)) return { allowed: false, names: NO_V3_NAMES };
       return { allowed: true, yes: yesOf(c), names: { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off } };
     },
+    offer: async (ticket) => {
+      const at = epoch(paths.root); // before the checks: a pause or an off after them voids the batch
+      const time = now();
+      const who = { installId: ticket.installId, accountId: ticket.accountId };
+      let names = NO_V3_NAMES;
+      let yes: string | undefined;
+      const seen = new Set<string>();
+      const show = await drafts.claimWaiting(
+        who,
+        time,
+        MAX_OFFER,
+        (projectId, w) => {
+          if (projectId !== ticket.projectId || w.yes !== yes || seen.has(w.text) || !showable(w.text) || screenV3(w.text, names) !== null) return false;
+          seen.add(w.text);
+          return true;
+        },
+        async () => {
+          const p = await deps.project(ticket.projectId);
+          const box = quiet(paths) ? undefined : Box.open(paths);
+          const c = box && allChoices(box).find((x) => x.ref === ticket.projectId);
+          if (!box || !c || !p.allowed || p.yes === undefined) return null;
+          const ground: Ground = { ...who, consentVersion: ticket.consentVersion ?? "", key: c.key, yes: p.yes, epoch: at };
+          const free = (): boolean => !quiet(paths) && holds(box, ground) && chatAllowed(box, ticket.sessionId) && !hadQuestion(box, ticket.sessionId);
+          const { busy, undrawn } = lastBatch(box);
+          if (busy || !free()) return null;
+          names = { ...p.names, off: [...p.names.off, ...(ticket.offNames ?? [])] };
+          yes = p.yes;
+          return { undrawn, last: (items) => free() && openBatch(box, ticket.sessionId, ground, items, time) };
+        },
+      );
+      return show.map((w) => itemQuestion(w.text));
+    },
   };
+  return deps;
 }

@@ -27,7 +27,7 @@ export interface Added {
 }
 
 /** Signed in with a yes to insights, in an included git project: the hook then does all its work. Returns the project folder. */
-function signIn(home: string): string {
+export function signIn(home: string): string {
   const cwd = join(realpathSync(home), "shop");
   mkdirSync(cwd);
   execFileSync("git", ["init", "-q", cwd], { env: { PATH: process.env["PATH"] ?? "", HOME: home } });
@@ -39,12 +39,13 @@ function signIn(home: string): string {
   return cwd;
 }
 
-/** `preload(i)`: Node arguments put before the hook on run `i`. `pauseMs`: lets a helper the hook started end first. */
-export function addedByHook(event: string, opts: { signedIn?: boolean; pauseMs?: number; preload?: (i: number) => string[] } = {}): Added {
+/** `preload(i)`: Node arguments put before the hook on run `i`. `pauseMs`: lets a helper the hook started end first. `before`: makes each run's own
+ * state, untimed, and gives the fields its event has; `after` checks it. */
+export function addedByHook(event: string, opts: { signedIn?: boolean; pauseMs?: number; preload?: (i: number) => string[]; script?: string; before?: (home: string) => Record<string, unknown>; after?: (home: string) => void } = {}): Added {
   const home = mkdtempSync(join(tmpdir(), "owl-lat-"));
   const cwd = opts.signedIn ? signIn(home) : "/work/shop";
-  const script = join(repoRoot(), "dist", "src", "hook", "enqueue.js");
-  const env = { PATH: process.env["PATH"] ?? "", HOME: home };
+  const script = opts.script ?? join(repoRoot(), "dist", "src", "hook", "enqueue.js");
+  const env = { PATH: process.env["PATH"] ?? "", HOME: home, ...(opts.before ? { CLAUDE_CODE_ENTRYPOINT: "cli" } : {}) }; // a box event counts only with a person there
   const time = (args: string[], input: string): number => {
     const t = process.hrtime.bigint();
     const r = spawnSync(process.execPath, args, { input, env, stdio: ["pipe", "ignore", "ignore"], timeout: 10_000 });
@@ -53,8 +54,10 @@ export function addedByHook(event: string, opts: { signedIn?: boolean; pauseMs?:
   };
   const empty = (): number => time(["-e", ""], "");
   const hook = (i: number): number => {
-    const ms = time([...(opts.preload?.(i) ?? []), script], JSON.stringify({ hook_event_name: event, session_id: `lat-${i % 5}`, cwd, stop_hook_active: false, transcript_path: "/x/y.jsonl" }));
+    const more = opts.before?.(home) ?? {};
+    const ms = time([...(opts.preload?.(i) ?? []), script], JSON.stringify({ hook_event_name: event, session_id: `lat-${i % 5}`, cwd, stop_hook_active: false, transcript_path: "/x/y.jsonl", ...more }));
     if (opts.pauseMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, opts.pauseMs);
+    opts.after?.(home);
     return ms;
   };
   for (let i = 0; i < 5; i++) hook(1); // warm up

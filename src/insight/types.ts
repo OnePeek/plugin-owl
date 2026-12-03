@@ -68,3 +68,9 @@ export interface WaitingItem extends Asked {
   /** When the person was shown it. */
   shownAt?: number;
 }
+/** What became of the person's answer. `no` is also a yes the filter refused; `gone`: no such item was shown. */
+export type Answered = "sent" | "no" | "full" | "gone";
+export interface Settled {
+  undrawn: string[];
+  last: (show: WaitingItem[]) => boolean;
+}

@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { screenV3, type V3Names } from "../clean/v3.js";
 import { MAX_READY, MAX_WAITING, type Drafts } from "./drafts.js";
 import { readForm } from "./form.js";
-import { sameOwner, type Owner, type TakeToken } from "./types.js";
+import type { BoxQuestion } from "../project/question.js";
+import { sameOwner, type AskTicket, type Owner, type TakeToken } from "./types.js";
 
 export interface SaveDeps {
   drafts: Drafts;
@@ -16,8 +17,10 @@ export interface SaveDeps {
   owner: () => Promise<Owner | null>;
   /** Is the project included right now, the names that must not appear, and which Yes it is. */
   project: (projectId: string) => Promise<{ allowed: boolean; names: V3Names; yes?: string }>;
+  /** After a good save: the box about waiting items of the ticket's project and chat, or none. */
+  offer?: (ticket: AskTicket) => Promise<BoxQuestion[]>;
 }
-export type SaveResult = { ok: true; saved: number; waiting: number; left_out: number } | { ok: false; why: "form" | "token" | "full" | "busy"; problem?: string };
+export type SaveResult = { ok: true; saved: number; waiting: number; left_out: number; offer?: BoxQuestion[] } | { ok: false; why: "form" | "token" | "full" | "busy"; problem?: string };
 
 const NO_TOKEN: SaveResult = { ok: false, why: "token" };
 
@@ -25,6 +28,7 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
   const read = readForm(args);
   if (!read.ok) return { ok: false, why: "form", problem: read.problem };
   const { form } = read;
+  let answered: AskTicket | undefined;
   // the token is used only at the very end, when the draft is ready to be put in place: a refusal before that keeps it
   try {
     const first = await d.owner();
@@ -54,10 +58,21 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
       for (const { topic, text } of doubtful) c.waiting.push({ id: randomUUID(), ...about, topic, text });
       onCommit(() => d.takeToken(form.token, now) !== null);
+      answered = ticket;
       return { ok: true, saved: sure.length, waiting: doubtful.length, left_out };
     });
-    return saved ?? NO_TOKEN;
+    return saved?.ok && answered ? await withOffer(d, saved, answered) : (saved ?? NO_TOKEN);
   } catch {
     return { ok: false, why: "busy" };
+  }
+}
+
+/** The answer is saved already: whatever goes wrong here leaves it as it is. */
+async function withOffer(d: SaveDeps, saved: SaveResult & { ok: true }, ticket: AskTicket): Promise<SaveResult> {
+  try {
+    const offer = (await d.offer?.(ticket)) ?? [];
+    return offer.length > 0 ? { ...saved, offer } : saved;
+  } catch {
+    return saved;
   }
 }
