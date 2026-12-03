@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readdirSync, rmSync, truncateSync } from "node:f
 import { basename, join } from "node:path";
 import type { Paths } from "../paths.js";
 import { Box, modeOf, projectKey, readState, REST, saveOrder, tokenDir, type Mode, type State } from "../state/store.js";
-import { defaultLabel } from "./label.js";
+import { checkLabel, defaultLabel } from "./label.js";
 import { ancestors, folderKey, placesOf, plainName, projectOf, type Project } from "./key.js";
 
 export interface Choice extends Project {
@@ -247,7 +247,8 @@ export const shownLabel = (c: Pick<Choice, "label" | "name" | "path">): string =
 /** Renames an included project (`/onepeek-projects`). False: no such included project, or the name fails the label rules. */
 export function renameChoice(box: Box, key: string, label: string, now: number): boolean {
   const old = choiceOf(box, key);
-  if (!old?.included) return false;
-  box.write(rel(box, key), { ...old, label, label_set_at: now } satisfies Choice);
+  const ok = checkLabel(label);
+  if (!old?.included || !ok) return false;
+  box.write(rel(box, key), { ...old, label: ok, label_set_at: now } satisfies Choice);
   return true;
 }

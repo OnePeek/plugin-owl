@@ -9,7 +9,7 @@ import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats }
 import { quiet } from "../ask/token.js";
 import { choiceOf, folderOff, projectAllowed, setChoice, endYes, yesMayStand } from "../project/choices.js";
 import { placesOf, projectOf, treeOf, type Project } from "../project/key.js";
-import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, isYes, type BoxQuestion } from "../project/question.js";
+import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, isYes, type BoxQuestion, type Note } from "../project/question.js";
 import type { Paths } from "../paths.js";
 import { envOff, flagOff } from "../state/off.js";
 import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from "../state/store.js";
@@ -91,7 +91,7 @@ function lostWhileQuiet(box: Box, sid: string, ev: Record<string, unknown>, what
 /** A No in a box that does not count: the project this chat was asked about, unless it is off by a choice already. */
 function unheard(box: Box, sid: string): HookOut | undefined {
   const q = box.read<{ kind: string; project: Project }>(`${sessionDir(box, sid)}/question`);
-  if (q?.kind !== "project") return told("project", UNKNOWN_YES);
+  if (q?.kind !== "project" && q?.kind !== "name") return told("project", UNKNOWN_YES);
   if (choiceOf(box, q.project.key)?.included === false) return undefined;
   return told("project", yesMayStand(box, q.project.key) ? "Only the first box in a chat counts, so your earlier Yes still counts. To turn this project off, untick it with /onepeek-projects." : "This project is off, because there is no Yes to it. To choose on a page, run /onepeek-projects.");
 }
@@ -128,14 +128,14 @@ function answered(box: Box, sid: string, ev: Record<string, unknown>, now: numbe
   const no = noOverYes(box, sid, ev);
   const old = no && choiceOf(box, no.project.key);
   let failed = false;
-  let line: string | undefined;
+  let note: Note | undefined;
   try {
-    line = boxAnswered(box, sid, ev, now);
+    note = boxAnswered(box, sid, ev, now);
   } catch (e) {
     if (!no) throw e;
     failed = true;
   }
-  if (!no) return line ? { systemMessage: line } : undefined;
+  if (!no) return note?.context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note.context } } : note?.line ? { systemMessage: note.line } : undefined;
   const { project } = no;
   const stands = (): boolean => yesMayStand(box, project.key) && choiceOf(box, project.key)?.rev === old?.rev; // a newer choice is not this Yes
   if (!failed && !stands()) return undefined;
