@@ -52,8 +52,13 @@ export async function deleteStopped(ctx: Ctx, cwd?: string): Promise<boolean> {
   const own = projectOf(cwd)?.key;
   // the folder's own project, and every project in the folder
   const hit = allChoices(box).filter((c) => c.key === own || ancestors(c.path).some((p) => places.includes(p)));
-  for (const c of hit) deleteLater(ctx, who, "project_off", c.ref);
-  forgetWork(ctx, new Set(hit.map((c) => c.ref)));
+  return deleteProjects(ctx, who, hit);
+}
+
+/** The waiting work of these projects. False: it could not all be deleted now. */
+export async function deleteProjects(ctx: Ctx, who: Owner, off: { ref: string }[]): Promise<boolean> {
+  for (const c of off) deleteLater(ctx, who, "project_off", c.ref);
+  if (off.length > 0) forgetWork(ctx, new Set(off.map((c) => c.ref)));
   return purge(ctx);
 }
 

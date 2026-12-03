@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
 import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, neverConnected, keyStoreMessage, notConnected, resultLine, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
 import { withLock } from "./lock.js";
+import { projects } from "./projects.js";
 import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { hasOldFiles } from "../state/old.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
@@ -78,6 +79,8 @@ export async function runCommand(ctx: Ctx, argv: string[], out: Out, cwd: string
       return (await changeMode(ctx, out, "on", a.here ? cwd : undefined)) ? 0 : 1;
     case "off":
       return (await changeMode(ctx, out, "off", a.here ? cwd : undefined)) ? 0 : 1;
+    case "projects":
+      return (await projects(ctx, out, cwd)) ? 0 : 1;
     case "verify":
       return verify(ctx, out) ? 0 : 1;
     case "uninstall":

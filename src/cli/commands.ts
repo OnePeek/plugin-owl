@@ -38,7 +38,7 @@ export function shownEmail(v: unknown): string | undefined {
 }
 const EMAIL_SHAPE = /^[A-Za-z0-9.!#$%&'*+=?^_{|}~-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,63}$/;
 
-export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "verify", "uninstall"] as const;
+export const COMMANDS = ["setup", "connect", "status", "pause", "resume", "off", "on", "projects", "verify", "uninstall"] as const;
 export type CommandName = (typeof COMMANDS)[number];
 
 export interface Out {
@@ -398,7 +398,7 @@ export function resultLine(rs: ConnectResult[]): string {
 export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
 
 /** A command that needs a sign-in, typed before one: says so; makes no key and no file. Returns the exit code. */
-export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" | "verify", paths: Paths, out: Out): number {
+export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" | "projects" | "verify", paths: Paths, out: Out): number {
   if (cmd === "status") {
     out.line("Not connected: run /onepeek-connect.");
     out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : readState(paths.stateFile).global}.`);

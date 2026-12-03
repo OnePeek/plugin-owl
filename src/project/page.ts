@@ -4,7 +4,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { projectOf, reposInside, type Project } from "./key.js";
 import { allChoices, choiceOf, setChoice } from "./choices.js";
-import { Box } from "../state/store.js";
+import { Box, type Binding } from "../state/store.js";
 import { plainName } from "./key.js";
 import type { Paths } from "../paths.js";
 
@@ -13,7 +13,10 @@ const same = (a: string, b: string): boolean => {
   const [x, y] = [Buffer.from(a), Buffer.from(b)]; // bytes: a letter can be more than one
   return x.length === y.length && timingSafeEqual(x, y);
 };
-const doc = (body: string): string => `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>OnePeek Owl projects</title><main><h1>Projects</h1>${body}</main>`;
+const doc = (body: string): string => `<!doctype html><meta charset="utf-8"><meta name="referrer" content="same-origin"><title>OnePeek Owl projects</title><main><h1>Projects</h1>${body}</main>`;
+
+/** The page after the answer. */
+export const done = (text: string): string => doc(`<p>${esc(text)}</p>`);
 
 /** The rows: this project, the repositories inside it, and every project a choice was made for. */
 export function pageRows(box: Box, cwd: string, home?: string): Project[] {
@@ -28,14 +31,19 @@ export class ChoicesPage {
   private used = false;
   /** What each tab was shown: the choice of every row, as its `rev`. */
   private readonly views: (string | undefined)[][] = [];
-  constructor(private readonly paths: Paths, private readonly rows: Project[], private readonly now: () => number = Date.now) {}
+  constructor(private readonly paths: Paths, private readonly rows: Project[], private readonly now: () => number = Date.now, private readonly who?: Binding) {}
+
+  /** Someone else, or another install, is signed in now: these rows are not theirs. */
+  private changed(box: Box): boolean {
+    return this.who !== undefined && (box.who.accountId !== this.who.accountId || box.who.installId !== this.who.installId);
+  }
 
   /** `host`: the request's Host header; only `127.0.0.1` with the listener's own port is answered. */
   handle(req: { method: string; path: string; host: string; body?: string }, ownHost: string): { status: number; html: string; done: boolean } {
     const gone = (status: number): { status: number; html: string; done: boolean } => ({ status, html: doc("<p>This page is no longer open.</p>"), done: false });
     if (req.host !== ownHost || this.used || !same(req.path, `/${this.secret}`)) return gone(404);
     const box = Box.open(this.paths); // again for each request: a disconnect or a consent No closes the page
-    if (!box) return gone(410);
+    if (!box || this.changed(box)) return gone(410);
     if (req.method === "GET") {
       const now = this.rows.map((r) => choiceOf(box, r.key));
       const view = this.views.push(now.map((c) => c?.rev)) - 1;
@@ -52,6 +60,6 @@ export class ChoicesPage {
       if (want && (!view || view[i] !== was?.rev)) return; // chosen since this tab was opened: a No stays
       if (was ? was.included !== want || !was.answered : want) setChoice(box, r, want, this.now());
     });
-    return { status: 200, html: doc("<p>Saved. You can close this page.</p>"), done: true };
+    return { status: 200, html: done("Saved. You can close this page."), done: true };
   }
 }
