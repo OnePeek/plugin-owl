@@ -324,8 +324,8 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     if (key.kind !== "found" || !key.key.equals(ctx.master)) return "stale";
     if (!cb.claim()) return false;
     // nothing made under another install or account may ever be sent under this one; an account we cannot name counts as other
-    const before = ctx.vault().account_email;
-    dropUnsent(ctx.paths, ctx.spool, before !== undefined && before !== email || email === undefined);
+    const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email);
+    dropUnsent(ctx.paths, ctx.spool, other);
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
       refresh_token: tb.refresh_token,
@@ -375,6 +375,21 @@ export function resultLine(rs: ConnectResult[]): string {
 
 export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
 
+/** A command that needs a sign-in, typed before one: says so; makes no key and no file. Returns the exit code. */
+export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" | "verify", paths: Paths, out: Out): number {
+  if (cmd === "status") {
+    out.line("Not connected: run /onepeek-connect.");
+    out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : readState(paths.stateFile).global}.`);
+    return 0;
+  }
+  if (cmd === "verify") {
+    out.line("Not connected: nothing to verify.");
+    return 0;
+  }
+  out.line("Not connected: nothing is recorded or sent, and nothing was changed. Run /onepeek-connect first; to turn everything off before that, set ONEPEEK_WORKLOG=off.");
+  return 1;
+}
+
 export function status(ctx: Ctx, out: Out): void {
   const v = ctx.vault();
   const c = ctx.controls();
@@ -419,7 +434,9 @@ export function verify(ctx: Ctx, out: Out): boolean {
     out.line("Not connected: nothing to verify.");
     return true;
   }
-  const { firstBadLine } = ctx.spool.events();
+  const { events, firstBadLine: unread } = ctx.spool.events();
+  const gone = events.find((e) => e.t === "damaged");
+  const firstBadLine = gone?.t === "damaged" ? gone.line : unread;
   if (firstBadLine !== undefined) {
     out.line(`Spool entry ${firstBadLine + 1} failed to open: the file was edited, removed or reordered.`);
     return false;

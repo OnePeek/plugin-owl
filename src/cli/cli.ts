@@ -7,9 +7,10 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { cleanupPending, COMMANDS, connect, finishCleanup, keyStoreMessage, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
+import { cleanupPending, COMMANDS, connect, finishCleanup, keyStoreMessage, notConnected, resultLine, setMode, status, uninstall, verify, type CommandName, type Leftover, type Out, UNFINISHED } from "./commands.js";
 import { withLock } from "./lock.js";
-import { migrate } from "../state/migrate.js";
+import { migrate, wipeOldFiles } from "../state/migrate.js";
+import { hasOldFiles } from "../state/old.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
 import { adapterFor, shippedTools } from "../adapters/index.js";
@@ -173,23 +174,36 @@ async function main(): Promise<void> {
     return;
   }
   const a = parseArgs(argv);
-  if (!("error" in a) && a.cmd === "setup") {
+  if ("error" in a) {
+    out.line(a.error);
+    process.exitCode = 2;
+    return;
+  }
+  if (a.cmd === "setup") {
     process.exitCode = setupExit(await runSetup(out, tool, a.reset));
     return;
   }
-  if (!("error" in a) && a.cmd === "connect" && !adapterFor(tool ?? DEFAULT_TOOL)?.on) throw new ToolNotShipped(tool);
+  if (a.cmd === "connect" && !adapterFor(tool ?? DEFAULT_TOOL)?.on) throw new ToolNotShipped(tool);
   const at = (t: ToolId): Leftover => ({ tool: t, paths: defaultPaths(t) });
-  if (!("error" in a) && a.cmd === "uninstall") {
+  if (a.cmd === "uninstall") {
     process.exitCode = await disconnect(tool, out, { open: (t) => openCtx({ tool: t }), at, unhook });
     return;
   }
   // said before the key is opened: after a cut-off disconnect there may be none
-  if (!("error" in a) && a.cmd === "status" && existsSync(at(tool ?? DEFAULT_TOOL).paths.removingFile)) {
+  if (a.cmd === "status" && existsSync(at(tool ?? DEFAULT_TOOL).paths.removingFile)) {
     out.line(UNFINISHED);
     return;
   }
+  if (a.cmd !== "connect" && !existsSync(at(tool ?? DEFAULT_TOOL).paths.vaultFile)) {
+    // before sign-in: no key and no file; only what 0.1.0 left here goes
+    const { paths } = at(tool ?? DEFAULT_TOOL);
+    if (!adapterFor(tool ?? DEFAULT_TOOL)) throw new ToolNotShipped(tool);
+    if (hasOldFiles(paths)) await withLock(paths.lockFile, () => wipeOldFiles(paths));
+    process.exitCode = notConnected(a.cmd, paths, out);
+    return;
+  }
   // a disconnect that was cut off is finished first
-  if (!("error" in a) && a.cmd === "connect") await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
+  if (a.cmd === "connect") await finishCleanup(at(tool ?? DEFAULT_TOOL), out);
   const paths = at(tool ?? DEFAULT_TOOL).paths;
   // opened under the lock: of two first commands at once only one makes the key
   const r = await withLock(paths.lockFile, async () => {

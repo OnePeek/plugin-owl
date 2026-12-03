@@ -8,6 +8,7 @@ import { Api } from "../send/http.js";
 import { PATHS } from "../send/contract.js";
 import type { Reason } from "../send/contract.js";
 import type { Head, Receipt } from "../spool/index.js";
+import { wipeSpool } from "../state/migrate.js";
 import { captureAllowed, readState } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
@@ -103,6 +104,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   let token: string | undefined;
   let any = false;
   let resynced = false;
+  wipeSpool(ctx.spool, true); // a helper of an open 0.1.0 session may have written since this one started
 
   /** Void every signed, unsent record of this install (any server answer other than a receipt re-derives them). The question about a lost receipt keeps its bytes: a second question at that seq could not be told from the lost record. */
   const unsignAll = (): void => {
@@ -113,7 +115,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const items = ctx.spool.items();
     const st = readState(ctx.paths.stateFile);
     // 1. signed bytes still unsent after a network error: retried first, unchanged
-    const picked = items.filter((i) => i.state === "signed" && i.installId === installId && i.signed).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
+    const picked = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
     // 2. drafts that are due: signed now, at send time, from the current head
     let head: Head | undefined = picked.length > 0 ? headOf(picked[picked.length - 1]!.signed!) : ctx.spool.head(installId);
@@ -238,7 +240,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         any = true;
         continue;
       }
-      const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed!.record.seq), ...ctx.spool.items().filter((i) => i.state === "stored" && i.installId === installId).map((i) => i.lost!.seq));
+      const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed?.record.seq ?? i.receipt!.seq), ...ctx.spool.items().filter((i) => i.state === "stored" && i.installId === installId).map((i) => i.lost!.seq));
       unsignAll();
       if (!resynced && typeof expected === "number" && expected === lastSent + 1 && picked[0]!.signed!.record.seq !== expected) {
         resynced = true;

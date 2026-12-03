@@ -39,7 +39,9 @@ export type Event =
   | { t: "lost"; id: string; at: number; install_id: string; seq: number; prev_hash: string; record_hash: string }
   /** The server said it holds that record. */
   | { t: "stored"; id: string; at: number }
-  | { t: "dropped"; id: string; at: number; why: string };
+  | { t: "dropped"; id: string; at: number; why: string }
+  /** An entry that could not be opened was here (state/migrate.ts): only its line is known. */
+  | { t: "damaged"; id: string; at: number; line: number };
 
 export type ItemState = "pending" | "discard" | "signed" | "sent" | "held" | "dropped" | "lost" | "stored";
 /** What the draft will become when it is signed: the session record, a `discarded` entry, or a `held` entry. */
@@ -77,7 +79,8 @@ export class Spool {
   append(ev: Event): void {
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const n = this.lines().length;
-    appendFileSync(this.file, seal(this.key, Buffer.from(JSON.stringify(ev)), `spool:${n}`) + "\n", { mode: 0o600 });
+    const half = n > 0 && !readFileSync(this.file, "utf8").endsWith("\n"); // a write that was cut off: never joined to this one
+    appendFileSync(this.file, (half ? "\n" : "") + seal(this.key, Buffer.from(JSON.stringify(ev)), `spool:${n}`) + "\n", { mode: 0o600 });
     chmodSync(this.file, 0o600);
   }
 
@@ -117,7 +120,12 @@ export class Spool {
         m.set(e.id, { id: e.id, state: "lost", intent: "held", created: e.at, eligibleAt: 0, installId: e.install_id, lost: { seq: e.seq, prev_hash: e.prev_hash, record_hash: e.record_hash } });
         continue;
       }
-      const it = m.get(e.id);
+      let it = m.get(e.id);
+      if (!it && e.t === "sent") {
+        // its earlier entries were damaged: the receipt alone still says which record the server holds
+        it = { id: e.id, state: "sent", intent: "session", created: e.at, eligibleAt: 0 };
+        m.set(e.id, it);
+      }
       if (!it) continue;
       if (e.t === "discard") {
         // a discard reaches every draft that is not signed yet (pending, or held by the cleaner)
@@ -138,6 +146,7 @@ export class Spool {
       } else if (e.t === "sent") {
         it.state = "sent";
         it.receipt = e.receipt;
+        it.installId ??= e.receipt.install_id;
       } else if (e.t === "held") {
         it.state = "held";
         it.intent = "held";
@@ -155,7 +164,7 @@ export class Spool {
 
   /** The newest record of this install that the server holds or was sent: the chain head the next record must extend. */
   head(installId: string): Head | undefined {
-    const heads = this.items().filter((i) => i.installId === installId).flatMap((i): Head[] => (i.signed ? [{ seq: i.signed.record.seq, record_hash: i.signed.record_hash }] : i.state === "stored" && i.lost ? [i.lost] : []));
+    const heads = this.items().filter((i) => i.installId === installId).flatMap((i): Head[] => (i.signed ? [{ seq: i.signed.record.seq, record_hash: i.signed.record_hash }] : i.receipt ? [{ seq: i.receipt.seq, record_hash: i.receipt.record_hash }] : i.state === "stored" && i.lost ? [i.lost] : []));
     return heads.sort((a, b) => a.seq - b.seq).pop();
   }
 

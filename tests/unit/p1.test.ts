@@ -15,7 +15,8 @@ import { install } from "../../src/install/index.js";
 import { pathsFor } from "../../src/paths.js";
 import { RULES_INPUTS, rulesSha256 } from "../../src/rules.js";
 import { migrate } from "../../src/state/migrate.js";
-import { writeState } from "../../src/state/store.js";
+import { Spool } from "../../src/spool/index.js";
+import { projectKey, writeState } from "../../src/state/store.js";
 import { addDrafts } from "../helpers/draft.js";
 import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
 import { repoRoot } from "../helpers/paths.js";
@@ -291,4 +292,146 @@ test("test_other_tools_off: only Claude Code can be connected; the others do not
     assert.equal(existsSync(join(home, ".onepeek")), false, tool);
   }
   assert.equal(s.made(), 0);
+});
+
+/** A 0.1.0 record that was signed and not sent, with a half-written line after it (or in place of the line at `at`). */
+async function damaged(at?: number): Promise<Env> {
+  const env = await makeEnv();
+  await env.add("s0");
+  env.clock.now += 11 * MIN;
+  await send(env.ctx);
+  await env.add("s1");
+  env.clock.now += 11 * MIN;
+  env.server.failNext = { status: 0, network: true };
+  await send(env.ctx);
+  asV2(env);
+  await addDrafts(env.ctx, ["old"], { bound: false });
+  const f = env.ctx.paths.spoolFile;
+  const lines = readFileSync(f, "utf8").split("\n").filter(Boolean);
+  if (at === undefined) writeFileSync(f, [...lines, lines[0]!.slice(0, 30)].join("\n"));
+  else writeFileSync(f, lines.map((l, i) => (i === at ? l.slice(0, 30) : l)).join("\n") + "\n");
+  env.clock.now += 11 * MIN;
+  return env;
+}
+
+test("test_damaged_spool_still_wiped: nothing signed before the update is sent again; receipts, sign-in and chain head stay", async () => {
+  const env = await damaged();
+  const id = env.ctx.vault().install!.install_id;
+  const vault = env.ctx.vault();
+  const receipt = env.ctx.spool.items()[0]!.receipt;
+  migrate(env.ctx.paths, env.ctx.spool);
+  assert.deepEqual(env.ctx.spool.items().map((i) => i.state), ["sent", "lost"], "the unsent drafts are gone");
+  assert.deepEqual([env.ctx.vault(), env.ctx.spool.items()[0]!.receipt, env.ctx.spool.head(id)?.seq], [vault, receipt, 1]);
+  const raw = readFileSync(env.ctx.paths.spoolFile, "utf8");
+  migrate(env.ctx.paths, env.ctx.spool);
+  assert.equal(readFileSync(env.ctx.paths.spoolFile, "utf8"), raw, "a second run changes nothing");
+  await send(env.ctx);
+  await env.add("s2");
+  env.clock.now += 11 * MIN;
+  await send(env.ctx);
+  assert.deepEqual(env.server.accepted.map((e) => [e.record.seq, e.record.kind]), [[1, "session"], [2, "held"], [3, "session"]]);
+  const said: string[] = [];
+  assert.equal(verify(env.ctx, { line: (l) => void said.push(l) }), false, "the damage is still reported");
+  assert.match(said[0]!, /failed to open/);
+});
+
+// lines: 0 to 2 the sent record (draft, signed, receipt), 3 and 4 the unsent one (draft, signed), 5 an unsent draft
+for (const at of [0, 1, 2, 3, 4, 5])
+  test(`test_damaged_line_${at}: no old text is sent, and the chain head stays`, async () => {
+    const env = await damaged(at);
+    migrate(env.ctx.paths, env.ctx.spool);
+    const before = env.server.accepted.length;
+    for (let n = 0; n < 2; n++) await send(env.ctx);
+    await env.add("s2");
+    env.clock.now += 11 * MIN;
+    await send(env.ctx);
+    assert.equal(env.ctx.controls().blocked, undefined);
+    assert.deepEqual(env.server.accepted.slice(before).map((e) => e.record.kind), at === 2 || at === 4 ? ["session"] : ["held", "session"]);
+    assert.equal(env.ctx.spool.items().filter((i) => i.receipt).length, at === 2 ? 1 : at === 4 ? 2 : 3);
+  });
+
+test("test_old_signed_never_resent: one written by an open 0.1.0 session after the wipe is not sent either", async () => {
+  const env = await damaged();
+  await send(env.ctx); // no migrate in between
+  assert.deepEqual(env.server.accepted.map((e) => e.record.kind), ["session", "held"]);
+});
+
+test("test_damaged_spool_other_account: the first person's draft goes with a damaged line too", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  const f = env.ctx.paths.spoolFile;
+  writeFileSync(f, readFileSync(f, "utf8") + "half");
+  env.server.accountEmail = "other@example.test";
+  env.server.installId = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  assert.equal(await connectViaLoopback(env, true, true), true);
+  assert.deepEqual(env.ctx.spool.items(), []);
+  assert.ok(!JSON.stringify(env.ctx.spool.events().events).includes("stale prices"));
+});
+
+test("test_half_line_append: an entry added after a half-written line can be read", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  const f = env.ctx.paths.spoolFile;
+  writeFileSync(f, readFileSync(f, "utf8") + "half");
+  await env.add("s2");
+  assert.equal(env.ctx.spool.items().length, 2);
+});
+
+test("test_unnamed_account_choices: an old sign-in without an email does not hand its project choices on", async () => {
+  const env = await makeEnv();
+  const { account_email: _, ...unnamed } = env.ctx.vault();
+  env.ctx.saveVault(unnamed);
+  writeState(env.ctx.paths.stateFile, { global: "on", projects: { abc: "off" }, notice_shown: true });
+  assert.equal(await connectViaLoopback(env, true, true), true);
+  assert.equal(existsSync(env.ctx.paths.stateFile), false);
+});
+
+test("test_commands_before_sign_in: no key, no file, and the person is told", () => {
+  const s = standIns();
+  for (const args of [["status"], ["pause"], ["pause", "--here"], ["off"], ["resume"], ["on"], ["verify"], ["nonsense"]]) {
+    const home = tmp();
+    const r = spawnSync(process.execPath, [CLI, ...args], { env: procEnv(home, s.bin), encoding: "utf8", timeout: 20_000 });
+    assert.deepEqual(readdirSync(home), [], args.join(" "));
+    if (args[0] !== "nonsense") assert.match(r.stdout, /^Not connected/, args.join(" "));
+    assert.equal(r.status, { status: 0, verify: 0, nonsense: 2 }[args[0]!] ?? 1, args.join(" "));
+  }
+  assert.equal(s.made(), 0);
+});
+
+for (const how of ["paused", "off", "flag", "project"] as const)
+  test(`test_old_queue_wiped_while_${how}: the first run wipes, records nothing and sends nothing`, async () => {
+    const s = standIns();
+    const home = tmp();
+    const p = pathsFor(join(home, ".onepeek", "worklog"));
+    mkdirSync(p.queueDir, { recursive: true });
+    writeFileSync(join(p.queueDir, "old.jsonl"), "{}\n");
+    if (how === "flag") writeFileSync(join(p.root, "off"), "");
+    else if (how === "project") {
+      // one project's choice, for the folder in `event`
+      writeState(p.stateFile, { global: "on", projects: { [projectKey("/work/shop")]: "paused" }, notice_shown: true });
+    } else writeState(p.stateFile, { global: how, projects: {}, notice_shown: true });
+    const left = readdirSync(p.root).filter((n) => n !== "queue");
+    assert.equal(spawnSync(process.execPath, [HOOK], { input: event("SessionStart"), env: procEnv(home, s.bin), timeout: 10_000 }).status, 0);
+    for (let n = 0; n < 200 && (existsSync(p.queueDir) || existsSync(p.lockFile)); n++) await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(readdirSync(p.root), left);
+    assert.equal(s.made(), 0);
+  });
+
+test("test_wipe_only_run: a connected, paused install loses its old drafts and sends nothing", async () => {
+  // the real helper with --wipe-only; a due draft of this install stays where it is
+  const s = standIns();
+  const env = await damaged();
+  await env.add("mine");
+  const home = tmp();
+  const root = join(home, ".onepeek", "worklog");
+  cpSync(env.ctx.paths.root, root, { recursive: true });
+  // the test install's key is in a user-only file on Linux rules; the recorded store works on macOS and Linux
+  const p = pathsFor(root);
+  mkdirSync(p.queueDir);
+  const r = spawnSync(process.execPath, [DRAIN, "--wipe-only"], { env: procEnv(home, s.bin), timeout: 20_000 });
+  assert.equal(r.status, 0);
+  assert.equal(existsSync(p.queueDir), false);
+  const items = new Spool(p.spoolFile, env.ctx.master).items();
+  assert.deepEqual(items.map((i) => i.state), ["sent", "lost", "pending"]);
+  assert.deepEqual(JSON.parse(readFileSync(p.controlsFile, "utf8")), env.ctx.controls(), "no send was tried");
 });

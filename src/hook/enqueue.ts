@@ -12,6 +12,7 @@ import { adapterFor } from "../adapters/index.js";
 import { DEFAULT_TOOL, isToolId, type Adapter } from "../adapters/types.js";
 import { isOff } from "../state/off.js";
 import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../state/env.js";
+import { hasOldFiles } from "../state/old.js";
 import { captureAllowed, projectKey, readState } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
@@ -82,12 +83,14 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (!hook) return undefined;
   const { event: name, cwd } = hook;
 
-  if (isOff(home)) return undefined;
-  if (!captureAllowed(readState(home.stateFile), projectKey(cwd))) return undefined;
+  if (isOff(home) || !captureAllowed(readState(home.stateFile), projectKey(cwd))) {
+    if (CLOSING.has(name) && hasOldFiles(home)) detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
+    return undefined;
+  }
   if (disconnected(home, adapter, toolHome)) return undefined;
   const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
-  if (CLOSING.has(name) && (existsSync(home.vaultFile) || existsSync(home.queueDir))) detach(helperJs, adapter, DRAIN_ENV);
+  if (CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) detach(helperJs, adapter, DRAIN_ENV);
   return opened ? JSON.stringify({ systemMessage: OPENED }) : undefined;
 }
 

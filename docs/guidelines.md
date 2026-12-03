@@ -30,7 +30,7 @@ scripts/  build.mjs (tsc + build-info), lint.mjs (CI rules), assemble.mjs (the p
 - Secrets are never written to this repo; test secrets are assembled at run time (`tests/helpers/canary.ts`).
 - A change to anything in `RULES_INPUTS` (`src/rules.ts`) changes the rules hash, which every record carries: the server allow-list must learn it before a release.
 - A change to a shipped file needs a higher version (`npm run check:version`).
-- Before sign-in the only file written is the `asked` marker.
+- Before sign-in the only file written is the `asked` marker; a typed status, pause, resume, on, off or verify makes no key and no file, and says so.
 
 ## 4. Tests
 - Privacy and injection tests gate every merge: hostile fixtures must never put a planted secret on the wire in any encoding.
