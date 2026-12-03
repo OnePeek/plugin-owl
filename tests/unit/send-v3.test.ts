@@ -596,3 +596,178 @@ test("text is put in one form before the filter and the length check: what is se
   const raw = insightContent({ ...d, items: [{ topic: "skill", text: nfd, asked: false }] })!;
   assert.ok(raw.kind === "insights" && raw.items[0]!.text === nfd);
 });
+
+// ---- review round 2
+
+/** Every request with content of a project that is off at that moment is noted. */
+function watchOff(env: Env): { bad: string[] } {
+  const out = { bad: [] as string[] };
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records")) {
+      const off = new Set(choices(env).filter((c) => !c.included).map((c) => c.ref));
+      for (const r of (JSON.parse(i.body!) as { records: { record: RecordV3 }[] }).records) if (r.record.kind === "insights" && off.has(r.record.project_ref!)) out.bad.push(i.body!);
+    }
+    return real(u, i);
+  };
+  return out;
+}
+
+async function settle(env: Env, n = 4): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    await send(env.ctx);
+    later(env);
+  }
+}
+
+/** One set of bytes per seq on the server, the chain whole, every choice told, nothing left over. */
+function whole(env: Env, want: unknown[]): void {
+  assert.equal(env.ctx.controls().blocked, undefined);
+  assert.deepEqual(recs(env).map((r) => r.kind), want);
+  assert.deepEqual(recs(env).map((r) => r.seq), recs(env).map((_, n) => n + 1));
+  assert.deepEqual(unsentChoices(boxOf(env.ctx)), []);
+  assert.ok(!env.ctx.spool.items().some((i) => ["pending", "signed", "lost", "held"].includes(i.state)));
+  assert.ok(verify(env.ctx, { line: () => undefined }));
+}
+
+for (const second of [true, false]) test(`stored without a receipt, then a network error (second request ${second ? "stored" : "not stored"}), then off: the server is asked first, the No is told`, async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  const other = otherYes(env);
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, true);
+  await send(env.ctx);
+  later(env);
+  await saveReady(env.ctx, mk(env, "b"), mk(env, "c", { projectId: other, createdAt: env.clock.now + 1 }));
+  lose(env, second);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  const seen = watchOff(env);
+  await settle(env);
+  whole(env, second ? ["insights", "insights", "insights", "project_choice"] : ["insights", "insights", "project_choice"]);
+  assert.deepEqual(told(env), [[shop, false]]);
+  assert.deepEqual(seen.bad, []);
+});
+
+for (const stored of [true, false]) test(`the question itself loses its receipt (server ${stored ? "took it" : "did not"}) with signed bytes behind it: it goes alone again`, async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  const other = otherYes(env);
+  await saveReady(env.ctx, mk(env, "a"), mk(env, "c", { projectId: other, createdAt: env.clock.now + 1 }));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  lose(env, stored);
+  await send(env.ctx);
+  later(env);
+  await settle(env);
+  whole(env, ["held", "insights", "project_choice"]);
+  assert.deepEqual(told(env), [[shop, false]]);
+});
+
+test("the first of three is refused for its text after a lost receipt, the second is off: what came behind it is not stored", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const other = otherYes(env);
+  await saveReady(env.ctx, ...["a", "b", "c"].map((n, i) => mk(env, n, { projectId: n === "b" ? other : shopRef(env), createdAt: env.clock.now + i })));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  no(env, OTHER);
+  env.server.failNext = { status: 422, reason: "injection_screen", index: 0 };
+  await settle(env);
+  whole(env, ["held", "insights", "project_choice"]);
+  assert.deepEqual(told(env), [[other, false]]);
+});
+
+test("a question too old to be taken is asked again with today's date", async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  lose(env, false);
+  await send(env.ctx); // the question
+  env.clock.now += 8 * 24 * HOUR;
+  await settle(env);
+  assert.deepEqual(told(env), [[shop, false]]);
+  whole(env, ["held", "expired", "project_choice"]); // the No itself had become too old too
+});
+
+test("a question that is always too old stops, it does not loop", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records")) env.server.failNext = { status: 422, reason: "record_too_old", index: 0 };
+    return real(u, i);
+  };
+  const before = posts(env).length;
+  await settle(env);
+  assert.ok(posts(env).length - before <= 2);
+  assert.equal(env.ctx.controls().blocked, "needs_reset");
+});
+
+test("a No whose place the server holds only as a gap is not told yet: it is told", async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  no(env);
+  env.clock.now += 8 * 24 * HOUR; // its gap is `expired`
+  lose(env, true);
+  await send(env.ctx);
+  env.clock.now += 8 * 24 * HOUR;
+  env.server.failNext = { status: 422, reason: "record_too_old", index: 0 }; // before the server looks what it holds
+  await settle(env);
+  assert.deepEqual(told(env), [[shop, false]]);
+  whole(env, ["expired", "project_choice"]);
+});
+
+test("a choice file is damaged: what was signed before it still goes, its own bytes never, and after the age limit all else goes", async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  const other = otherYes(env);
+  await saveReady(env.ctx, mk(env, "a", { projectId: other }), mk(env, "b", { createdAt: env.clock.now + 1 }), mk(env, "c", { projectId: other, createdAt: env.clock.now + 2 }));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  const box = boxOf(env.ctx);
+  writeFileSync(box.path(`choices/${box.name(SHOP.key)}`), "damaged");
+  no(env, OTHER);
+  setChoice(box, OTHER, true, env.clock.now); // a new Yes: the old work of it is deleted, the choice waits
+  const before = posts(env).length;
+  await settle(env);
+  for (const at of [0, 8 * 24 * HOUR]) {
+    env.clock.now += at;
+    await settle(env);
+    for (const b of posts(env).slice(before)) assert.ok(!b.includes(shop), "never what a No may cover");
+    assert.equal(env.ctx.controls().blocked, undefined);
+  }
+  assert.deepEqual(told(env), [[other, true]]);
+  assert.deepEqual(unsentChoices(box), []);
+  assert.ok(!spoolText(env).includes(shop));
+  assert.ok(verify(env.ctx, { line: () => undefined }));
+});
+
+test("a choice file is damaged: the run before its bytes is sent at once, the rest waits", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const other = otherYes(env);
+  await saveReady(env.ctx, mk(env, "a", { projectId: other }), mk(env, "b", { createdAt: env.clock.now + 1 }), mk(env, "c", { projectId: other, createdAt: env.clock.now + 2 }));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  const box = boxOf(env.ctx);
+  writeFileSync(box.path(`choices/${box.name(SHOP.key)}`), "damaged");
+  await settle(env);
+  assert.deepEqual(recs(env).map((r) => r.project_ref), [other]);
+  assert.equal(env.ctx.spool.items().filter((i) => i.state !== "sent").length, 2, "nothing is lost yet");
+});

@@ -37,8 +37,8 @@ export type Event =
   | { t: "unsigned"; id: string; at: number; maybe?: boolean }
   | { t: "sent"; id: string; at: number; receipt: Receipt }
   | { t: "held"; id: string; at: number; reason: string }
-  /** A v2 record that may have been sent but has no receipt (state/migrate.ts): its place and hashes, no content. */
-  | { t: "lost"; id: string; at: number; install_id: string; seq: number; prev_hash: string; record_hash: string }
+  /** A v2 record that may have been sent but has no receipt (state/migrate.ts): its place and hashes, no content. `gap`: it was a content-free entry. */
+  | { t: "lost"; id: string; at: number; install_id: string; seq: number; prev_hash: string; record_hash: string; gap?: true }
   /** The server said it holds that record. */
   | { t: "stored"; id: string; at: number }
   | { t: "dropped"; id: string; at: number; why: string }
@@ -63,7 +63,7 @@ export interface Item {
   installId?: string;
   receipt?: Receipt;
   /** Set for an item that began as a lost receipt. */
-  lost?: { seq: number; prev_hash: string; record_hash: string };
+  lost?: { seq: number; prev_hash: string; record_hash: string; gap?: true };
   reason?: string;
 }
 
@@ -112,7 +112,7 @@ export class Spool {
       const it = signed.get(e.id);
       if (!it || !signed.delete(e.id)) continue;
       const { seq, prev_hash, install_id } = it.env.record;
-      out.push({ t: "lost", id: e.id, at: it.created, install_id, seq, prev_hash, record_hash: it.env.record_hash });
+      out.push({ t: "lost", id: e.id, at: it.created, install_id, seq, prev_hash, record_hash: it.env.record_hash, ...(it.env.record.kind === "held" || it.env.record.kind === "expired" ? { gap: true as const } : {}) });
     }
     this.rewrite(out);
   }
@@ -139,7 +139,7 @@ export class Spool {
         continue;
       }
       if (e.t === "lost") {
-        m.set(e.id, { id: e.id, state: "lost", created: e.at, installId: e.install_id, lost: { seq: e.seq, prev_hash: e.prev_hash, record_hash: e.record_hash } });
+        m.set(e.id, { id: e.id, state: "lost", created: e.at, installId: e.install_id, lost: { seq: e.seq, prev_hash: e.prev_hash, record_hash: e.record_hash, ...(e.gap ? { gap: e.gap } : {}) } });
         continue;
       }
       let it = m.get(e.id);

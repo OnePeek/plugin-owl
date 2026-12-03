@@ -102,8 +102,9 @@ function dropStale(ctx: Ctx): void {
   if (!who || !install || who.installId !== install) return;
   const box = Box.open(ctx.paths);
   const blind = keyUnreadable(ctx);
+  const waits = (i: Item): boolean => box !== undefined && unsure(i, box) && ctx.now() - i.created <= ageOf(ctx); // a damaged choice does not hold up the rest for ever
   const others = (i: Item): boolean => i.boundTo !== who.installId || i.draft?.account_id !== who.accountId || i.draft.content?.consent_version !== who.consentVersion;
-  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && i.draft !== undefined && (others(i) || (!blind && !mayStillGo(ctx, i, box) && !(box && unsure(i, box))));
+  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && i.draft !== undefined && (others(i) || (!blind && !mayStillGo(ctx, i, box) && !waits(i)));
   ctx.spool.forget(new Set(ctx.spool.items().filter((i) => gone(i)).map((i) => i.id)));
 }
 
@@ -131,7 +132,7 @@ async function intake(ctx: Ctx): Promise<boolean> {
   for (const c of unsentChoices(box)) {
     const all = ctx.spool.items().filter((i) => i.id.startsWith(`choice:${c.rev}:`));
     const before = all.filter((i) => (i.boundTo ?? i.installId) === installId);
-    if (all.some((i) => i.state === "stored" || (i.state === "sent" && i.signed?.record.kind === "project_choice"))) {
+    if (all.some((i) => (i.state === "stored" && !i.lost?.gap) || (i.state === "sent" && i.signed?.record.kind === "project_choice"))) {
       markChoiceSent(box, c); // the server has it, also under an older consent version; the mark was cut off
       continue;
     }
@@ -244,6 +245,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     return { ...it, state: "signed", signed: env, installId };
   };
 
+  /** The server has nothing from this seq on: what was signed or lost there is not stored, so the places are free. */
+  const notStoredFrom = (seq: number): void => {
+    for (const it of ctx.spool.items()) {
+      if (it.installId !== installId) continue;
+      if (it.state === "signed" && (it.lost?.seq ?? it.signed!.record.seq) >= seq) unsign(it, false);
+      if (it.lost && (it.state === "lost" || it.state === "signed") && it.lost.seq >= seq) ctx.spool.append({ t: "dropped", id: it.id, at: ctx.now(), why: "not_stored" });
+    }
+  };
+
   for (let round = 0; round < 64; round++) {
     const now = gate(ctx);
     if (now || !(await purge(ctx))) {
@@ -256,21 +266,27 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       return any ? "sent" : "wait";
     }
     const box = Box.open(ctx.paths);
-    // bytes the server may hold are sent again as they are; their place is never used for other bytes
-    for (const i of ctx.spool.items()) if (i.maybe && i.maybe.record.install_id === installId && i.boundTo === installId && (isGap({ ...i, signed: i.maybe }) || mayStillGo(ctx, i, box))) signedItem(i, i.maybe, false);
+    // bytes the server may hold keep their place; it is never used for other bytes
+    for (const i of ctx.spool.items()) if (i.maybe && i.maybe.record.install_id === installId && i.boundTo === installId) signedItem(i, i.maybe, false);
     const items = ctx.spool.items();
-    if (items.some((i) => i.maybe && i.maybe.record.install_id === installId)) return any ? "sent" : "wait"; // it may not go and may not be deleted now
+    if (items.some((i) => i.maybe && i.maybe.record.install_id === installId)) return any ? "sent" : "wait"; // of another install, and it may not be deleted now
     // 1. signed bytes still unsent after a network error: retried first, unchanged, one unbroken run of them
     const signed = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((x, y) => x.signed!.record.seq - y.signed!.record.seq);
-    if (signed.some((i) => !isGap(i) && !mayStillGo(ctx, i, box))) return any ? "sent" : "wait";
-    const run = signed.findIndex((i, n) => n > 0 && i.signed!.record.seq !== signed[n - 1]!.signed!.record.seq + 1);
-    const picked = run < 0 ? [...signed] : signed.slice(0, run);
-    let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
-    // 2. drafts that are due: signed now, at send time, from the current head
-    let head: Head | undefined = picked.length > 0 ? headOf(picked[picked.length - 1]!.signed!) : ctx.spool.head(installId);
-    // a v2 record may have been sent with its receipt lost: before its seq is used, a content-free entry at that seq asks
+    // the first that may not go now and may not be deleted: nothing at its place or behind it is sent
+    const stuck = signed.find((i) => !isGap(i) && !mayStillGo(ctx, i, box))?.signed!.record.seq ?? Infinity;
+    // a question goes alone: what was signed behind it may extend another record at its place
+    const run = signed.findIndex((i, n) => i.signed!.record.seq >= stuck || (n > 0 && (i.lost || signed[n - 1]!.lost || i.signed!.record.seq !== signed[n - 1]!.signed!.record.seq + 1)));
+    let picked = run < 0 ? [...signed] : signed.slice(0, run);
+    // a record may have been sent with its receipt lost: before its seq is used, a content-free entry at that seq asks
     // the server, which takes it (it had nothing there) or answers `seq_conflict` (it holds the lost record)
     const lost = items.filter((i) => i.state === "lost" && i.installId === installId && i.lost).sort((a, b) => a.lost!.seq - b.lost!.seq);
+    const first = lost[0];
+    const ask = first && first.lost!.seq < Math.min(stuck, picked[0]?.signed!.record.seq ?? Infinity) ? first : undefined;
+    if (ask) picked = []; // places below the signed bytes are cleared up before those go
+    else if (picked.length === 0 && stuck < Infinity) return any ? "sent" : "wait";
+    let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
+    // 2. drafts that are due: signed now, at send time, from the current head
+    let head: Head | undefined = ctx.spool.head(installId);
     const ready = items.filter((it) => it.boundTo === installId && it.draft && (it.state === "pending" || it.state === "held") && mayStillGo(ctx, it, box));
     if (picked.length === 0 && lost.length === 0 && ready.length === 0) {
       if (any) return "sent";
@@ -287,14 +303,14 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       unsignAll();
       return "stopped";
     }
-    if (picked.length === 0 && lost.length > 0) {
-      const it = lost[0]!;
+    if (ask) {
+      const it = ask;
       const env = signRecord(buildGap(meta(ctx, it.lost!.seq, it.lost!.prev_hash, new Date(ctx.now()).toISOString(), install.key_store), "held", "receipt_lost"), signer);
       picked.push(signedItem(it, env, true));
     }
     const asking = picked.some((i) => i.lost);
-    // nothing new while the place of a lost record is open, or while signed bytes wait behind it
-    const alone = asking || lost.length > 0 || picked.length < signed.length;
+    // nothing new while the place of a lost record is open, or while signed bytes wait behind it, or where the server holds more than the signed bytes
+    const alone = asking || lost.length > 0 || picked.length < signed.length || (picked.length > 0 && head!.seq > picked[picked.length - 1]!.signed!.record.seq);
     for (const it of ready) {
       if (alone || picked.length >= perRequest || !it.draft) break;
       const seq = (head?.seq ?? 0) + 1;
@@ -351,8 +367,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         if (it.draft?.choice && it.signed!.record.kind === "project_choice" && box) markChoiceSent(box, it.draft.choice);
       }
       // the server took the question at that seq, so it holds none of the lost records
-      if (asking) for (const x of lost) if (x.id !== picked[0]!.id) ctx.spool.append({ t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
-      if (asking) for (const x of signed) if (!x.lost && x.signed!.record.seq > picked[0]!.lost!.seq) unsign(x, false); // not stored either
+      if (asking) notStoredFrom(picked[0]!.lost!.seq + 1);
       const bare = picked.some((it) => !receipts.some((x) => x.record_hash === it.signed!.record_hash));
       unsignAll(true); // what got no receipt may still be held there
       applyControls(ctx, reply.body);
@@ -387,6 +402,11 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         if (BUILD_REASONS.includes(why)) return any ? "sent" : "stopped";
         continue;
       }
+      if (target.lost && why === "record_too_old" && !fresh.has(target.id)) {
+        unsign(target); // asked again, dated now; a fresh one is not asked twice
+        ctx.saveControls(c);
+        continue;
+      }
       if (rec.kind !== "insights" && rec.kind !== "project_choice") {
         for (const it of picked) unsign(it);
         // Owl is too old or too new for the server: it tries again later, at the latest after an update
@@ -396,6 +416,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         return any ? "sent" : "stopped";
       }
       for (const later of picked.slice(at)) unsign(later, false); // re-chained on the next round
+      notStoredFrom(rec.seq + 1);
       const named = refusedText(reply.body);
       if ((why === "content_held" || why === "injection_screen") && !target.trimmed && rec.kind === "insights" && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
         ctx.spool.append({ t: "trimmed", id: target.id, at: ctx.now(), ...named }); // the rest is signed at the same seq, once (AIP-E4)
@@ -417,8 +438,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const expected = (reply.body as { expected_seq?: number } | undefined)?.expected_seq;
       const asked = picked[0]!;
       if (asked.lost && typeof expected === "number" && expected > asked.lost.seq) {
-        // every lost record before `expected` is stored there; the ones from it on are not
-        for (const x of [asked, ...lost.filter((l) => l.id !== asked.id)]) ctx.spool.append(x.lost!.seq < expected ? { t: "stored", id: x.id, at: ctx.now() } : { t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
+        // every lost record before `expected` is stored there; nothing from it on is, also not what was signed behind it
+        notStoredFrom(expected);
+        for (const x of [asked, ...lost.filter((l) => l.id !== asked.id)]) if (x.lost!.seq < expected) ctx.spool.append({ t: "stored", id: x.id, at: ctx.now() });
         ctx.saveControls(c);
         any = true;
         continue;
@@ -426,6 +448,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed?.record.seq ?? i.receipt!.seq), ...ctx.spool.items().filter((i) => i.state === "stored" && i.installId === installId).map((i) => i.lost!.seq));
       // an answer about the chain: from `expected` on nothing is stored, and nothing of what was signed just now
       for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) unsign(it, !fresh.has(it.id) && (typeof expected !== "number" || it.signed!.record.seq < expected));
+      if (typeof expected === "number") notStoredFrom(expected);
       if (!resynced && typeof expected === "number" && expected === lastSent + 1 && picked[0]!.signed!.record.seq !== expected) {
         resynced = true;
         ctx.saveControls(c);
