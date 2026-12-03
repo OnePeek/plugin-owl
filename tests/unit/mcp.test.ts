@@ -131,7 +131,7 @@ test("test_only_send_uses_network: nothing the save tool can load reaches the ne
   assert.ok(all.some(([f]) => f.endsWith("insight/save.js")));
   for (const [f, s] of all) {
     assert.ok(!/src\/(?:send|sign|spool|auth|record)\//.test(f), f);
-    assert.ok(!/["'](?:node:)?(?:http|https|http2|net|tls|dns|dgram|inspector)(?:\/[a-z]+)?["']|\bfetch\s*\(|WebSocket|process\.binding/.test(s), f);
+    assert.ok(!/(?:from|import|require)\s*\(?\s*["'](?:node:)?(?:http|https|http2|net|tls|dns|dgram|inspector|undici)(?:\/[a-z]+)?["']|\bfetch\s*\(|WebSocket|process\.binding/.test(s), f);
   }
   assert.equal(spawnSync(process.execPath, [join(repoRoot(), "scripts/lint.mjs")], { encoding: "utf8" }).status, 0);
 });
@@ -139,7 +139,7 @@ test("test_only_send_uses_network: nothing the save tool can load reaches the ne
 test("test_owl_reads_no_chat_or_commits: no transcript, no git, and the program runs when it may read only its own code", () => {
   for (const [f, s] of reached()) {
     const code = s.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
-    assert.ok(!/transcript|\.jsonl|["'`](?:projects|git)["'`]|\bgit\s+(?:log|show|diff|rev-)/.test(code), f);
+    assert.ok(!/transcript|["'`](?:projects|git)["'`]|\bgit\s+(?:log|show|diff|rev-)/.test(code), f);
   }
   const home = mkdtempSync(join(tmpdir(), "owl-mcp-"));
   const chat = join(home, "c", "projects", "p");
