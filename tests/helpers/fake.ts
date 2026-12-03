@@ -40,6 +40,8 @@ export class FakeServer {
   /** The token reply's account_email (contract optional); undefined leaves it out. */
   accountEmail: string | undefined = "me@example.test";
   /** The server's clock (the test clock in makeEnv) and the install limits it enforces (contract step 4). */
+  /** The opaque account id of the install answer; undefined: an older server. */
+  accountRef: string | undefined = "account-1";
   now: () => number = () => Date.now();
   maxAgeDays = 7;
   maxClockAheadSeconds = 600;
@@ -116,7 +118,7 @@ export class FakeServer {
     this.installJwk = b.public_key;
     this.installBody = b;
     if (this.installLimit) return problem(409, "install_limit");
-    return json(201, { install_id: this.installId, summaries_consent: this.consent, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
+    return json(201, { install_id: this.installId, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
   }
 
   private records(body: string): ReturnType<FetchLike> {

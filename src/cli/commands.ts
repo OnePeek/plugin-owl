@@ -77,6 +77,10 @@ const WHY: Record<DoneReason, string> = {
   timeout: "the request timed out",
 };
 
+/** Opaque: only a plain, short value is taken. */
+const ACCOUNT_REF = /^[A-Za-z0-9._:-]{1,128}$/;
+const NO_ACCOUNT = "OnePeek did not say which account this is, so nothing was connected";
+
 const ALREADY = "already connected (run connect with --reset to replace it)";
 const ATTEMPT = /^[0-9a-f-]{36}$/;
 const ASK = ".ask";
@@ -87,7 +91,7 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 const ENDED = ".ended";
 /** Why a run ended without an install, for a connect that waited for it: only one of our own fixed phrases is shown. */
-const REASONS_SHOWN: readonly string[] = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out"];
+const REASONS_SHOWN: readonly string[] = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out", "OnePeek did not say which account this is, so nothing was connected"];
 
 function tellWaiting(paths: Paths, attempt: string, r: ConnectResult): void {
   if (r.ok || !r.why || !REASONS_SHOWN.includes(r.why)) return;
@@ -300,7 +304,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
-  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
   /**
    * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
@@ -316,6 +320,12 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     await drop(WHY.timeout);
     return fail(WHY.timeout);
   }
+  const accountId = typeof rb.account_ref === "string" && ACCOUNT_REF.test(rb.account_ref) ? rb.account_ref : undefined;
+  if (accountId === undefined) {
+    await drop(NO_ACCOUNT);
+    page({ result: "failed", reason: "registration" });
+    return fail(NO_ACCOUNT);
+  }
   if (!software) throw new Error("hardware keys need the platform helper");
   const ok = { install_id: rb.install_id, key_expires_at: rb.key_expires_at, limits: rb.limits };
   const saved = await withLock(ctx.paths.lockFile, async () => {
@@ -326,12 +336,12 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     if (key.kind !== "found" || !key.key.equals(ctx.master)) return "stale";
     if (!cb.claim()) return false;
     // nothing made under another install or account may ever be sent under this one; an account we cannot name counts as other
-    const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email);
     const old = boundTo(ctx.paths);
+    const other = email === undefined || (existsSync(ctx.paths.vaultFile) && ctx.vault().account_email !== email) || (old !== undefined && old.accountId !== accountId);
     const left = ctx.controls().purge ?? [];
     dropUnsent(ctx.paths, ctx.spool, other);
     if (o.reset) ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
-    // until the account of the new install is known, nothing is asked under the old one; the same account keeps its choices
+    // quiet while the new install is saved; the same account keeps its choices
     if (other) wipeAsk(ctx.paths);
     else if (old) writeBinding(ctx.paths, { ...old, consent: false });
     ctx.saveVault({
@@ -345,6 +355,8 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     ctx.saveControls(left.length > 0 ? { purge: left } : {});
     if (old) deleteLater(ctx, old, other ? "other_account" : "disconnected");
     if (!(await purge(ctx))) out.line(NOT_DELETED);
+    // no version from the server: nothing is asked or sent until it says one
+    writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
     rmSync(ctx.paths.disconnectedFile, { force: true });
     return true;
   }, 20_000);

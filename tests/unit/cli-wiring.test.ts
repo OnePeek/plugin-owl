@@ -108,10 +108,11 @@ test("another account connects: the first one's work, choices and questions go",
   const env = await waiting();
   const old = owner(env);
   env.server.accountEmail = "other@example.test";
+  env.server.accountRef = "acct-2";
   const port = await freePort();
   assert.ok((await connect(env.ctx, say(env), { reset: true, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok);
   assert.deepEqual(await draftsLeft(env, old), []);
-  assert.equal(existsSync(join(env.ctx.paths.root, "ask")), false);
+  assert.equal(existsSync(join(env.ctx.paths.root, "ask", "choices")), false);
 });
 
 test("the same account connects again: no old draft, no question under the old install, the choices stay", async () => {
@@ -187,3 +188,39 @@ for (const blocked of ["revoked", "expired", "reconnect"] as const) {
     assert.match(said.join("\n"), /--reset/); // without it connect answers "already connected"
   });
 }
+
+async function reconnect(env: Env, reset: boolean): Promise<{ ok: boolean; why?: string }> {
+  const port = await freePort();
+  return connect(env.ctx, say(env), { reset, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open });
+}
+
+test("connect binds the install to the account of the install answer", async () => {
+  const env = await makeEnv({ connected: false });
+  env.server.accountRef = "acct-x";
+  assert.ok((await reconnect(env, false)).ok);
+  const b = boundTo(env.ctx.paths);
+  assert.equal(b?.accountId, "acct-x");
+  assert.equal(b?.installId, env.ctx.vault().install!.install_id);
+  assert.equal(b?.consent, true);
+});
+
+for (const ref of [undefined, "", "a b", "x".repeat(200)]) {
+  test(`an install answer with no usable account (${String(ref).slice(0, 5)}): nothing is connected, the sign-in is revoked`, async () => {
+    const env = await makeEnv({ connected: false });
+    env.server.accountRef = ref;
+    const r = await reconnect(env, false);
+    assert.equal(r.ok, false);
+    assert.match(r.why ?? "", /did not say which account/);
+    assert.equal(existsSync(env.ctx.paths.vaultFile), false);
+    assert.equal(boundTo(env.ctx.paths), undefined);
+    assert.ok(env.server.seen.some((s) => s.path === "/api/v1/oauth/revoke"));
+  });
+}
+
+test("the same email but another account: the first one's choices go", async () => {
+  const env = await waiting();
+  env.server.accountRef = "acct-2";
+  assert.ok((await reconnect(env, true)).ok);
+  assert.equal(existsSync(join(env.ctx.paths.root, "ask", "choices")), false);
+  assert.equal(boundTo(env.ctx.paths)?.accountId, "acct-2");
+});
