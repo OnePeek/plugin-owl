@@ -10,6 +10,7 @@ import { flagOff, isOff } from "../state/off.js";
 import { Box, dropOpen, epoch, readJson, readState } from "../state/store.js";
 import { reported } from "./claim.js";
 import { chatAllowed, type Facts } from "./session.js";
+import type { Window } from "./hourly.js";
 
 /** The contract's `source` this build asks with. An item the person was asked about keeps the one it came with. */
 export type Source = "hourly" | "session_start";
@@ -31,6 +32,8 @@ export interface AskTicket {
   facts?: Facts;
   /** Names of left-out projects, for the device filter. */
   offNames: string[];
+  /** v4: the clock hour an hourly job covers; with the install, account and project it makes the job id (P1 `src/jobs/id`). */
+  window?: Window;
 }
 
 export interface OpenInput {
@@ -41,6 +44,7 @@ export interface OpenInput {
   periodStart: string;
   periodEnd: string;
   facts?: Facts;
+  window?: Window;
   now: number;
   /** Left-out names the question gave; the filter gets them too. */
   off?: string[];
@@ -73,8 +77,8 @@ export function openToken(input: OpenInput): string {
   const token = randomBytes(24).toString("base64url");
   const dir = `tokens/${box.name(c.key)}`;
   for (const n of box.list(dir)) rmSync(box.path(`${dir}/${n}`), { force: true });
-  const { sessionId, sessionRef, source, periodStart, periodEnd, facts } = input;
-  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
+  const { sessionId, sessionRef, source, periodStart, periodEnd, facts, window } = input;
+  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts ? { facts } : {}), ...(window ? { window } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
   box.write(`${dir}/${hash(token)}`, s);
   return token;
 }
