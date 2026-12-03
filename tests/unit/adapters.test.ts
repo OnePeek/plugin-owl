@@ -13,48 +13,31 @@ import { parseArgs, parseTool } from "../../src/cli/cli.js";
 import { deviceLabel } from "../../src/cli/commands.js";
 import { toolAdapter } from "../../src/hook/enqueue.js";
 import { defaultPaths } from "../../src/paths.js";
-import { buildSession, type BuildMeta } from "../../src/record/build.js";
+import { buildContent, type BuildMeta, type Content } from "../../src/record/build.js";
 import { validateRecord } from "../../src/record/schema.js";
-import type { Usage } from "../../src/record/usage.js";
 
-const meta = (tool: BuildMeta["tool"]): BuildMeta => ({ tool, env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1.0.0" });
-const calls = { read: 1, edit: 0, write: 0, shell: 2, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 };
-const base: Usage = { started_at_device: "2026-11-20T09:00:00.000Z", ended_at_device: "2026-11-20T09:30:00.000Z", active_seconds: 900, prompt_count: 4, tool_calls: calls };
-const full: Usage = { ...base, turn_count: 9, ai_lines_added: 10, ai_lines_removed: 2, models: [{ model_id: "m-1", turns: 9 }], tests: { runs: 1, passed: 1, failed: 0 }, builds: { runs: 0, passed: 0, failed: 0 }, subagents_used: 0 };
+const meta = (tool: BuildMeta["tool"]): BuildMeta => ({ tool, env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), rules_sha256: "b".repeat(64), tool_version: "1.0.0" });
+const facts = { started_at_device: "2026-11-20T09:00:00.000Z", ended_at_device: "2026-11-20T09:30:00.000Z", turn_count: 9 };
+const content: Extract<Content, { kind: "insights" }> = { kind: "insights", source: "hourly", period: { start: "2026-11-20", end: "2026-11-20" }, project_ref: "11111111-2222-4333-8444-555555555555", items: [{ topic: "skill", text: "Split a slow import into steps.", asked: false }], consent_version: "insights-1", facts };
 
 test("test_record_tool_equals_install_tool: the record carries the install's tool; an unknown tool is refused", () => {
   for (const tool of TOOL_IDS) {
-    const r = buildSession(meta(tool), "11111111-2222-4333-8444-555555555555", full, [], undefined);
+    const r = buildContent(meta(tool), content);
     assert.equal(r.tool, tool);
     assert.deepEqual(validateRecord(r), []);
   }
-  const r = { ...buildSession(meta("codex"), "11111111-2222-4333-8444-555555555555", full, [], undefined), tool: "gemini_cli" };
-  assert.deepEqual(validateRecord(r), [{ path: "tool", code: "enum" }]);
+  assert.deepEqual(validateRecord({ ...buildContent(meta("codex"), content), tool: "gemini_cli" }), [{ path: "tool", code: "enum" }]);
 });
 
-test("test_unsupported_fields_absent_not_zero: a field the tool cannot give is left out and named, never 0", () => {
-  const { tests: _t, builds: _b, ...rest } = full;
-  const u: Usage = { ...rest, unsupported: ["tests", "builds"] };
-  const r = buildSession(meta("cursor"), "11111111-2222-4333-8444-555555555555", u, [], undefined);
-  assert.equal(r.usage!.tests, undefined);
-  assert.equal(r.usage!.builds, undefined);
-  assert.deepEqual(r.usage!.unsupported, ["tests", "builds"]);
-  assert.ok(!JSON.stringify(r.usage).includes('"tests":'), "no zero stands in for a missing number");
-  assert.deepEqual(validateRecord(r), []);
-  // left out and not named: required; named and sent: forbidden; a name that is not an optional field: enum
-  const missing = buildSession(meta("cursor"), "11111111-2222-4333-8444-555555555555", { ...rest }, [], undefined);
-  assert.deepEqual(validateRecord(missing), [{ path: "usage.tests", code: "required" }, { path: "usage.builds", code: "required" }]);
-  const both = buildSession(meta("cursor"), "11111111-2222-4333-8444-555555555555", { ...full, unsupported: ["tests"] }, [], undefined);
-  assert.deepEqual(validateRecord(both), [{ path: "usage.tests", code: "forbidden_field" }]);
-  const odd = { ...buildSession(meta("codex"), "11111111-2222-4333-8444-555555555555", full, [], undefined) };
-  odd.usage = { ...odd.usage!, unsupported: ["prompt_count" as never] };
-  assert.deepEqual(validateRecord(odd), [{ path: "usage.unsupported.0", code: "enum" }]);
-});
-
-test("test_claude_code_unsupported_refused: Claude Code gives every field, so `unsupported` is never on its records", () => {
-  const { tests: _t, ...rest } = full;
-  const r = buildSession(meta("claude_code"), "11111111-2222-4333-8444-555555555555", { ...rest, unsupported: ["tests"] }, [], undefined);
-  assert.ok(validateRecord(r).some((e) => e.path === "usage.unsupported" && e.code === "forbidden_field"));
+test("test_absent_not_zero: a value Owl did not count is left out, never 0, and there is no unsupported list", () => {
+  const { facts: _f, ...none } = content;
+  assert.ok(!("facts" in buildContent(meta("claude_code"), none)));
+  const r = buildContent(meta("claude_code"), content);
+  assert.deepEqual(r.facts, facts);
+  assert.ok(!("model_id" in r.facts!));
+  assert.deepEqual(validateRecord({ ...r, facts: { ...facts, unsupported: ["turn_count"] } }), [{ path: "facts.unsupported", code: "unknown_field" }]);
+  const { turn_count: _t, ...noTurns } = facts;
+  assert.ok(validateRecord({ ...r, facts: noTurns }).some((e) => e.path === "facts.turn_count" && e.code === "required"));
 });
 
 test("test_core_has_no_tool_names: outside src/adapters no file names a tool id or a tool's display name", () => {

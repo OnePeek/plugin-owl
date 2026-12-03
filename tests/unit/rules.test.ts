@@ -13,7 +13,8 @@ import { breakIfStale, withLock } from "../../src/cli/lock.js";
 import { checkText, isPathLike, taintHit } from "../../src/clean/filter.js";
 import { handle } from "../../src/hook/enqueue.js";
 import { KeyStoreUnavailable, openMasterKey, type Exec } from "../../src/keystore/os.js";
-import { finalizeInsight } from "../../src/record/insight.js";
+import { buildContent, type BuildMeta, type Content } from "../../src/record/build.js";
+import { validateRecord } from "../../src/record/schema.js";
 import { DRAIN_ENV, pickEnv } from "../../src/state/env.js";
 import { readState, writeState } from "../../src/state/store.js";
 import { serveFake } from "../helpers/bridge.js";
@@ -98,15 +99,9 @@ test("lock: a dead owner's lock is broken once; a live one never; release never 
 
 // ---------- AIP-D12: drafts are unsigned until the real send ----------
 
-test("test_signing_happens_after_hold", async () => {
+test("nothing is signed while paused or off; after resume it is signed and sent", async () => {
   const env = await makeEnv();
   await env.add("s1");
-  await send(env.ctx);
-  env.clock.now += 1 * MIN;
-  await send(env.ctx);
-  assert.equal(signedEvents(env).length, 0, "nothing is signed inside the hold window");
-  // past the hold but paused (locally, then from the server): still nothing signed
-  env.clock.now += 2 * MIN;
   writeState(env.ctx.paths.stateFile, { ...readState(env.ctx.paths.stateFile), global: "paused" });
   await send(env.ctx);
   assert.equal(signedEvents(env).length, 0, "nothing is signed while paused");
@@ -117,9 +112,7 @@ test("test_signing_happens_after_hold", async () => {
   await send(env.ctx);
   const ev = signedEvents(env);
   assert.equal(ev.length, 1);
-  const item = env.ctx.spool.items()[0]!;
-  assert.ok(ev[0]!.at >= item.eligibleAt);
-  assert.equal(item.state, "sent");
+  assert.equal(env.ctx.spool.items()[0]!.state, "sent");
 });
 
 test("test_no_signed_record_ever_waits_in_spool_unsent", async () => {
@@ -143,7 +136,7 @@ test("test_no_signed_record_ever_waits_in_spool_unsent", async () => {
     await send(env.ctx);
     assert.equal(signedUnsent(env).length, 0, `after ${a.status} ${a.reason} a signed record waits unsent`);
     assert.equal(env.server.accepted.length, 0);
-    assert.equal(env.ctx.spool.items().filter((i) => i.state === "pending").length, 2, "the drafts stay drafts");
+    assert.equal(env.ctx.spool.items().filter((i) => i.state === "pending").length, a.reason === "key_revoked" ? 0 : 2, "the drafts stay drafts; a revoke deletes them");
   }
   // a pause typed while records are due: nothing gets signed at all
   const env = await makeEnv();
@@ -226,7 +219,7 @@ test("test_refused_record_becomes_gap_and_later_drafts_rechain", async () => {
   env.server.failNext = { status: 422, reason: "content_held", index: 1 };
   await send(env.ctx);
   const acc = env.server.accepted.map((e) => [e.record.seq, e.record.kind, e.record.reason_code]);
-  assert.deepEqual(acc, [[1, "session", undefined], [2, "held", "content_held"], [3, "session", undefined]]);
+  assert.deepEqual(acc, [[1, "insights", undefined], [2, "held", "content_held"], [3, "insights", undefined]]);
   for (let i = 1; i < 3; i++) assert.equal(env.server.accepted[i]!.record.prev_hash, env.server.accepted[i - 1]!.record_hash);
   assert.ok(verify(env.ctx, out()));
   assert.equal(signedUnsent(env).length, 0);
@@ -246,47 +239,36 @@ test("test_expired_record_gap_entry", async () => {
   const r = env.server.accepted[0]!.record;
   assert.equal(r.kind, "expired");
   assert.equal(r.reason_code, "record_too_old");
-  assert.ok(!env.server.allBodies.includes("stale prices") && !env.server.allBodies.includes('"usage"'));
+  assert.ok(!env.server.allBodies.includes("stale prices") && !env.server.allBodies.includes('"items"'));
 });
 
 test("test_gap_entry_has_no_content", async () => {
   const env = await makeEnv();
-  await addDrafts(env.ctx, ["a"]); // discarded below
   await addDrafts(env.ctx, ["b"], { held: "cleaner_hit" });
   await addDrafts(env.ctx, ["c", "d"]); // expire
-  const items = env.ctx.spool.items();
-  await withLock(env.ctx.paths.lockFile, () => env.ctx.spool.append({ t: "discard", id: items[0]!.id, at: env.clock.now }));
   env.clock.now += 8 * 86_400_000;
   await send(env.ctx);
   const kinds = env.server.accepted.map((e) => e.record.kind).sort();
-  assert.deepEqual(kinds, ["discarded", "expired", "expired", "held"]);
-  const chain = ["schema", "kind", "env", "audience", "install_id", "seq", "prev_hash", "created_at_device", "key_store", "plugin_version", "plugin_build_sha256", "prompt_sha256", "tool", "tool_version", "reason_code"];
+  assert.deepEqual(kinds, ["expired", "expired", "held"]);
+  const chain = ["schema", "kind", "env", "audience", "install_id", "seq", "prev_hash", "created_at_device", "key_store", "plugin_version", "plugin_build_sha256", "rules_sha256", "tool", "tool_version", "reason_code"];
   for (const e of env.server.accepted) {
     for (const k of Object.keys(e.record)) assert.ok(chain.includes(k), `gap entry carries ${k}`);
     assert.ok(typeof e.record.reason_code === "string");
   }
-  assert.equal(env.server.accepted.find((e) => e.record.kind === "discarded")!.record.reason_code, "discarded_by_person");
   assert.equal(env.server.accepted.find((e) => e.record.kind === "held")!.record.reason_code, "cleaner_hit");
   assert.ok(!env.server.allBodies.includes("deploy credential") && !env.server.allBodies.includes("stale prices"));
 });
 
-test("test_caps_device", async () => {
-  const base = { summary: "Fixed the refund rounding bug in the payments service and added a regression test for it.", task_type: "bugfix", decisions: [] as string[], skills: ["TypeScript"] };
-  const NONE = { learned: [], blocklist: [] };
-  const over = [
-    { ...base, decisions: Array.from({ length: 9 }, (_, i) => `Chose option number ${i} over the other because it was simpler to test.`) },
-    { ...base, skills: Array.from({ length: 13 }, (_, i) => `Skill${i}`) },
-    { ...base, summary: "A ".repeat(301) + "long summary." },
-    { ...base, summary: "One sentence here. Two sentences here. Three sentences here. Four sentences here." },
-    { ...base, decisions: ["Chose " + "x".repeat(300) + " because reasons."] },
-    { ...base, skills: ["S".repeat(41)] },
-  ];
-  for (const o of over) {
-    const r = finalizeInsight(JSON.stringify(o), NONE);
-    assert.equal(r.ok ? "ok" : r.reason, "caps", JSON.stringify(o).slice(0, 80));
-  }
-  const exact = { ...base, decisions: Array.from({ length: 8 }, (_, i) => `Chose option number ${i} over the other because it was simpler to test.`), skills: Array.from({ length: 12 }, (_, i) => `Skill${i}`) };
-  assert.equal(finalizeInsight(JSON.stringify(exact), NONE).ok, true);
+test("test_caps_device: the record builder's check refuses anything over the sizes of AIP-E3", () => {
+  const m: BuildMeta = { tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), rules_sha256: "b".repeat(64), tool_version: "1" };
+  const items = (highlights: number, others: number, text = "Fixed a rounding bug.") => [...Array.from({ length: highlights }, () => ({ topic: "highlight" as const, text, asked: false })), ...Array.from({ length: others }, () => ({ topic: "skill" as const, text, asked: false }))];
+  const base: Extract<Content, { kind: "insights" }> = { kind: "insights", source: "hourly", period: { start: "2026-11-20", end: "2026-11-20" }, project_ref: "11111111-2222-4333-8444-555555555555", items: items(1, 0), consent_version: "insights-1" };
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => String(i).padStart(40, "0"));
+  const codes = (over: Partial<typeof base>) => validateRecord(buildContent(m, { ...base, ...over })).map((e) => e.code);
+  for (const ok of [{ items: items(5, 7) }, { items: items(4, 8) }, { items: items(1, 0, "x".repeat(600)) }, { skills: Array.from({ length: 12 }, (_, i) => `Skill${i}`) }, { skills: ["S".repeat(40)] }, { commit_ids: ids(50) }]) assert.deepEqual(codes(ok), [], JSON.stringify(ok).slice(0, 60));
+  for (const over of [{ items: items(6, 0) }, { items: items(0, 9) }, { items: items(5, 8) }, { skills: Array.from({ length: 13 }, (_, i) => `Skill${i}`) }, { commit_ids: ids(51) }]) assert.ok(codes(over).includes("too_many"), JSON.stringify(over).slice(0, 60));
+  for (const over of [{ items: items(1, 0, "x".repeat(601)) }, { skills: ["S".repeat(41)] }]) assert.ok(codes(over).includes("too_long"));
+  assert.ok(codes({ items: [] }).includes("range"));
 });
 
 test("test_path_like_rule_allows_ci_cd_tcp_ip", () => {

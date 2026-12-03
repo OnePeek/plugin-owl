@@ -116,7 +116,7 @@ for (const there of [true, false]) {
     env.clock.now += 11 * MIN;
     await send(env.ctx);
     const got = env.server.accepted.map((e) => [e.record.seq, e.record.kind, e.record.reason_code]);
-    assert.deepEqual(got, there ? [[1, "session", undefined], [2, "session", undefined]] : [[1, "held", "receipt_lost"], [2, "session", undefined]]);
+    assert.deepEqual(got, there ? [[1, "insights", undefined], [2, "insights", undefined]] : [[1, "held", "receipt_lost"], [2, "insights", undefined]]);
     if (there) assert.equal(env.server.accepted[0]!.record_hash, sent);
     assert.equal(env.ctx.controls().blocked, undefined);
     assert.ok(verify(env.ctx, quiet));
@@ -253,7 +253,7 @@ test("test_version_must_rise", () => {
 
 test("test_rules_hash_each_input: any change to any input changes it; the version and build-info do not", () => {
   const dir = tmp();
-  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js" };
+  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js", "dist/src/insight/form.js": "dist/src/insight/form.js", "dist/src/insight/types.js": "dist/src/insight/types.js" };
   assert.deepEqual(Object.keys(files).sort(), [...RULES_INPUTS].sort());
   const put = (f: string, t: string): void => {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
@@ -266,7 +266,7 @@ test("test_rules_hash_each_input: any change to any input changes it; the versio
   }
   put("skills/b/SKILL.md", "new");
   seen.add(rulesSha256(dir));
-  assert.equal(seen.size, 12, "each change gives a new hash");
+  assert.equal(seen.size, 16, "each change gives a new hash");
   const now = rulesSha256(dir);
   put("package.json", "{}");
   put("dist/build-info.json", "{}");
@@ -329,7 +329,7 @@ test("test_damaged_spool_still_wiped: nothing signed before the update is sent a
   await env.add("s2");
   env.clock.now += 11 * MIN;
   await send(env.ctx);
-  assert.deepEqual(env.server.accepted.map((e) => [e.record.seq, e.record.kind]), [[1, "session"], [2, "held"], [3, "session"]]);
+  assert.deepEqual(env.server.accepted.map((e) => [e.record.seq, e.record.kind]), [[1, "insights"], [2, "held"], [3, "insights"]]);
   const said: string[] = [];
   assert.equal(verify(env.ctx, { line: (l) => void said.push(l) }), false, "the damage is still reported");
   assert.match(said[0]!, /failed to open/);
@@ -346,14 +346,14 @@ for (const at of [0, 1, 2, 3, 4, 5])
     env.clock.now += 11 * MIN;
     await send(env.ctx);
     assert.equal(env.ctx.controls().blocked, undefined);
-    assert.deepEqual(env.server.accepted.slice(before).map((e) => e.record.kind), at === 2 || at === 4 ? ["session"] : ["held", "session"]);
+    assert.deepEqual(env.server.accepted.slice(before).map((e) => e.record.kind), at === 2 || at === 4 ? ["insights"] : ["held", "insights"]);
     assert.equal(env.ctx.spool.items().filter((i) => i.receipt).length, at === 2 ? 1 : at === 4 ? 2 : 3);
   });
 
 test("test_old_signed_never_resent: one written by an open 0.1.0 session after the wipe is not sent either", async () => {
   const env = await damaged();
   await send(env.ctx); // no migrate in between
-  assert.deepEqual(env.server.accepted.map((e) => e.record.kind), ["session", "held"]);
+  assert.deepEqual(env.server.accepted.map((e) => e.record.kind), ["insights", "held"]);
 });
 
 test("test_damaged_spool_other_account: the first person's draft goes with a damaged line too", async () => {

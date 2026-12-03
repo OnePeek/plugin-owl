@@ -1,22 +1,66 @@
-// Nothing in the plug-in makes a draft yet; these tests put invented ones in the spool to exercise signing and sending.
+// Invented drafts for the spool, as the helper's intake puts them there, to exercise signing and sending.
 import type { Ctx } from "../../src/cli/ctx.js";
 import { withLock } from "../../src/cli/lock.js";
+import type { ReadyDraft } from "../../src/insight/types.js";
+import { markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
+import { insightContent } from "../../src/record/build.js";
 import type { Draft } from "../../src/spool/index.js";
+import { Box, type Binding } from "../../src/state/store.js";
 
-export const HOLD = 120_000;
+export const SHOP = { key: "key-shop", name: "shop", path: "/work/shop", kind: "git" as const };
+export const TEXT = "Fixed invented stale prices after bulk updates by versioning cache entries.";
 
-export function draft(id: string, now: number): Draft {
-  const at = new Date(now).toISOString();
-  return { session_ref: `00000000-0000-4000-8000-${Buffer.from(id).toString("hex").padStart(12, "0").slice(-12)}`, created_at_device: at, tool_version: "2.1.0", usage: { started_at_device: at, ended_at_device: at, active_seconds: 60, prompt_count: 1, turn_count: 1, ai_lines_added: 0, ai_lines_removed: 0, models: [], tests: { runs: 0, passed: 0, failed: 0 }, builds: { runs: 0, passed: 0, failed: 0 }, subagents_used: 0, tool_calls: { read: 0, edit: 0, write: 0, shell: 0, search: 0, web: 0, mcp: 0, subagent: 0, other: 0 } }, commits: [], insight: { summary: "Fixed invented stale prices after bulk updates by versioning cache entries.", task_type: "bugfix", decisions: [], skills: ["TypeScript"] } };
+export const idOf = (id: string): string => `00000000-0000-4000-8000-${Buffer.from(id).toString("hex").padStart(12, "0").slice(-12)}`;
+
+/** The box of the connected person; throws before sign-in or without consent. */
+export function boxOf(ctx: Pick<Ctx, "paths">): Box {
+  const box = Box.open(ctx.paths);
+  if (!box) throw new Error("test: nobody is connected");
+  return box;
 }
 
-/** Adds drafts bound to the connected install (`bound: false`: as 0.2.0 wrote them). */
+/** The person said yes to the invented project, and the helper has reported it already. */
+export function includeShop(ctx: Pick<Ctx, "paths" | "now">): Choice {
+  const box = boxOf(ctx);
+  const c = setChoice(box, SHOP, true, ctx.now());
+  markChoiceSent(box, c);
+  return c;
+}
+
+/** A checked answer as the save tool leaves it. */
+export function ready(id: string, now: number, who: Binding, projectId: string, over: Partial<ReadyDraft> = {}): ReadyDraft {
+  return {
+    id: idOf(id), projectId, sessionId: `tool-chat-${id}`, sessionRef: idOf(`r${id}`), source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20",
+    installId: who.installId, accountId: who.accountId, consentVersion: who.consentVersion, createdAt: now,
+    items: [{ topic: "highlight", text: TEXT, asked: false }], skills: ["TypeScript"], commitIds: [],
+    facts: { started_at_device: new Date(now - 60_000).toISOString(), ended_at_device: new Date(now).toISOString(), turn_count: 1 },
+    ...over,
+  };
+}
+
+/** Puts checked answers where the save tool puts them. */
+export async function saveReady(ctx: Ctx, ...drafts: ReadyDraft[]): Promise<void> {
+  for (const d of drafts) await ctx.drafts.change(d, (c) => void c.ready.push(d));
+}
+
+export function draft(ctx: Ctx, id: string): Draft {
+  const box = boxOf(ctx);
+  const c = setOrGet(ctx, box);
+  const d = ready(id, ctx.now(), box.who, c.ref);
+  return { created_at_device: new Date(d.createdAt).toISOString(), account_id: d.accountId, content: insightContent(d)! };
+}
+
+/** Adds drafts bound to the connected install (`bound: false`: as 0.2.0 wrote them, for no install). */
 export async function addDrafts(ctx: Ctx, ids: string[], o: { bound?: boolean; held?: string } = {}): Promise<void> {
   await withLock(ctx.paths.lockFile, () => {
-    for (const id of ids) {
-      const d = draft(id, ctx.now());
-      ctx.spool.append({ t: "pending", id: d.session_ref, at: ctx.now(), eligible_at: ctx.now() + HOLD, draft: d, ...(o.bound === false ? {} : { install_id: ctx.vault().install!.install_id }) });
-      if (o.held) ctx.spool.append({ t: "held", id: d.session_ref, at: ctx.now(), reason: o.held });
+    for (const n of ids) {
+      const id = idOf(n);
+      ctx.spool.append({ t: "pending", id, at: ctx.now(), draft: draft(ctx, n), ...(o.bound === false ? {} : { install_id: ctx.vault().install!.install_id }) });
+      if (o.held) ctx.spool.append({ t: "held", id, at: ctx.now(), reason: o.held });
     }
   });
+}
+
+function setOrGet(ctx: Ctx, box: Box): Choice {
+  return box.list("choices").flatMap((n) => box.read<Choice>(`choices/${n}`) ?? []).find((c) => c.key === SHOP.key) ?? includeShop({ paths: box.paths, now: ctx.now });
 }

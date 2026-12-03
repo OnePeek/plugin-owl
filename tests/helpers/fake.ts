@@ -25,12 +25,13 @@ export class FakeServer {
   accepted: SignedRecord[] = [];
   /** The person's stored summaries answer (given on the web page); the register answer carries it as summaries_consent. */
   consent = true;
+  consentVersion = "insights-1";
   /** When true, registration answers 409 install_limit. */
   installLimit = false;
   revoked = false;
   paused = false;
   /** When set, the next POST /records fails with this status and reason (once); `network` makes fetch throw instead. */
-  failNext: { status: number; reason?: string; index?: number; expected_seq?: number; retryAfter?: number; network?: boolean; afterStore?: boolean } | undefined;
+  failNext: { status: number; reason?: string; index?: number; expected_seq?: number; retryAfter?: number; network?: boolean; afterStore?: boolean; field_codes?: { path: string; code: string }[] } | undefined;
   /** Every refresh token presented to /token, in order (a replay shows up as a duplicate). */
   refreshPresented: string[] = [];
   installJwk: PublicJwk | undefined;
@@ -124,7 +125,7 @@ export class FakeServer {
       const f = this.failNext;
       this.failNext = undefined;
       if (f.network) throw new TypeError("fetch failed");
-      return problem(f.status, f.reason ?? "unavailable", { ...(f.index !== undefined ? { failed_index: f.index } : {}), ...(f.expected_seq !== undefined ? { expected_seq: f.expected_seq } : {}) }, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
+      return problem(f.status, f.reason ?? "unavailable", { ...(f.index !== undefined ? { failed_index: f.index } : {}), ...(f.field_codes ? { field_codes: f.field_codes } : {}), ...(f.expected_seq !== undefined ? { expected_seq: f.expected_seq } : {}) }, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
     }
     if (this.revoked) return problem(403, "key_revoked");
     if (this.paused) return problem(403, "install_paused");
@@ -147,9 +148,11 @@ export class FakeServer {
       const created = Date.parse(e.record.created_at_device);
       if (created > this.now() + this.maxClockAheadSeconds * 1000) return problem(422, "clock_ahead", { failed_index: i });
       if (created < this.now() - this.maxAgeDays * 86_400_000) return problem(422, "record_too_old", { failed_index: i });
-      const ins = e.record.insight;
-      if (ins && !this.consent) return problem(422, "no_text_consent", { failed_index: i });
-      if (ins && [ins.summary, ...ins.decisions, ...ins.skills].some((t) => checkText(t).length > 0)) return problem(422, "content_held", { failed_index: i });
+      const r = e.record;
+      if (r.schema !== "worklog_record.v3") return problem(422, "schema_retired", { failed_index: i });
+      if (r.consent_version !== undefined && (!this.consent || r.consent_version !== this.consentVersion)) return problem(422, "no_insights_consent", { failed_index: i });
+      const hits = [...(r.items ?? []).flatMap((x, n) => (checkText(x.text).length > 0 ? [`items/${n}`] : [])), ...(r.skills ?? []).flatMap((x, n) => (checkText(x).length > 0 ? [`skills/${n}`] : []))];
+      if (hits.length > 0) return problem(422, "content_held", { failed_index: i, field_codes: hits.map((h) => ({ path: `/records/${i}/record/${h}`, code: "refused_text" })) });
       last = e;
       fresh.push(e);
     }
@@ -160,6 +163,6 @@ export class FakeServer {
       this.failNext = undefined;
       throw new TypeError("fetch failed");
     }
-    return json(200, { receipts, controls: { state: this.paused ? "paused" : "active", summaries_consent: this.consent, key_expires_at: "2027-11-26T00:00:00Z", build_status: "ok" }, server_time: new Date().toISOString() });
+    return json(200, { receipts, controls: { state: this.paused ? "paused" : "active", summaries_consent: this.consent, insights_consent: this.consent, insights_consent_version: this.consentVersion, key_expires_at: "2027-11-26T00:00:00Z", build_status: "current" }, server_time: new Date().toISOString() });
   }
 }

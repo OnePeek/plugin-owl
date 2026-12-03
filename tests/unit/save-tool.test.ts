@@ -47,8 +47,9 @@ test("test_tool_wrong_project: the project comes from the token only, and must s
   r.tokens.set(A, ticket({ projectId: "project-off" }));
   r.off.add("project-off");
   assert.deepEqual(await saveInsight(r, answer(A)), { ok: false, why: "token" });
+  assert.ok(r.tokens.has(A), "a late refusal keeps the token");
+  assert.deepEqual(await r.drafts.list(OWNER), []);
   r.off.clear();
-  assert.deepEqual(await saveInsight(r, answer(A)), { ok: false, why: "token" }, "the token is spent");
   r.tokens.set(B, ticket({ projectId: "project-2" }));
   assert.equal((await saveInsight(r, answer(B, { project: "project-1" }))).ok, false, "the form has no project field");
   assert.equal((await saveInsight(r, answer(B))).ok, true);
@@ -232,7 +233,7 @@ test("the 3 days hold when the clock goes back, and after a delete of everything
   };
   await fill(A);
   assert.equal((await r.drafts.claimWaiting(OWNER, T0, 1, () => true)).length, 1);
-  await r.drafts.deleteAll("consent_off");
+  await r.drafts.deleteAll(OWNER, "consent_off");
   await fill(B);
   assert.equal((await r.drafts.claimWaiting(OWNER, T0 + DAY, 1, () => true)).length, 0);
   assert.equal((await r.drafts.claimWaiting(OWNER, T0 - 30 * DAY, 1, () => true)).length, 0);
@@ -261,20 +262,20 @@ test("test_consent_off_deletes_waiting (drafts): every reason deletes ready and 
     const r = await fill();
     writeFileSync(join(r.dir, "drafts.enc.99.tmp"), "left by a crash");
     // needs no key: it also works when the key store is closed
-    await new Drafts(r.dir, () => Promise.reject(new Error("closed"))).deleteAll(why);
+    await new Drafts(r.dir, () => Promise.reject(new Error("closed"))).deleteAll(OWNER, why);
     assert.deepEqual(await r.drafts.list(OWNER), []);
     assert.deepEqual(await r.drafts.claimWaiting(OWNER, T0, 4, () => true), []);
     assert.deepEqual(readdirSync(r.dir), [], why);
   }
   const r = await fill();
-  await r.drafts.deleteAll("project_off", "project-1");
+  await r.drafts.deleteAll(OWNER, "project_off", "project-1");
   assert.deepEqual((await r.drafts.list(OWNER)).map((d) => d.projectId), ["project-2"]);
   assert.deepEqual((await r.drafts.claimWaiting(OWNER, T0, 4, () => true)).map((d) => d.projectId), ["project-2"]);
   const locked = await fill();
-  await new Drafts(locked.dir, () => Promise.reject(new Error("closed"))).deleteAll("project_off", "project-1");
+  await new Drafts(locked.dir, () => Promise.reject(new Error("closed"))).deleteAll(OWNER, "project_off", "project-1");
   assert.deepEqual(await locked.drafts.list(OWNER), [], "cannot tell which is which: all go");
   const never = rig();
-  await never.drafts.deleteAll("disconnected");
+  await never.drafts.deleteAll(OWNER, "disconnected");
   assert.equal(existsSync(never.dir), false);
 });
 
@@ -283,7 +284,7 @@ test("a consent-off that lands while a save runs leaves nothing behind", async (
   r.tokens.set(A, ticket());
   let off = Promise.resolve();
   const res = await saveInsight({ ...r, owner: r.owner, project: async (p) => {
-    off = r.drafts.deleteAll("consent_off"); // waits for the save to finish, then deletes it
+    off = r.drafts.deleteAll(OWNER, "consent_off"); // waits for the save to finish, then deletes it
     await new Promise((f) => setTimeout(f, 60));
     return r.project(p);
   } }, answer(A));

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { connect } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
 import { pathsFor } from "../../src/paths.js";
-import { addDrafts } from "./draft.js";
+import { writeBinding } from "../../src/state/store.js";
+import { addDrafts, includeShop } from "./draft.js";
 import { FakeServer } from "./fake.js";
 
 export interface Env {
@@ -95,5 +96,14 @@ export async function connectViaLoopback(env: Env, summaries: boolean, reset = f
   env.server.consent = summaries;
   const port = await freePort();
   const r = await connect(env.ctx, { line: (s) => env.lines.push(s) }, { reset, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open });
+  if (r.ok) bind(env);
   return r.ok;
+}
+
+export const ACCOUNT_ID = "account-1";
+
+/** What connect will write (p2c-cli): who is signed in and the stored answer; with a yes, also the person's yes to one project. */
+export function bind(env: Env): void {
+  writeBinding(env.ctx.paths, { installId: env.ctx.vault().install!.install_id, accountId: ACCOUNT_ID, consent: env.server.consent, consentVersion: env.server.consentVersion });
+  if (env.server.consent) includeShop(env.ctx);
 }

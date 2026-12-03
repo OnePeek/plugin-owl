@@ -138,7 +138,9 @@ test("test_only_send_uses_network: nothing the save tool can load reaches the ne
 
 test("test_owl_reads_no_chat_or_commits: no transcript, no git, and the program runs when it may read only its own code", () => {
   for (const [f, s] of reached()) {
-    const code = s.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
+    // the one git call of LLD 4a finds the project folder; any other use still fails
+    const one = f.endsWith("project/key.js") ? s.replace('execFileSync("git", ["rev-parse", "--git-common-dir"], {', "").replace('? "folder" : "git" }', "") : s;
+    const code = one.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
     assert.ok(!/transcript|["'`](?:projects|git)["'`]|\bgit\s+(?:log|show|diff|rev-)/.test(code), f);
   }
   const home = mkdtempSync(join(tmpdir(), "owl-mcp-"));

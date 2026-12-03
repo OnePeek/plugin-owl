@@ -142,7 +142,8 @@ export class Drafts {
       } // without the key nobody can tell which are the project's: all go
       delete doc[tag];
       if (key && left.ready.length + left.waiting.length > 0) doc[tag] = seal(key, Buffer.from(JSON.stringify(left)), `${AAD}:${tag}`);
-      this.write(doc);
+      if (Object.keys(doc).length === 0) rmSync(this.file, { force: true });
+      else this.write(doc);
     });
   }
 

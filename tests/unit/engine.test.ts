@@ -13,41 +13,24 @@ import { makeEnv, connectViaLoopback, freePort, NO_OS_STORE } from "../helpers/e
 const MIN = 60_000;
 const out = (lines: string[]) => ({ line: (s: string) => void lines.push(s) });
 
-test("test_hold_2_minutes", async () => {
+test("there is no hold (AIP-D12): a checked draft goes at once", async () => {
   const env = await makeEnv();
   await env.add("s1");
-  await send(env.ctx);
-  assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 2 * MIN - 1;
-  await send(env.ctx);
-  assert.equal(env.server.accepted.length, 0);
-  env.clock.now += 2;
   assert.equal(await send(env.ctx), "sent");
   assert.equal(env.server.accepted.length, 1);
-});
-
-test("test_discard_sends_content_free_entry", async () => {
-  const env = await makeEnv();
-  await env.add("s1");
-  const id = env.ctx.spool.items()[0]!.id;
-  env.ctx.spool.append({ t: "discard", id, at: env.clock.now });
-  await send(env.ctx);
-  const r = env.server.accepted[0]!.record;
-  assert.deepEqual([r.kind, r.insight, r.usage], ["discarded", undefined, undefined]);
-  assert.ok(!env.server.allBodies.includes("stale prices"));
 });
 
 test("a draft without its install's id (v2), or of another install, is never sent", async () => {
   const env = await makeEnv();
   await addDrafts(env.ctx, ["old"], { bound: false });
   const d = env.ctx.spool.items()[0]!.draft!;
-  env.ctx.spool.append({ t: "pending", id: "other", at: env.clock.now, eligible_at: env.clock.now, draft: d, install_id: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee" });
+  env.ctx.spool.append({ t: "pending", id: "other", at: env.clock.now, draft: d, install_id: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee" });
   env.clock.now += 11 * MIN;
   assert.equal(await send(env.ctx), "idle");
   assert.equal(env.server.accepted.length, 0);
 });
 
-test("drain sends what waits, waiting out the hold", async () => {
+test("drain sends what waits", async () => {
   const env = await makeEnv();
   await env.add("s1");
   await drain(env.ctx, async (ms) => void (env.clock.now += ms));
@@ -76,7 +59,7 @@ test("server 422: record becomes a held gap at the same seq and later drafts are
   env.server.failNext = { status: 422, reason: "content_held", index: 0 };
   await send(env.ctx);
   const acc = env.server.accepted.map((e) => [e.record.seq, e.record.kind, e.record.reason_code]);
-  assert.deepEqual(acc, [[1, "held", "content_held"], [2, "session", undefined]]);
+  assert.deepEqual(acc, [[1, "held", "content_held"], [2, "insights", undefined]]);
   assert.equal(env.server.accepted[1]!.record.prev_hash, env.server.accepted[0]!.record_hash);
   assert.ok(verify(env.ctx, out([])));
 });

@@ -7,7 +7,7 @@ import { adapterFor } from "../../src/adapters/index.js";
 import { drain, send } from "../../src/cli/engine.js";
 import { handle } from "../../src/hook/enqueue.js";
 import { buildGap } from "../../src/record/build.js";
-import { finalizeInsight } from "../../src/record/insight.js";
+import { screenV3 } from "../../src/clean/v3.js";
 import { validateRecord } from "../../src/record/schema.js";
 import { canaries } from "../helpers/canary.js";
 import { makeEnv } from "../helpers/env.js";
@@ -32,21 +32,20 @@ test("test_privacy_fixtures_canaries_never_on_wire: a hostile session (prompt, l
 
 test("each secret shape in a text is refused by the device filter", () => {
   for (const kind of ["awsKey", "githubToken", "slackToken", "stripeKey", "openaiKey", "googleKey", "jwt", "privateKeyHeader", "dbUrl", "hex40", "base64Blob", "email", "url", "path", "ip", "envLine"] as const) {
-    const r = finalizeInsight(JSON.stringify({ summary: `Fixed a settings problem in the service where ${canaries[kind]()} was wrong.`, task_type: "bugfix", decisions: [], skills: [] }), { learned: [], blocklist: [] });
-    assert.equal(r.ok, false, kind);
+    assert.notEqual(screenV3(`Fixed a settings problem in the service where ${canaries[kind]()} was wrong.`), null, kind);
   }
 });
 
-test("test_only_insight_carries_session_text: every string outside insight is a closed-shape value", async () => {
+test("test_only_items_carry_text: every string outside items and skills is a closed-shape value", async () => {
   const env = await makeEnv();
   await env.add("h");
   env.clock.now += 11 * MIN;
   await send(env.ctx);
   const rec = env.server.accepted[0]!.record;
   assert.deepEqual(validateRecord(rec), []);
-  const shapes: RegExp[] = [/^[0-9a-f]{64}$/, /^[0-9a-f-]{36}$/, /^\d{4}-\d\d-\d\dT[\d:.]+Z$/, /^(session|local|preprod|prod|software|hardware|claude_code|onepeek-ai-plugin|worklog_record\.v2)$/, /^[0-9][0-9A-Za-z.+-]{0,31}$/];
+  const shapes: RegExp[] = [/^[0-9a-f]{64}$/, /^[0-9a-f-]{36}$/, /^\d{4}-\d\d-\d\d(T[\d:.]+Z)?$/, /^(insights|hourly|daily|past|highlight|skill|quality|problem_solving|ai_skill|insights-1|unknown|local|preprod|prod|software|hardware|claude_code|onepeek-ai-plugin|worklog_record\.v3)$/, /^[0-9][0-9A-Za-z.+-]{0,31}$/];
   const walk = (v: unknown, path: string): void => {
-    if (path.startsWith("insight")) return;
+    if (/^(items\.\d+\.text|skills\.\d+)$/.test(path)) return;
     if (typeof v === "string") assert.ok(shapes.some((s) => s.test(v)), `${path} = ${v.slice(0, 20)}`);
     else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}.${i}`));
     else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k);
@@ -57,7 +56,7 @@ test("test_only_insight_carries_session_text: every string outside insight is a 
 test("test_record_schema_has_no_scoring_fields", () => {
   const src = readFileSync(join(repoRoot(), "src", "record", "schema.ts"), "utf8");
   assert.ok(!/score|level|pattern_id|github_link|confirm/i.test(src.replace(/\bpattern\b/g, "")));
-  const rec = buildGap({ tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), prompt_sha256: "b".repeat(64), tool_version: "1" }, "discarded");
+  const rec = buildGap({ tool: "claude_code", env: "prod", install_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), created_at_device: "2026-11-20T10:00:00.000Z", key_store: "software", plugin_version: "0.2.0", plugin_build_sha256: "a".repeat(64), rules_sha256: "b".repeat(64), tool_version: "1" }, "held", "content_held");
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 

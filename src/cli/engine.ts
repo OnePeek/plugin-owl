@@ -79,13 +79,16 @@ function mayStillGo(ctx: Ctx, it: Item, box: Box | undefined): boolean {
   return c !== undefined && projectAllowed(box, c);
 }
 
+/** Signed bytes without content: a gap entry or a question about a lost receipt. */
+const isGap = (i: Item): boolean => i.signed?.record.kind === "held" || i.signed?.record.kind === "expired";
+
 /** Deletes what may not be sent any more, also bytes a network error left signed. Unknown who is connected: nothing is touched. */
 function dropStale(ctx: Ctx): void {
   const who = boundTo(ctx.paths);
   const install = ctx.vault().install?.install_id;
   if (!who || !install || who.installId !== install) return;
   const box = Box.open(ctx.paths);
-  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !!i.signed && "items" in i.signed.record) || (i.state === "signed" && i.signed?.record.kind === "project_choice")) && !mayStillGo(ctx, i, box);
+  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && !mayStillGo(ctx, i, box);
   ctx.spool.forget(new Set(ctx.spool.items().filter((i) => gone(i)).map((i) => i.id)));
 }
 
@@ -101,7 +104,16 @@ async function intake(ctx: Ctx): Promise<boolean> {
     if (known.has(id)) return;
     ctx.spool.append({ t: "pending", id, at: createdAt, install_id: installId, draft: { created_at_device: new Date(createdAt).toISOString(), account_id: accountId, content, ...(choice ? { choice } : {}) } });
   };
-  for (const c of unsentChoices(box)) put(`choice:${c.rev}:${consentVersion}`, c.at, choiceContent(c, consentVersion), { key: c.key, rev: c.rev });
+  for (const c of unsentChoices(box)) {
+    const before = ctx.spool.items().filter((i) => i.id.startsWith(`choice:${c.rev}:`));
+    if (before.some((i) => i.state === "stored" || (i.state === "sent" && i.signed?.record.kind === "project_choice"))) {
+      markChoiceSent(box, c); // the server has it, also under an older consent version; the mark was cut off
+      continue;
+    }
+    if (before.some((i) => i.lost && (i.state === "lost" || i.state === "signed"))) continue; // the server is asked first
+    const again = before.filter((i) => i.state === "dropped" || (i.state === "sent" && i.reason === "no_insights_consent")).length;
+    put(`choice:${c.rev}:${consentVersion}${again > 0 ? `:${again}` : ""}`, c.at, choiceContent(c, consentVersion), { key: c.key, rev: c.rev });
+  }
   try {
     for (const d of await ctx.drafts.list(owner)) {
       const content = insightContent(d);
@@ -199,7 +211,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const items = ctx.spool.items();
     const box = Box.open(ctx.paths);
     // 1. signed bytes still unsent after a network error: retried first, unchanged
-    const picked = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
+    const picked = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed && (isGap(i) || mayStillGo(ctx, i, box))).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
     // 2. drafts that are due: signed now, at send time, from the current head
     let head: Head | undefined = picked.length > 0 ? headOf(picked[picked.length - 1]!.signed!) : ctx.spool.head(installId);
