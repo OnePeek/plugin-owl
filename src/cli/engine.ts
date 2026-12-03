@@ -403,7 +403,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         continue;
       }
       if (target.lost && why === "record_too_old" && !fresh.has(target.id)) {
-        unsign(target); // asked again, dated now; a fresh one is not asked twice
+        // asked again, dated now; a fresh one is not asked twice. The server may hold this question, so its hash is kept too
+        unsign(target);
+        ctx.spool.append({ t: "lost", id: target.id, at: target.created, install_id: installId, ...target.lost, gap: true, others: [...(target.lost.others ?? []), target.signed!.record_hash] });
         ctx.saveControls(c);
         continue;
       }
@@ -449,6 +451,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       // an answer about the chain: from `expected` on nothing is stored, and nothing of what was signed just now
       for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) unsign(it, !fresh.has(it.id) && (typeof expected !== "number" || it.signed!.record.seq < expected));
       if (typeof expected === "number") notStoredFrom(expected);
+      // the last place holds one of the questions asked there, not the lost record: the next hash is tried
+      const last = why === "prev_hash_mismatch" ? ctx.spool.items().find((i) => i.state === "stored" && i.installId === installId && i.lost!.seq + 1 === expected) : undefined;
+      const [record_hash, ...others] = last?.lost!.others ?? [];
+      if (last && record_hash) {
+        ctx.spool.append({ t: "lost", id: last.id, at: last.created, install_id: installId, ...last.lost!, record_hash, others });
+        ctx.spool.append({ t: "stored", id: last.id, at: ctx.now() });
+        ctx.saveControls(c);
+        continue;
+      }
       if (!resynced && typeof expected === "number" && expected === lastSent + 1 && picked[0]!.signed!.record.seq !== expected) {
         resynced = true;
         ctx.saveControls(c);

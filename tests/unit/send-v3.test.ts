@@ -771,3 +771,77 @@ test("a choice file is damaged: the run before its bytes is sent at once, the re
   assert.deepEqual(recs(env).map((r) => r.project_ref), [other]);
   assert.equal(env.ctx.spool.items().filter((i) => i.state !== "sent").length, 2, "nothing is lost yet");
 });
+
+// ---- the real server's order: the age is checked before it looks what it holds
+
+const TOO_OLD = 8 * 24 * HOUR;
+for (const a of [true, false]) for (const q of [true, false]) for (const times of a || q ? [1] : [1, 2]) test(`record ${a ? "stored" : "not stored"}, question ${!a && q ? "stored" : "not stored"}, no receipt for either, then too old (${times}): the chain goes on and the No is told`, async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  const other = otherYes(env);
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, a);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  for (let i = 0; i < times; i++) {
+    lose(env, q && !a);
+    await send(env.ctx); // the question
+    env.clock.now += TOO_OLD;
+  }
+  await saveReady(env.ctx, mk(env, "n", { projectId: other }));
+  await settle(env, 6);
+  assert.deepEqual(told(env), [[shop, false]]);
+  whole(env, recs(env).map((r) => r.kind));
+  assert.equal(recs(env)[0]!.kind, a ? "insights" : "held");
+  assert.ok(recs(env).some((r) => r.kind === "insights" && r.project_ref === other), "new work goes too");
+});
+
+for (const stored of [1, 2]) test(`two questions in a row lost their receipts and got too old, the server holds number ${stored}`, async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, false);
+  await send(env.ctx);
+  later(env);
+  no(env);
+  lose(env, stored === 1);
+  await send(env.ctx);
+  env.clock.now += TOO_OLD;
+  // the first is refused as too old, then the second is made and gets no answer
+  const real = env.server.fetch;
+  let n = 0;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records") && ++n === 2) lose(env, stored === 2);
+    return real(u, i);
+  };
+  await send(env.ctx);
+  assert.equal(n, 2);
+  env.ctx.fetchImpl = real;
+  env.clock.now += TOO_OLD;
+  await settle(env, 6);
+  assert.deepEqual(told(env), [[shop, false]]);
+  whole(env, recs(env).map((r) => r.kind));
+});
+
+test("a No whose own record and question both lost their receipts and got too old: it is told", async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  no(env);
+  lose(env, false);
+  await send(env.ctx);
+  env.clock.now += TOO_OLD; // refused as too old, so the server is asked; the question is stored without a receipt
+  const real = env.server.fetch;
+  let n = 0;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records") && ++n === 2) lose(env, true);
+    return real(u, i);
+  };
+  await send(env.ctx);
+  assert.equal(n, 2);
+  env.ctx.fetchImpl = real;
+  env.clock.now += TOO_OLD;
+  await settle(env, 6);
+  assert.deepEqual(told(env), [[shop, false]]);
+  whole(env, recs(env).map((r) => r.kind));
+});

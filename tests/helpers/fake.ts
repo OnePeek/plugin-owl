@@ -127,29 +127,31 @@ export class FakeServer {
       if (f.network) throw new TypeError("fetch failed");
       return problem(f.status, f.reason ?? "unavailable", { ...(f.index !== undefined ? { failed_index: f.index } : {}), ...(f.field_codes ? { field_codes: f.field_codes } : {}), ...(f.expected_seq !== undefined ? { expected_seq: f.expected_seq } : {}) }, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
     }
-    if (this.revoked) return problem(403, "key_revoked");
-    if (this.paused) return problem(403, "install_paused");
     const recs = (JSON.parse(body) as { records: SignedRecord[] }).records;
     if (recs.length > 50) return problem(422, "batch_too_large");
+    // the whole request is read first (step 2), then the install is looked up (step 3)
+    for (let i = 0; i < recs.length; i++) if (validateRecord(recs[i]!.record).length > 0) return problem(422, "schema_invalid", { failed_index: i });
+    if (recs.some((e) => e.record.install_id !== this.installId)) return problem(404, "not_found");
+    if (this.revoked) return problem(403, "key_revoked");
+    if (this.paused) return problem(403, "install_paused");
     let last = this.accepted[this.accepted.length - 1];
     const fresh: SignedRecord[] = [];
     const receiptOf = (e: SignedRecord) => ({ install_id: this.installId, record_hash: e.record_hash, seq: e.record.seq, server_time: new Date().toISOString(), server_sig: "sig", receipt_key_id: "k1" });
     for (let i = 0; i < recs.length; i++) {
       const e = recs[i] as SignedRecord;
+      if (!this.installJwk || !verifyEnvelope(e, this.installJwk)) return problem(422, "bad_signature", { failed_index: i });
+      // step 4 comes before the server looks what it holds: also a stored record can be refused as too old
+      const created = Date.parse(e.record.created_at_device);
+      if (created > this.now() + this.maxClockAheadSeconds * 1000) return problem(422, "clock_ahead", { failed_index: i });
+      if (created < this.now() - this.maxAgeDays * 86_400_000) return problem(422, "record_too_old", { failed_index: i });
       // contract step 5: a record_hash already stored gets its ORIGINAL receipt, no new write
       if (this.accepted.some((a) => a.record_hash === e.record_hash)) continue;
-      if (validateRecord(e.record).length > 0) return problem(422, "schema_invalid", { failed_index: i });
-      if (e.record.install_id !== this.installId) return problem(404, "not_found");
-      if (!this.installJwk || !verifyEnvelope(e, this.installJwk)) return problem(422, "bad_signature", { failed_index: i });
+      const r = e.record;
+      if (r.schema !== "worklog_record.v3") return problem(422, "schema_retired", { failed_index: i });
       const expected_seq = (last?.record.seq ?? 0) + 1;
       if (e.record.seq < expected_seq) return problem(409, "seq_conflict", { failed_index: i, expected_seq });
       if (e.record.seq !== expected_seq) return problem(409, "seq_gap", { failed_index: i, expected_seq });
       if (e.record.prev_hash !== (last?.record_hash ?? "0".repeat(64))) return problem(409, "prev_hash_mismatch", { failed_index: i, expected_seq });
-      const created = Date.parse(e.record.created_at_device);
-      if (created > this.now() + this.maxClockAheadSeconds * 1000) return problem(422, "clock_ahead", { failed_index: i });
-      if (created < this.now() - this.maxAgeDays * 86_400_000) return problem(422, "record_too_old", { failed_index: i });
-      const r = e.record;
-      if (r.schema !== "worklog_record.v3") return problem(422, "schema_retired", { failed_index: i });
       if (r.consent_version !== undefined && (!this.consent || r.consent_version !== this.consentVersion)) return problem(422, "no_insights_consent", { failed_index: i });
       const hits = [...(r.items ?? []).flatMap((x, n) => (checkText(x.text).length > 0 ? [`items/${n}`] : [])), ...(r.skills ?? []).flatMap((x, n) => (checkText(x).length > 0 ? [`skills/${n}`] : []))];
       if (hits.length > 0) return problem(422, "content_held", { failed_index: i, field_codes: hits.map((h) => ({ path: `/records/${i}/record/${h}`, code: "refused_text" })) });
