@@ -10,7 +10,7 @@ export const TOOL = {
     "Answers a question from OnePeek Owl about the work done. Call it only when Owl asked, once, with the token from that question.",
     "Each item says in plain words what happened: at most 3 sentences and 600 characters. At most 5 highlights, and at most 8 of the other topics together.",
     "Leave out code, commands, quotes, paths, links, secrets, names of people, companies, clients, projects and repositories, ticket ids and money amounts. Such an item is dropped.",
-    "Set ask_user to true when you doubt that an item may be shared: the person is then asked first. If nothing is worth noting, send an empty list.",
+    "Set ask_user to true when you doubt that an item may be shared: the person is then asked first, word for word, and only a Yes sends it. If nothing is worth noting, send an empty list.",
   ].join(" "),
   inputSchema: {
     type: "object",
@@ -39,7 +39,7 @@ const ASK = (offer: BoxQuestion[]): string => ` The person must answer this. Cal
 
 /** The reply Claude sees: fixed words and counts, and the box when one is offered. */
 export function reply(r: SaveResult): { text: string; isError: boolean } {
-  if (r.ok) return { text: `Saved on this computer: ${r.saved}. Waiting for the person's yes: ${r.waiting}. Left out by the filter: ${r.left_out}. Do not send it again.${r.offer ? ASK(r.offer) : ""}`, isError: false };
+  if (r.ok) return { text: `Sent to OnePeek now: ${r.saved}. For the person to review: ${r.offer ? r.offer.length : 0}. Left out by the filter: ${r.left_out}. Do not send it again.${r.offer ? ASK(r.offer) : ""}`, isError: false };
   if (r.why === "form") return { text: `Nothing was saved. ${r.problem} Correct the form and call once more.`, isError: true };
   if (r.why === "token") return { text: "Nothing was saved: Owl has no open question for this token. Do not try again.", isError: true };
   return { text: "Nothing was saved: Owl cannot take an answer right now. Do not try again.", isError: true };

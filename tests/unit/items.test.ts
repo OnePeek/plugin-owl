@@ -10,7 +10,7 @@ import { holds, type Ground } from "../../src/ask/items.js";
 import { sessionDir } from "../../src/ask/session.js";
 import { openToken, openTokens } from "../../src/ask/token.js";
 import { send } from "../../src/cli/engine.js";
-import { deleteStopped } from "../../src/cli/waiting.js";
+import { deleteStopped } from "../../src/cli/engine.js";
 import { handle } from "../../src/hook/enqueue.js";
 import { onAsk } from "../../src/hook/ask.js";
 import { ASK_EVERY_MS, Drafts, MAX_READY } from "../../src/insight/drafts.js";

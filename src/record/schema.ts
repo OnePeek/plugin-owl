@@ -2,7 +2,7 @@
 // The validator mirrors the server's field codes so a record that would be rejected is never sent (AIP-E3).
 import { isToolId, type ToolId } from "../adapters/types.js";
 import { CAPS, COMMIT_PATTERN, SKILL_PATTERN } from "../insight/form.js";
-import { TOPICS, type Facts, type Item, type Source } from "../insight/types.js";
+import { TOPICS, type Facts, type Item, type RecordSource } from "../insight/types.js";
 import type { KeyStoreKind } from "../sign/keys.js";
 
 interface Head {
@@ -22,9 +22,9 @@ interface Head {
 }
 export interface RecordV3 extends Head {
   schema: "worklog_record.v3";
-  kind: "insights" | "project_choice" | "held" | "expired";
+  kind: "insights" | "project_choice" | "held" | "expired" | "withheld";
   rules_sha256: string;
-  source?: Source;
+  source?: RecordSource;
   period?: { start: string; end: string };
   session_ref?: string;
   project_ref?: string;
@@ -34,7 +34,12 @@ export interface RecordV3 extends Head {
   facts?: Facts;
   commit_ids?: string[];
   consent_version?: string;
+  /** `withheld` only: how many items were held back on this computer. */
+  count?: number;
 }
+/** `daily` and `past` stay valid for stored records; this build sends neither (decision 624). */
+const INSIGHT_SOURCES = ["hourly", "session_start", "session_end", "daily", "past"];
+const WITHHELD_SOURCES = ["review", "filter"];
 /** A record an older build sent: kept with its receipt, never built or sent again. */
 export interface RecordV2 extends Head {
   schema: "worklog_record.v2";
@@ -57,11 +62,12 @@ const DATE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MODEL = /^[A-Za-z0-9._:-]{1,64}$/;
 const HEAD = ["schema", "kind", "env", "audience", "install_id", "seq", "prev_hash", "created_at_device", "key_store", "plugin_version", "plugin_build_sha256", "rules_sha256", "tool", "tool_version"];
-const CONTENT = ["source", "period", "session_ref", "project_ref", "included", "items", "skills", "facts", "commit_ids", "consent_version"];
+const CONTENT = ["source", "period", "session_ref", "project_ref", "included", "items", "skills", "facts", "commit_ids", "consent_version", "count"];
 /** What each kind must have, and what it may have. */
 const FIELDS: Record<RecordV3["kind"], { must: string[]; may: string[] }> = {
   insights: { must: ["source", "period", "project_ref", "items", "consent_version"], may: ["session_ref", "skills", "facts", "commit_ids"] },
   project_choice: { must: ["project_ref", "included", "consent_version"], may: [] },
+  withheld: { must: ["source", "project_ref", "count", "consent_version"], may: [] },
   held: { must: ["reason_code"], may: [] },
   expired: { must: ["reason_code"], may: [] },
 };
@@ -121,7 +127,8 @@ export function validateRecord(r: unknown): FieldCode[] {
   if (has("session_ref")) str(r["session_ref"], "session_ref", UUID, 36);
   if (has("consent_version")) str(r["consent_version"], "consent_version", /^/, 32);
   if (has("included") && typeof r["included"] !== "boolean") bad("included", "type");
-  if (has("source") && !["hourly", "daily", "past"].includes(r["source"] as string)) bad("source", "enum");
+  if (has("source") && !(kind === "withheld" ? WITHHELD_SOURCES : INSIGHT_SOURCES).includes(r["source"] as string)) bad("source", "enum");
+  if (has("count")) int(r["count"], "count", 1, CAPS.items);
   const p = r["period"];
   if (p !== undefined) {
     if (!isObj(p)) bad("period", "type");

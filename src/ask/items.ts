@@ -1,4 +1,4 @@
-// The box about waiting items (decision 516). The save tool opens one batch; before the box is drawn the hook compares Claude's
+// The review box about flagged items (decisions 516, 621). Each save with flagged items opens one batch, shown at once; before the box is drawn the hook compares Claude's
 // input with the batch, after it the hook takes the person's answer; the helper applies it. These files hold item ids and keyed
 // hashes, never an item's text: their key is an ordinary file, so the hook needs no key store.
 import { randomUUID } from "node:crypto";
@@ -9,8 +9,8 @@ import { epoch, itemsDir, type Box } from "../state/store.js";
 import { removeDir } from "../state/remove.js";
 import { chatAllowed, sessionDir } from "./session.js";
 
-/** At most one batch every 3 days for the whole computer; a batch is over when the next may come. */
-export const ASK_EVERY_MS = 3 * 24 * 3_600_000;
+/** A batch is over when its chat ended (its items count as No), or when the next save opens one. */
+export const chatEnded = (box: Box, chat: string): boolean => existsSync(box.path(`${chat}/ended`));
 
 /** Why a batch counts: all of it must still hold when the box is drawn, when it is answered and when the answer is applied. */
 export interface Ground {
@@ -51,8 +51,6 @@ export function holds(box: Box, g: Ground): boolean {
   return c !== undefined && yesOf(c) === g.yes && projectAllowed(box, c);
 }
 
-export const hadQuestion = (box: Box, sessionId: string): boolean => existsSync(box.path(`${sessionDir(box, sessionId)}/question`));
-
 /** The last batch: `busy`, its answer is not applied yet; `undrawn`, its items, if the person never saw the box. */
 export function lastBatch(box: Box): { busy: boolean; undrawn: string[] } {
   const b = box.read<Batch>(OPEN);
@@ -60,9 +58,20 @@ export function lastBatch(box: Box): { busy: boolean; undrawn: string[] } {
   return { busy: existsSync(box.path(answeredRel(b))), undrawn: existsSync(box.path(shownRel(b))) ? [] : b.items };
 }
 
-/** Ends the last batch. With items, opens the next one: the one Owl question of this chat. False: the chat had one. */
+/** The items of the open batch that may still be answered: the helper counts every other flagged item as a No. */
+export function openItems(box: Box): string[] {
+  const b = box.read<Batch>(OPEN);
+  return b && !chatEnded(box, b.chat) ? b.items : [];
+}
+
+/** A review box is offered and not answered yet (status `waiting_review`). */
+export function reviewWaits(box: Box): boolean {
+  const b = box.read<Batch>(OPEN);
+  return b !== undefined && !chatEnded(box, b.chat) && !existsSync(box.path(answeredRel(b)));
+}
+
+/** Ends the last batch. With items, opens the next one in this chat. */
 export function openBatch(box: Box, sessionId: string, ground: Ground, items: { id: string; text: string }[], now: number): boolean {
-  if (items.length > 0 && !box.create(`${sessionDir(box, sessionId)}/question`, { kind: "items" })) return false;
   endBatch(box);
   if (items.length === 0) return true;
   const b: Batch = { ...ground, id: randomUUID(), chat: sessionDir(box, sessionId), items: items.map((i) => i.id), hashes: items.map((i) => hashOf(box, itemQuestion(i.text).question)), at: now };
@@ -77,7 +86,7 @@ export const endBatch = (box: Box): void => removeDir(itemsDir(box.paths.root));
 /** The batch this chat may still answer. */
 function live(box: Box, sessionId: string, now: number): Batch | undefined {
   const b = box.read<Batch>(OPEN);
-  if (!b || b.chat !== sessionDir(box, sessionId) || now < b.at || now - b.at >= ASK_EVERY_MS) return undefined;
+  if (!b || b.chat !== sessionDir(box, sessionId) || now < b.at || chatEnded(box, b.chat)) return undefined;
   return holds(box, b) && chatAllowed(box, sessionId) && !existsSync(box.path(answeredRel(b))) ? b : undefined;
 }
 

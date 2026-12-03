@@ -5,9 +5,9 @@ import { allChoices, choiceOf } from "../project/choices.js";
 import { ChoicesPage, done, pageRows } from "../project/page.js";
 import { openBrowser } from "../send/loopback.js";
 import { servePage, type PageAnswer, type PageRequest } from "../send/page.js";
-import { Box, readState, saveOrder, wipeAsk } from "../state/store.js";
+import { Box, endIfDisconnected, readState, saveOrder, wipeAsk } from "../state/store.js";
 import { withLock } from "./lock.js";
-import { endIfDisconnected, NOT_DELETED, purge } from "./waiting.js";
+import { NOT_DELETED, purge } from "./engine.js";
 import type { Ctx } from "./ctx.js";
 import type { Out } from "./commands.js";
 

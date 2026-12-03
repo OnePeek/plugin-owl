@@ -16,7 +16,7 @@ import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { readState, savedState } from "../state/store.js";
+import { readState, savedState, takeConnected } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -108,8 +108,11 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
   if (CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) detach(helperJs, adapter, DRAIN_ENV);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
-  if (!opened && !out) return undefined;
-  return JSON.stringify({ ...out, ...(opened ? { systemMessage: OPENED } : {}) });
+  // after Connect, the next message shows the one line (decision 621)
+  const line = name === "prompt" && existsSync(home.vaultFile) ? takeConnected(home.root) : undefined;
+  if (!opened && !out && !line) return undefined;
+  const said = opened ? OPENED : line && out?.systemMessage ? `${line}. ${out.systemMessage}` : (line ?? out?.systemMessage);
+  return JSON.stringify({ ...out, ...(said ? { systemMessage: said } : {}) });
 }
 
 function main(): void {

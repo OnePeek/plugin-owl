@@ -23,18 +23,20 @@ export interface BuildMeta {
 /** The parts of a record only the person's work fills in. */
 export type Content =
   | ({ kind: "insights" } & Required<Pick<RecordV3, "source" | "period" | "project_ref" | "items" | "consent_version">> & Pick<RecordV3, "session_ref" | "skills" | "facts" | "commit_ids">)
-  | ({ kind: "project_choice" } & Required<Pick<RecordV3, "project_ref" | "included" | "consent_version">>);
+  | ({ kind: "project_choice" } & Required<Pick<RecordV3, "project_ref" | "included" | "consent_version">>)
+  | ({ kind: "withheld" } & Required<Pick<RecordV3, "source" | "project_ref" | "count" | "consent_version">>);
 
-/** The content of a draft. Undefined when it has no consent version: such a draft cannot be sent. */
-export function insightContent(d: ReadyDraft): Content | undefined {
-  if (d.consentVersion === undefined) return undefined;
+/** The content of a draft. A draft saved without a consent version goes with the one that counts now (`current`). */
+export function insightContent(d: ReadyDraft, current: string): Content {
+  const consentVersion = d.consentVersion ?? current;
+  if (d.withheld) return { kind: "withheld", source: d.withheld.source, project_ref: d.projectId, count: d.withheld.count, consent_version: consentVersion };
   return {
     kind: "insights",
     source: d.source,
     period: { start: d.periodStart, end: d.periodEnd },
     project_ref: d.projectId,
     items: d.items.map(({ topic, text, asked }) => ({ topic, text, asked })),
-    consent_version: d.consentVersion,
+    consent_version: consentVersion,
     ...(d.sessionRef === undefined ? {} : { session_ref: d.sessionRef }),
     ...(d.skills.length === 0 ? {} : { skills: [...d.skills] }),
     ...(d.facts === undefined || d.source === "past" ? {} : { facts: { started_at_device: d.facts.started_at_device, ended_at_device: d.facts.ended_at_device, turn_count: d.facts.turn_count, ...(d.facts.model_id === undefined ? {} : { model_id: d.facts.model_id }) } }),
@@ -56,6 +58,11 @@ export function buildContent(m: BuildMeta, c: Content): RecordV3 {
   r.consent_version = c.consent_version;
   if (c.kind === "project_choice") {
     r.included = c.included;
+    return r;
+  }
+  if (c.kind === "withheld") {
+    r.source = c.source;
+    r.count = c.count;
     return r;
   }
   r.source = c.source;

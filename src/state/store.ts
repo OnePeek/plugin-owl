@@ -450,3 +450,23 @@ export class Box {
 }
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+/** The one line after Connect (decision 621): the account email, kept only until the next message shows it. */
+const connectedFile = (root: string): string => join(root, "connected.json");
+
+export function noteConnected(root: string, email: string | undefined): void {
+  writeJsonPrivate(connectedFile(root), email ? { email } : {});
+}
+
+/** The line, once: of many hooks exactly one takes the note (an atomic rename). */
+export function takeConnected(root: string): string | undefined {
+  const mine = `${connectedFile(root)}.${randomBytes(6).toString("hex")}.taken`;
+  try {
+    renameSync(connectedFile(root), mine);
+  } catch {
+    return undefined;
+  }
+  const { email } = readJson<{ email?: unknown }>(mine, {});
+  rmSync(mine, { force: true });
+  return typeof email === "string" && email !== "" ? `OnePeek Owl is connected to ${email}` : "OnePeek Owl is connected";
+}

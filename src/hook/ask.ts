@@ -1,6 +1,7 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
 import { itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items.js";
+import { reportDue } from "../ask/claim.js";
 import { askNow } from "../ask/stop.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
@@ -13,12 +14,15 @@ import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from ".
 
 export interface HookOut {
   systemMessage?: string;
+  /** Stop only: Claude goes on in the same turn and answers `reason` (decision 621). */
+  decision?: "block";
+  reason?: string;
   hookSpecificOutput?: { hookEventName: string; additionalContext?: string; permissionDecision?: "deny"; permissionDecisionReason?: string };
   /** Not printed: an answer about waiting items is there for the background helper. */
   helper?: true;
 }
 
-const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it. A box that was shown once is not shown again.";
+const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it.";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -49,17 +53,6 @@ function passing(box: Box, ev: Record<string, unknown>, sid: string): void {
   notePassing(box, sid, projectOf(cwd), placesOf(cwd));
 }
 
-/** The box about waiting items in a chat that had one, in another call than the one that counts: its answer would be ignored. */
-function shownBefore(box: Box, sid: string, ev: Record<string, unknown>): boolean {
-  const start = itemQuestion("").question.slice(0, -1);
-  const item = inputQuestions(ev["tool_input"]).some((q) => {
-    const { header, question } = (q ?? {}) as Record<string, unknown>;
-    return header === HEADER && str(question).startsWith(start);
-  });
-  if (!item || box.read<{ kind?: string }>(`${sessionDir(box, sid)}/question`)?.kind !== "items") return false;
-  return !box.list("items").some((n) => n.startsWith("shown.") && box.read<{ call: string }>(`items/${n}`)?.call === callId(ev));
-}
-
 /** Which of Owl's boxes the person said no in, by its wording alone. A dismissed box is none. */
 function owlNo(ev: Record<string, unknown>): "project" | "item" | undefined {
   const answers = answersOf(ev) ?? {};
@@ -81,7 +74,7 @@ const YES_STUCK = "Your earlier Yes could not be removed, so Owl is paused every
 
 /** A No that was not recorded is never silent. */
 function told(what: "project" | "item", then: string): HookOut {
-  const item = "This text is not sent without your Yes. If it still waits, OnePeek Owl may ask about it again.";
+  const item = "This text is not sent without your Yes.";
   return { systemMessage: `OnePeek Owl: your No to this question was not saved. ${what === "item" ? item : then}` };
 }
 
@@ -172,7 +165,7 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
     if (ev["tool_name"] !== "AskUserQuestion" || !canAsk) return undefined;
     if (name === "PreToolUse") {
       boxShown(box, sid, ev);
-      return itemsShown(box, sid, ev, now) === "deny" || shownBefore(box, sid, ev) ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
+      return itemsShown(box, sid, ev, now) === "deny" ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
     }
     const said = answered(box, sid, ev, now);
     if (itemsAnswered(box, sid, ev, now)) return { ...said, helper: true };
@@ -185,14 +178,23 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
   const places = placesOf(cwd);
   (name === "UserPromptSubmit" ? notePassing : noteVisit)(box, sid, p, places);
   if (p && projectAllowed(box, p) && chatAllowed(box, sid)) noteTime(box, sid, now, name === "Stop", name === "UserPromptSubmit" ? undefined : ev["model"]);
+  if (name === "SessionEnd") {
+    // nothing can be asked in a chat that is gone: the next session start of the project asks (decision 624)
+    box.create(`${sessionDir(box, sid)}/ended`, { at: now });
+    if (p && projectAllowed(box, p) && chatAllowed(box, sid)) reportDue(box, p.key, now);
+    return undefined;
+  }
   if (!canAsk || places.some((x) => folderOff(box.paths.stateFile, x))) return undefined;
-  if (name === "SessionStart") {
-    sweepChats(box, now);
+  if (name === "SessionStart" || name === "UserPromptSubmit") {
+    if (name === "SessionStart") sweepChats(box, now);
+    // the project question first; a chat that was open when Owl connected gets it at its next message
     const n = startNote(box, sid, p, now);
-    if (n?.context) return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: n.context } };
-    return n?.line ? { systemMessage: n.line } : undefined;
+    if (n?.context) return { hookSpecificOutput: { hookEventName: name, additionalContext: n.context } };
+    if (n?.line) return { systemMessage: n.line };
+    const text = name === "SessionStart" ? askNow(box, sid, p, now, p && treeOf(cwd, p), true) : undefined;
+    return text ? { hookSpecificOutput: { hookEventName: name, additionalContext: text } } : undefined;
   }
   if (name !== "Stop" || ev["stop_hook_active"] !== false) return undefined; // unclear counts as active: never a loop
   const text = askNow(box, sid, p, now, p && treeOf(cwd, p));
-  return text ? { hookSpecificOutput: { hookEventName: "Stop", additionalContext: text } } : undefined;
+  return text ? { decision: "block", reason: text } : undefined;
 }

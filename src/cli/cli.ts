@@ -13,7 +13,7 @@ import { choices } from "./choices.js";
 import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { hasOldFiles } from "../state/old.js";
 import { ordersWait, type Mode } from "../state/store.js";
-import { NOT_DELETED } from "./waiting.js";
+import { NOT_DELETED } from "./engine.js";
 import { openCtx, ToolNotShipped, type Ctx } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
 import { adapterFor, shippedTools } from "../adapters/index.js";

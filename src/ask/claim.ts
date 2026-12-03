@@ -1,4 +1,5 @@
-// The one claim per project for the whole computer: of all chats, exactly one asks, at most once an hour (LLD 4a).
+// The one claim per project for the whole computer: of all chats, exactly one asks, at most once an hour (LLD 4a), plus
+// once at the session start after a chat of the project ended.
 // Claims are numbered files; making the next number is atomic, so nobody needs a lock.
 import { rmSync } from "node:fs";
 import type { Box } from "../state/store.js";
@@ -17,25 +18,38 @@ function latest(box: Box, dir: string): { n: number; at?: number } {
   return { n, ...(n > 0 ? { at: box.read<{ at: number }>(`${dir}/${n}`)?.at ?? 0 } : {}) };
 }
 
-/** Cheap look, before the one claim is tried. A clock set back must not silence a project for longer than an hour. */
-export function due(box: Box, key: string, now: number): boolean {
-  const { at } = latest(box, dirOf(box, key));
-  return at === undefined || Math.abs(now - at) >= HOUR_MS;
+/** A chat of the project ended: nothing can be asked in it any more, so the next session start asks at once (decision 624). */
+export function reportDue(box: Box, key: string, now: number): void {
+  box.write(`${dirOf(box, key)}/due`, { at: now });
 }
 
-/** The claim, won by one caller; `since` is the time the project was included. */
-export function claim(box: Box, key: string, since: number, now: number): { source: Source; from: number } | undefined {
+const isDue = (box: Box, dir: string): boolean => box.read<{ at: number }>(`${dir}/due`) !== undefined;
+
+/** Cheap look, before the one claim is tried. A clock set back must not silence a project for longer than an hour. */
+export function due(box: Box, key: string, now: number, start = false): boolean {
+  const dir = dirOf(box, key);
+  const { at } = latest(box, dir);
+  return at === undefined || Math.abs(now - at) >= HOUR_MS || (start && isDue(box, dir));
+}
+
+/**
+ * The claim, won by one caller. The question covers the time since the last answer; the first one in a project, and any
+ * before a first answer, the past 30 days. It is marked asked, not answered: with no answer, the next one asks again.
+ */
+export function claim(box: Box, key: string, now: number, start = false): { source: Source; from: number; first: boolean } | undefined {
   const dir = dirOf(box, key);
   const { n, at } = latest(box, dir);
-  if (at !== undefined && Math.abs(now - at) < HOUR_MS) return undefined;
+  const owed = start && isDue(box, dir);
+  if (at !== undefined && Math.abs(now - at) < HOUR_MS && !owed) return undefined;
   if (!box.create(`${dir}/${n + 1}`, { at: now })) return undefined;
   if (n > 1) rmSync(box.path(`${dir}/${n - 1}`), { force: true }); // two stay, so a slow chat cannot reuse a number
-  if (box.create(`${dir}/past`, { at: now })) return { source: "past", from: now - PAST_DAYS * DAY_MS };
-  if (at !== undefined && utcDay(at) === utcDay(now)) return { source: "hourly", from: now - HOUR_MS };
-  return { source: "daily", from: Math.min(now, box.read<{ at: number }>(`${dir}/reported`)?.at ?? since) };
+  if (owed) rmSync(box.path(`${dir}/due`), { force: true });
+  const last = box.read<{ at: number }>(`${dir}/reported`)?.at;
+  const from = last === undefined ? now - PAST_DAYS * DAY_MS : Math.max(now - PAST_DAYS * DAY_MS, Math.min(now, last));
+  return { source: start || last === undefined ? "session_start" : "hourly", from, first: last === undefined };
 }
 
-/** An answer came: the next daily question starts from here. */
+/** An answer came: the next question starts from here. */
 export function reported(box: Box, key: string, now: number): void {
   box.write(`${dirOf(box, key)}/reported`, { at: now });
 }

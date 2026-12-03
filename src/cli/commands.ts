@@ -11,11 +11,11 @@ import { CLIENT_ID, PATHS, SCOPE } from "../send/contract.js";
 import { openBrowser, waitForCallback, type Callback, type Done, type DoneReason } from "../send/loopback.js";
 import { recallHere, setHere } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
-import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, type Mode, type Start } from "../state/store.js";
+import { beginStart, boundTo, changeState, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
 import { withLock } from "./lock.js";
-import { deleteForDisconnect, deleteLater, endIfDisconnected, NOT_DELETED, orderFor, purge } from "./waiting.js";
+import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
 import { dropUnsent } from "../state/migrate.js";
@@ -361,6 +361,11 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     // no version from the server: nothing is asked or sent until it says one
     writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
     rmSync(ctx.paths.disconnectedFile, { force: true });
+    try {
+      noteConnected(ctx.paths.root, email);
+    } catch {
+      // only the line is lost
+    }
     try {
       if (savedOn(ctx.paths)) start?.finish();
       else start?.cancel(); // a saved pause or off: only a resume makes the file

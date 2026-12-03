@@ -1,5 +1,6 @@
-// The one-use token in each question. Stored only as a hash, with the project, chat, source, period and expiry it was made
-// for. The save tool hands it back; with no valid token nothing is saved (AIP-H2.8).
+// The one-use token in each question. Stored only as a hash, with the project, chat, source and period it was made for. The
+// save tool hands it back; with no valid token nothing is saved (AIP-H2.8). It has no expiry: a late answer is taken
+// (decision 621); the next question of the project replaces it.
 import { createHash, randomBytes } from "node:crypto";
 import { renameSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -7,11 +8,11 @@ import { defaultPaths, type Paths } from "../paths.js";
 import { allChoices, choiceOf, offNames, projectAllowed } from "../project/choices.js";
 import { flagOff, isOff } from "../state/off.js";
 import { Box, dropOpen, epoch, readJson, readState } from "../state/store.js";
-import { HOUR_MS, reported } from "./claim.js";
+import { reported } from "./claim.js";
 import { chatAllowed, type Facts } from "./session.js";
 
-/** The contract's `source`. There is no `ask_user` source: an item the person was asked about keeps the one it came with. */
-export type Source = "hourly" | "daily" | "past";
+/** The contract's `source` this build asks with. An item the person was asked about keeps the one it came with. */
+export type Source = "hourly" | "session_start";
 
 export interface AskTicket {
   /** The contract's random `project_ref`. */
@@ -30,7 +31,6 @@ export interface AskTicket {
   facts?: Facts;
   /** Names of left-out projects, for the device filter. */
   offNames: string[];
-  expiresAt: number;
 }
 
 export interface OpenInput {
@@ -54,7 +54,6 @@ interface Stored extends Omit<AskTicket, "offNames"> {
   off: string[];
 }
 
-export const TOKEN_MS = HOUR_MS;
 const TOKEN = /^[A-Za-z0-9_-]{32}$/;
 const hash = (token: string): string => createHash("sha256").update(token).digest("hex");
 
@@ -75,7 +74,7 @@ export function openToken(input: OpenInput): string {
   const dir = `tokens/${box.name(c.key)}`;
   for (const n of box.list(dir)) rmSync(box.path(`${dir}/${n}`), { force: true });
   const { sessionId, sessionRef, source, periodStart, periodEnd, facts } = input;
-  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts && source !== "past" ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, expiresAt: input.now + TOKEN_MS, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
+  const s: Stored = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
   box.write(`${dir}/${hash(token)}`, s);
   return token;
 }
@@ -87,9 +86,9 @@ interface Good {
 }
 
 /** Everything the token was made under still holds: account, install, consent, choice, no pause. */
-function check(box: Box, s: Stored | undefined, now: number): Good | null {
+function check(box: Box, s: Stored | undefined): Good | null {
   const { paths } = box;
-  if (!s || now >= s.expiresAt || now < s.expiresAt - TOKEN_MS) return null;
+  if (!s) return null;
   if (s.installId !== box.who.installId || s.accountId !== box.who.accountId || s.consentVersion !== box.who.consentVersion) return null;
   const c = choiceOf(box, s.key);
   if (!c || c.rev !== s.rev || c.ref !== s.projectId || s.epoch !== epoch(paths.root)) return null;
@@ -100,7 +99,7 @@ function check(box: Box, s: Stored | undefined, now: number): Good | null {
   return { box, key: c.key, ticket: { ...ticket, offNames: [...new Set([...asked, ...off])].sort() } };
 }
 
-function find(token: string, now: number, paths: Paths, take: boolean): Good | null {
+function find(token: string, paths: Paths, take: boolean): Good | null {
   if (typeof token !== "string" || !TOKEN.test(token)) return null;
   const box = Box.open(paths);
   if (!box) return null;
@@ -110,7 +109,7 @@ function find(token: string, now: number, paths: Paths, take: boolean): Good | n
     const rel = `tokens/${dir}/${h}`;
     if (!take) {
       const s = box.read<Stored>(rel);
-      if (s) return check(box, s, now);
+      if (s) return check(box, s);
       continue;
     }
     const mine = `${rel}.${randomBytes(6).toString("hex")}.taken.tmp`;
@@ -121,19 +120,19 @@ function find(token: string, now: number, paths: Paths, take: boolean): Good | n
     }
     const s = box.readAs<Stored>(mine, rel);
     rmSync(box.path(mine), { force: true });
-    return check(box, s, now);
+    return check(box, s);
   }
   return null;
 }
 
 /** The ticket of a token that is good now. It stays unused. */
 export function peekToken(token: string, now: number, paths: Paths = defaultPaths()): AskTicket | null {
-  return find(token, now, paths, false)?.ticket ?? null;
+  return find(token, paths, false)?.ticket ?? null;
 }
 
 /** The ticket, once, and only if everything it was made under still holds. */
 export function takeToken(token: string, now: number, paths: Paths = defaultPaths()): AskTicket | null {
-  const good = find(token, now, paths, true);
+  const good = find(token, paths, true);
   if (!good) return null;
   reported(good.box, good.key, now);
   return good.ticket;

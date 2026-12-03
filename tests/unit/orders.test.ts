@@ -11,7 +11,7 @@ import { changeMode, connect, orderMode, status } from "../../src/cli/commands.j
 import { runMode } from "../../src/cli/cli.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { send } from "../../src/cli/engine.js";
-import { sweepDrafts } from "../../src/cli/waiting.js";
+import { sweepDrafts } from "../../src/cli/engine.js";
 import { folderKey } from "../../src/project/key.js";
 import { allChoices, choiceOf, folderOff, markChoiceSent, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import { onAsk, type HookOut } from "../../src/hook/ask.js";
