@@ -1,8 +1,8 @@
 // Coverage sync (LLD section 4c "Server coverage", "Job ledger"): the server is the source of truth for what is done.
-// From a fresh heartbeat answer the helper (1) takes the server clock (F20), (2) keeps a new project key and drops open
-// daily and past jobs of refs that no longer exist, (3) marks every local job the server stored as acked (F2), and
-// (4) makes the missing past and daily jobs (F4: a lost ledger is rebuilt here). Acked jobs are never made again, and
-// there is at most one open daily job per project.
+// From a fresh heartbeat answer the helper (1) takes the server clock (F20), (2) keeps a new project key and drops the
+// open, not yet queued daily and past jobs of refs that no longer exist (a queued report is the sender's), (3) marks every
+// local job the server stored as acked (F2), and (4) makes the missing past and daily jobs (F4: a lost ledger is rebuilt
+// here). Acked jobs are never made again, and there is at most one open daily job per project.
 import { originUrl, type GitExec } from "../git/log.js";
 import { dailyWindow, jobId, pastWindow, projectRef, type JobKind, type JobWindow } from "../jobs/id.js";
 import type { Ledger } from "../jobs/ledger.js";
@@ -52,7 +52,7 @@ export async function syncCoverage(a: HeartbeatAnswer, d: SyncDeps): Promise<Syn
   for (const j of d.ledger.scan().jobs) {
     if (!OPEN.has(j.state)) continue;
     if (acked.has(j.id)) await d.ledger.move(j.id, "acked", {}, at);
-    else if (keyChanged && j.kind !== "hourly" && !refs.has(j.project_ref)) await d.ledger.move(j.id, "dropped", { last_error: "project_key_changed" }, at);
+    else if (keyChanged && j.kind !== "hourly" && j.state !== "queued" && !refs.has(j.project_ref)) await d.ledger.move(j.id, "dropped", { last_error: "project_key_changed" }, at);
   }
 
   const id = d.local.identity();

@@ -64,7 +64,7 @@ export class Helper {
   }
 
   async pass(o: { sessionStart?: boolean } = {}): Promise<PassEnd> {
-    this.lock = HelperLock.take(HelperLock.fileIn(this.d.paths.helperDir), { now: this.localNow(), ...(this.d.alive ? { alive: this.d.alive } : {}) });
+    this.lock = HelperLock.take(HelperLock.fileIn(this.d.paths.helperDir), { ...(this.d.alive ? { alive: this.d.alive } : {}) });
     if (!this.lock) return "busy";
     try {
       if (!this.d.local.identity()) return "signed_out";

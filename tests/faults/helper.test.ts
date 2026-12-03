@@ -1,0 +1,291 @@
+// Owl v3 helper by injected fault (LLD section 4c failure catalogue): F1-F5, F7, F9, F12, F17-F20, the flag error, caps,
+// ledger rebuild from coverage, the review wait and the project key change. Every port is a fake (tests/helpers/owl-world).
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import { test } from "node:test";
+import { HelperLock } from "../../src/helper/lock.js";
+import { jobId, pastWindow, projectRef } from "../../src/jobs/id.js";
+import { claudeArgs } from "../../src/run/launch.js";
+import { answer, DAY, KEY, world, type World } from "../helpers/owl-world.js";
+
+const MIN = 60_000;
+const REF = projectRef(KEY, undefined, "/work/app");
+const idOf = (kind: "daily" | "past", window: { from: string; to: string }): string => jobId({ account_ref: "acct-ref-1", project_ref: REF, kind, window });
+const PAST = idOf("past", pastWindow("2026-12-01"));
+const covered = (w: World, last = "2026-12-03"): void => void (w.server.projects = [{ project_ref: REF, past: "covered", last_daily_date: last, last_hourly_at: null, jobs_today: { daily: 0, past: 0 } }]);
+const later = (w: World, ms: number): void => void (w.clock.t += ms);
+const states = (w: World): Record<string, string> => Object.fromEntries(w.ledger().scan().jobs.map((j) => [`${j.kind}`, j.state]));
+const crash = (stderr: string): { kind: "crash"; code: number; stderr: string; stdout: string } => ({ kind: "crash", code: 1, stderr, stdout: "" });
+
+test("first pass: coverage none makes past and daily jobs, runs them with the exact argv, sends and acks them", async () => {
+  const w = world();
+  assert.equal(await w.helper().pass({ sessionStart: true }), "done");
+  const daily = idOf("daily", { from: "2026-12-01T00:00:00Z", to: "2026-12-04T00:00:00Z" });
+  assert.deepEqual(w.outbox.put_.map((p) => p.id), [PAST, daily], "past first, then daily");
+  assert.deepEqual(w.runner.calls.map((c) => [c.bin, c.args, c.cwd]), [["/usr/local/bin/claude", claudeArgs(false), "/work/app"], ["/usr/local/bin/claude", claudeArgs(false), "/work/app"]]);
+  for (const c of w.git.calls.filter((a) => a.includes("log"))) {
+    assert.ok(c.includes("--author=me@example.test") && c.includes("--no-merges"));
+    for (const bad of ["-p", "--patch", "--all", "--stat", "--format=%B", "--branches"]) assert.ok(!c.includes(bad), bad);
+  }
+  assert.deepEqual(states(w), { past: "acked", daily: "acked" });
+  assert.equal(w.local.projectKey(), KEY);
+  assert.equal(w.server.bodies[0]?.state, "working");
+});
+
+test("F2 + F17: a lost receipt stays queued, then coverage's acked ids end it; it is never made again", async () => {
+  const w = world();
+  covered(w, "2026-11-30");
+  w.outbox.answer = () => "later";
+  await w.helper().pass({ sessionStart: true });
+  const id = w.outbox.put_[0]!.id;
+  assert.equal(w.ledger().get(id)?.state, "queued");
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.ledger().get(id)?.state, "queued", "F17/F1: retried, never dropped");
+  w.server.acked = [id];
+  covered(w, "2026-12-03");
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.ledger().get(id)?.state, "acked");
+  assert.equal(w.runner.calls.length, 1);
+});
+
+test("F4: a deleted ledger is rebuilt from coverage: acked jobs are not made again, missing ones are", async () => {
+  const w = world();
+  await w.helper().pass({ sessionStart: true });
+  rmSync(w.paths.jobsDir, { recursive: true });
+  covered(w);
+  w.server.acked = [PAST];
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.deepEqual(w.ledger().scan().jobs, [], "past covered, daily up to yesterday covered: nothing to make");
+  rmSync(w.paths.jobsDir, { recursive: true, force: true });
+  w.server.projects = [];
+  w.server.acked = [];
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.deepEqual(Object.keys(states(w)).sort(), ["daily", "past"], "coverage lost too: made again with the same ids (server dedupes)");
+  assert.ok(w.ledger().get(PAST));
+});
+
+test("F5 + decision 688: hangs are retried after 1 h, 6 h and the next day, then end gave_up attempts_exhausted (4 runs)", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.runner.ends = [{ kind: "timeout" }, { kind: "timeout" }, { kind: "timeout" }, { kind: "timeout" }];
+  await w.helper().pass({ sessionStart: true });
+  const job = () => w.ledger().scan().jobs[0]!;
+  assert.deepEqual([job().state, job().attempts, job().next_try, job().last_error], ["due", 1, "2026-12-04T10:00:00Z", "timeout"]);
+  later(w, 30 * MIN);
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 1, "not before its next try");
+  later(w, 30 * MIN);
+  await w.helper().pass();
+  assert.deepEqual([job().attempts, job().next_try], [2, "2026-12-04T16:00:00Z"]);
+  later(w, 6 * 60 * MIN);
+  await w.helper().pass();
+  assert.deepEqual([job().attempts, job().next_try], [3, "2026-12-05T00:00:00Z"]);
+  w.clock.t = Date.parse("2026-12-05T00:01:00Z");
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 4);
+  assert.deepEqual(w.outbox.put_.map((p) => p.report), [{ outcome: "gave_up", reason: "attempts_exhausted" }]);
+  assert.equal(job().state, "acked");
+  covered(w, "2026-12-05");
+  later(w, DAY);
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 4, "never a retry loop");
+});
+
+test("F9: claude missing keeps the job due with its attempts, stops runs for the server day and shows Problem", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  await w.helper({ run: { runner: w.runner.fn, claude: () => undefined, env: {}, template: "{{COMMITS}}", reported: () => [] } }).pass({ sessionStart: true });
+  const j = w.ledger().scan().jobs[0]!;
+  assert.deepEqual([j.state, j.attempts, j.last_error], ["due", 0, "claude_not_found"]);
+  later(w, 2 * 60 * MIN);
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 0, "found again, but not today");
+  assert.deepEqual([w.server.bodies[1]?.state, w.server.bodies[1]?.reason], ["problem", "claude_not_found"]);
+  w.clock.t = Date.parse("2026-12-05T08:00:00Z");
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 1, "the next day runs");
+});
+
+test("F9: a usage limit or signed-out claude counts its run but not its attempt", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.runner.ends = [crash("Claude AI usage limit reached")];
+  await w.helper().pass({ sessionStart: true });
+  const j = w.ledger().scan().jobs[0]!;
+  assert.deepEqual([j.state, j.attempts, j.last_error], ["due", 0, "claude_usage_limit"]);
+});
+
+test("flag error: Claude Code refusing a flag ends the job gave_up update_needed, sent, never retried", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.runner.ends = [crash("error: unknown option '--restricted'")];
+  await w.helper().pass({ sessionStart: true });
+  assert.deepEqual(w.outbox.put_.map((p) => p.report), [{ outcome: "gave_up", reason: "update_needed" }]);
+  assert.equal(w.ledger().scan().jobs[0]?.reason, "update_needed");
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.server.bodies[1]?.reason, "update_needed");
+  assert.equal(w.server.bodies[1]?.gave_up_jobs, 1);
+});
+
+test("F12: a refused report ends gave_up server_refused with the code, counted in the heartbeat", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.outbox.answer = () => ({ refused: "unknown_build" });
+  await w.helper().pass({ sessionStart: true });
+  const j = w.ledger().scan().jobs[0]!;
+  assert.deepEqual([j.state, j.reason, j.last_error], ["gave_up", "server_refused", "unknown_build"]);
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.server.bodies[1]?.gave_up_jobs, 1);
+  assert.equal(w.runner.calls.length, 1);
+});
+
+test("F3: a run cut off by a crash goes back to due and runs again; a written report already stored moves on", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.server.next = { kind: "offline" };
+  await w.helper().pass({ sessionStart: true });
+  w.server.next = undefined;
+  later(w, 16 * MIN);
+  await w.helper().pass(); // makes the job, runs it, acks it
+  const id = w.ledger().scan().jobs[0]!.id;
+  assert.equal(w.ledger().get(id)?.state, "acked");
+  // A second world for the crash: the job file says running.
+  const v = world();
+  covered(v, "2026-12-02");
+  v.outbox.answer = () => "later";
+  v.server.next = { kind: "offline" };
+  await v.helper().pass({ sessionStart: true });
+  v.server.next = undefined;
+  covered(v, "2026-12-02");
+  const l = v.ledger();
+  later(v, 16 * MIN);
+  v.runner.ends = [{ kind: "timeout" }];
+  await v.helper().pass();
+  const jid = l.scan().jobs[0]!.id;
+  await l.move(jid, "running");
+  later(v, 2 * 60 * MIN);
+  await v.helper().pass();
+  assert.equal(l.get(jid)?.state, "queued", "recovered to due, run again, written and queued");
+});
+
+test("F18: a full disk while writing the report shows Problem disk_full and leaves the job to run again", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.outbox.failPut = Object.assign(new Error("no space"), { code: "ENOSPC" });
+  assert.equal(await w.helper().pass({ sessionStart: true }), "done");
+  later(w, 16 * MIN);
+  w.outbox.failPut = undefined;
+  await w.helper().pass();
+  assert.equal(w.server.bodies[1]?.reason, "disk_full");
+  assert.equal(w.runner.calls.length, 2, "written without a stored report: run again");
+  assert.equal(w.ledger().scan().jobs[0]?.state, "acked");
+});
+
+test("F19: a job written by another Owl version is run again by the new one", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.server.next = { kind: "offline" };
+  await w.helper().pass({ sessionStart: true });
+  w.server.next = undefined;
+  w.runner.ends = [{ kind: "answer", stdout: answer([{ topic: "highlight", text: "Shipped the search page.", ask_user: true }]) }];
+  later(w, 16 * MIN);
+  await w.helper().pass(); // flagged: waits for review, job written
+  const id = w.ledger().scan().jobs[0]!.id;
+  assert.equal(w.ledger().get(id)?.state, "written");
+  w.waiting.remove(id);
+  w.local.version = "0.4.0";
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.runner.calls.length, 2);
+  assert.equal(w.ledger().get(id)?.owl_version, "0.4.0");
+});
+
+test("F20: windows use the server clock, never a wrong laptop clock", async () => {
+  const w = world("2026-12-04T09:00:00Z", 3 * DAY);
+  covered(w, "2026-12-01");
+  w.server.next = undefined;
+  await w.helper().pass({ sessionStart: true });
+  assert.deepEqual(w.outbox.put_.length, 1);
+  assert.deepEqual(w.ledger().scan().jobs[0]?.window, { from: "2026-12-02T00:00:00Z", to: "2026-12-04T00:00:00Z" });
+});
+
+test("F7: while a live helper holds the lock a second pass does nothing", async () => {
+  const w = world();
+  const held = HelperLock.take(HelperLock.fileIn(w.paths.helperDir), { alive: () => true });
+  assert.equal(await w.helper().pass({ sessionStart: true }), "busy");
+  assert.equal(w.server.bodies.length, 0);
+  held?.release();
+});
+
+test("R6 caps: 7 projects, one pass: 1 past run and 5 daily runs", async () => {
+  const w = world();
+  w.local.projects = () => Array.from({ length: 7 }, (_, i) => ({ root: `/work/p${i}`, included_on: "2026-12-01" }));
+  await w.helper().pass({ sessionStart: true });
+  const ran = w.outbox.put_.map((p) => w.ledger().get(p.id)?.kind);
+  assert.deepEqual([ran.filter((k) => k === "past").length, ran.filter((k) => k === "daily").length], [1, 5]);
+  assert.equal(w.runner.calls.length, 6);
+});
+
+test("review: flagged daily items wait sealed (waiting_review); after 7 days unanswered they are a No", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.runner.ends = [{ kind: "answer", stdout: answer([{ topic: "highlight", text: "Shipped the search page.", ask_user: false }, { topic: "skill", text: "Led the data model change.", ask_user: true }]) }];
+  await w.helper().pass({ sessionStart: true });
+  const id = w.ledger().scan().jobs[0]!.id;
+  assert.equal(w.ledger().get(id)?.state, "written");
+  assert.equal(w.waiting.get(id)?.state, "waiting_review");
+  assert.equal(w.outbox.put_.length, 0);
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.server.bodies[1]?.waiting_review, 1);
+  w.clock.t += 8 * DAY;
+  covered(w, "2026-12-11");
+  await w.helper().pass();
+  assert.deepEqual(w.outbox.put_.find((p) => p.id === id)?.report, { outcome: "insights", items: [{ topic: "highlight", text: "Shipped the search page.", ask_user: false }], skills: ["TypeScript"] });
+  assert.equal(w.waiting.get(id), undefined);
+});
+
+test("paused: the heartbeat says paused and nothing runs; signed out: nothing at all", async () => {
+  const w = world();
+  w.local.isPaused = true;
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(w.server.bodies[0]?.state, "paused");
+  assert.equal(w.runner.calls.length, 0);
+  w.local.signedIn = false;
+  later(w, 16 * MIN);
+  assert.equal(await w.helper().pass(), "signed_out");
+  assert.equal(w.server.bodies.length, 1);
+});
+
+test("a new project key: refs are made again and open jobs of the old refs are dropped", async () => {
+  const w = world();
+  covered(w, "2026-12-02");
+  w.outbox.answer = () => "later";
+  await w.helper().pass({ sessionStart: true });
+  const old = w.ledger().scan().jobs[0]!.id;
+  w.server.key = Buffer.alloc(32, 9).toString("base64url");
+  w.server.projects = [];
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.ledger().get(old)?.state, "queued", "a queued report is the sender's: it is not dropped");
+  const fresh = w.ledger().scan().jobs.filter((j) => j.id !== old);
+  assert.ok(fresh.length === 2 && fresh.every((j) => j.project_ref === projectRef(w.server.key, undefined, "/work/app")));
+});
+
+test("heartbeat: 429 waits for Retry-After; a disconnected install ends the pass", async () => {
+  const w = world();
+  w.server.next = { kind: "wait", retryAfterMs: 40 * MIN };
+  await w.helper().pass({ sessionStart: true });
+  later(w, 20 * MIN);
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(w.server.bodies.length, 1, "not before Retry-After, even at a session start");
+  w.server.next = { kind: "disconnected" };
+  later(w, 30 * MIN);
+  assert.equal(await w.helper().pass(), "disconnected");
+});
