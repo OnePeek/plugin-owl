@@ -74,7 +74,7 @@ function plainCommon(near: { path: string; stat: Stats }): string | undefined {
   const tree = dirname(near.path);
   let gitDir = near.path;
   if (near.stat.isFile()) {
-    const to = /^gitdir: ([^\r\n]+)$/.exec(line(near.path))?.[1];
+    const to = line(near.path).match(/^gitdir: ([^\r\n]+)$/)?.[1];
     if (to === undefined) return undefined;
     gitDir = resolve(tree, to);
   } else if (!near.stat.isDirectory()) return undefined;
