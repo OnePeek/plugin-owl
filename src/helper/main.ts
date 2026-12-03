@@ -11,13 +11,13 @@ import { HELPER } from "../config.js";
 import type { GitExec } from "../git/log.js";
 import { nextTry, RunCaps, type RunKind } from "../jobs/caps.js";
 import { Ledger, type LedgerIo } from "../jobs/ledger.js";
-import type { Job, Report } from "../jobs/states.js";
+import type { Job, JobState, Report } from "../jobs/states.js";
 import { afterReview, splitForReview, type WaitingStore } from "../jobs/waiting.js";
 import type { Paths } from "../paths.js";
 import type { ProblemReason } from "../reasons.js";
 import { runJob, type JobRun, type RunPorts } from "../run/job.js";
 import { readJson } from "../state/store.js";
-import { syncCoverage, type RefProject } from "./coverage.js";
+import { syncCoverage, type RefProject, type Synced } from "./coverage.js";
 import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } from "./heartbeat.js";
 import { HelperLock, type Alive } from "./lock.js";
 import type { HeartbeatBody, Local, Outbox, Server } from "./ports.js";
@@ -41,6 +41,20 @@ export type PassEnd = "busy" | "signed_out" | "disconnected" | "done";
 
 const isDiskFull = (e: unknown): boolean => ["ENOSPC", "EDQUOT"].includes((e as NodeJS.ErrnoException)?.code ?? "");
 const ORDER: Record<string, number> = { past: 0, daily: 1 };
+
+/**
+ * Where a job left by an earlier pass goes (F3, F19): a cut-off run and a written job with no stored report and no review
+ * wait run again; a stored report moves on to queued; a job of another Owl version is run by this one.
+ */
+export function recovery(j: Job, version: string, stored: boolean, waiting: boolean): { to: JobState; patch: { owl_version?: string } } | undefined {
+  const mine = j.owl_version === version;
+  const v = mine ? {} : { owl_version: version };
+  if (j.state === "running") return { to: "due", patch: v };
+  if (j.state === "written" && stored) return { to: "queued", patch: {} };
+  if (j.state === "written" && (!mine || !waiting)) return { to: "due", patch: v };
+  if (j.state === "due" && !mine) return { to: "due", patch: v };
+  return undefined;
+}
 
 export class Helper {
   private readonly ledger: Ledger;
@@ -97,11 +111,8 @@ export class Helper {
     const at = this.at();
     const version = this.d.local.pluginVersion;
     for (const j of this.ledger.scan().jobs) {
-      if (j.state === "running") await this.ledger.move(j.id, "due", { owl_version: version }, at);
-      else if (j.state === "written" && j.owl_version !== version && !this.d.outbox.has(j.id)) await this.ledger.move(j.id, "due", { owl_version: version }, at);
-      else if (j.state === "written" && this.d.outbox.has(j.id)) await this.ledger.move(j.id, "queued", {}, at);
-      else if (j.state === "written" && !this.d.waiting?.get(j.id)) await this.ledger.move(j.id, "due", {}, at);
-      else if (j.state === "due" && j.owl_version !== version) await this.ledger.move(j.id, "due", { owl_version: version }, at);
+      const m = recovery(j, version, this.d.outbox.has(j.id), this.d.waiting?.get(j.id) !== undefined);
+      if (m) await this.ledger.move(j.id, m.to, m.patch, at);
     }
     for (const w of this.d.waiting?.expired(this.clock.now(), HELPER.keepMs) ?? []) {
       const job = this.ledger.get(w.job_id);
@@ -111,7 +122,7 @@ export class Helper {
   }
 
   /** Heartbeat when due; coverage sync from a fresh answer. Returns the projects and today's stored counts, if fresh. */
-  private async heartbeat(sessionStart: boolean): Promise<Awaited<ReturnType<typeof syncCoverage>> | undefined | "disconnected"> {
+  private async heartbeat(sessionStart: boolean): Promise<Synced | undefined | "disconnected"> {
     const now = this.localNow();
     if (!this.timer.due(now, sessionStart)) return undefined;
     const end = await this.d.server.heartbeat(this.body(this.lastProblem()));
@@ -133,7 +144,7 @@ export class Helper {
   }
 
   /** Due runs need a fresh coverage answer: without it the server's caps and dates are unknown, so nothing runs. */
-  private async runDue(synced: Awaited<ReturnType<typeof syncCoverage>> | undefined): Promise<void> {
+  private async runDue(synced: Synced | undefined): Promise<void> {
     if (!synced || this.d.local.paused()) return;
     const date = this.clock.date();
     const roots = new Map(synced.projects.map((p: RefProject) => [p.ref, p.root]));
