@@ -9,7 +9,10 @@ import { plainName } from "./key.js";
 import type { Paths } from "../paths.js";
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-const same = (a: string, b: string): boolean => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const same = (a: string, b: string): boolean => {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)]; // bytes: a letter can be more than one
+  return x.length === y.length && timingSafeEqual(x, y);
+};
 const doc = (body: string): string => `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>OnePeek Owl projects</title><main><h1>Projects</h1>${body}</main>`;
 
 /** The rows: this project, the repositories inside it, and every project a choice was made for. */
@@ -23,6 +26,7 @@ export function pageRows(box: Box, cwd: string, home?: string): Project[] {
 export class ChoicesPage {
   readonly secret = randomBytes(24).toString("base64url");
   private used = false;
+  private shown: boolean[] = [];
   constructor(private readonly paths: Paths, private readonly rows: Project[], private readonly now: () => number = Date.now) {}
 
   /** `host`: the request's Host header; only `127.0.0.1` with the listener's own port is answered. */
@@ -32,7 +36,8 @@ export class ChoicesPage {
     const box = Box.open(this.paths); // again for each request: a disconnect or a consent No closes the page
     if (!box) return gone(410);
     if (req.method === "GET") {
-      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${choiceOf(box, r.key)?.included ? " checked" : ""}> ${esc(plainName(r.name))}</label><br><small>${esc(r.path)}</small></p>`;
+      this.shown = this.rows.map((r) => choiceOf(box, r.key)?.included === true);
+      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${this.shown[i] ? " checked" : ""}> ${esc(plainName(r.name))}</label><br><small>${esc(r.path)}</small></p>`;
       return { status: 200, html: doc(`<p>Owl asks and sends only in the projects ticked here.</p><form method="post">${this.rows.map(row).join("")}<button>Save</button></form>`), done: false };
     }
     if (req.method !== "POST") return gone(405);
@@ -41,6 +46,7 @@ export class ChoicesPage {
     this.rows.forEach((r, i) => {
       const want = form.get(`p${i}`) === "on";
       const was = choiceOf(box, r.key);
+      if (want && this.shown[i]) return; // not clicked: a No that came meanwhile stays
       if (was ? was.included !== want || !was.answered : want) setChoice(box, r, want, this.now());
     });
     return { status: 200, html: doc("<p>Saved. You can close this page.</p>"), done: true };

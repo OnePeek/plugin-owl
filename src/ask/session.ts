@@ -1,10 +1,11 @@
 // What Owl notes about one chat, from its own hook events only: the folders it visited, when, and finished turns.
 // One small file or one appended line per fact, so parallel hooks of a chat need no lock.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { Box } from "../state/store.js";
 import type { Project } from "../project/key.js";
-import { visitAllowed } from "../project/choices.js";
+import { offNow, visitAllowed, type Visit } from "../project/choices.js";
 
 export interface Facts {
   started_at_device: string;
@@ -13,16 +14,31 @@ export interface Facts {
   model_id?: string;
 }
 
-const KEEP_MS = 30 * 86_400_000;
+const DAY_MS = 86_400_000;
+const KEEP_MS = 30 * DAY_MS;
 const MODEL = /^[A-Za-z0-9._:-]{1,64}$/;
 
 export const sessionDir = (box: Box, sessionId: string): string => `sessions/${box.name(`chat:${sessionId}`)}`;
 
 /** `p` undefined: the home folder or an unclear one, which is off; the chat stays marked. */
-export function noteVisit(box: Box, sessionId: string, p: Project | undefined): void {
+export function noteVisit(box: Box, sessionId: string, p: Project | undefined, places: string[]): void {
   const dir = sessionDir(box, sessionId);
   if (!p) box.create(`${dir}/off`, {});
-  else box.create(`${dir}/v-${box.name(p.key)}`, { key: p.key, path: p.path });
+  else box.create(visitName(box, dir, p, places), { key: p.key, path: p.path, places } satisfies Visit);
+}
+
+const visitName = (box: Box, dir: string, p: Project, places: string[]): string => `${dir}/v-${box.name(JSON.stringify([p.key, ...places]))}`;
+
+/**
+ * For a prompt, and while Owl is quiet: no folder is saved (AIP-C4). A folder that is off leaves only the mark that the chat
+ * is silent. An allowed one leaves what is off right now; anything turned off later could be that folder, so it silences too.
+ */
+export function notePassing(box: Box, sessionId: string, p: Project | undefined, places: string[]): void {
+  const dir = sessionDir(box, sessionId);
+  if (p && existsSync(box.path(visitName(box, dir, p, places)))) return; // noted before, by another event
+  if (!p || !visitAllowed(box, { key: p.key, path: p.path, places })) return void box.create(`${dir}/off`, {});
+  const off = offNow(box);
+  box.create(`${dir}/p-${box.name(JSON.stringify(off))}`, off);
 }
 
 /** Times and turns: only for a chat in an included project. */
@@ -38,8 +54,14 @@ export function chatAllowed(box: Box, sessionId: string): boolean {
   const dir = sessionDir(box, sessionId);
   const names = box.list(dir);
   if (names.includes("off")) return false;
-  return names.filter((n) => n.startsWith("v-")).every((n) => {
-    const v = box.read<{ key: string; path: string }>(`${dir}/${n}`);
+  const now = offNow(box);
+  return names.every((n) => {
+    if (n.startsWith("p-")) {
+      const then = box.read<string[]>(`${dir}/${n}`);
+      return then !== undefined && now.every((x) => then.includes(x));
+    }
+    if (!n.startsWith("v-")) return true;
+    const v = box.read<Visit>(`${dir}/${n}`);
     return v !== undefined && visitAllowed(box, v);
   });
 }
@@ -67,14 +89,21 @@ export function facts(box: Box, sessionId: string, from: number, to: number): Fa
   return { started_at_device: iso(Math.min(...ms)), ended_at_device: iso(Math.max(...ms)), turn_count: at.filter((x) => x.turn).length, ...(model ? { model_id: model } : {}) };
 }
 
-/** Old chats go; a chat that opens again starts a new note. */
+/** Times not needed any more go, once a day. Where a chat was stays until disconnect: a chat can open again at any time. */
 export function sweepChats(box: Box, now: number): void {
+  const last = box.path("swept");
+  try {
+    if (now - statSync(last).mtimeMs < DAY_MS) return;
+  } catch {
+    // never swept
+  }
+  box.write("swept", {});
   for (const n of box.list("sessions")) {
-    const f = box.path(`sessions/${n}`);
+    const dir = box.path(`sessions/${n}`);
     try {
-      if (now - statSync(f).mtimeMs > KEEP_MS) rmSync(f, { recursive: true, force: true });
+      if (now - statSync(join(dir, "times")).mtimeMs > KEEP_MS) for (const f of ["times", "model"]) rmSync(join(dir, f), { force: true });
     } catch {
-      // gone already
+      // no times
     }
   }
 }

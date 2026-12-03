@@ -1,7 +1,7 @@
 // The project question (LLD 4a). SessionStart asks Claude to show Claude Code's own question box. Only the box counts:
 // before it is shown the hook sees Claude's own input (exact, with no answer in it), after it the person's real answer, and
 // both must be the same tool call. What Claude says is never read.
-import { choiceOf, setChoice } from "./choices.js";
+import { choiceOf, firstYes, setChoice } from "./choices.js";
 import { reposInside, type Project } from "./key.js";
 import { sessionDir } from "../ask/session.js";
 import { renameSync, rmSync } from "node:fs";
@@ -106,7 +106,9 @@ export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unkn
   const keys = Object.keys(answers);
   const said = keys.length === 1 && keys[0] === q.ask.question ? answers[q.ask.question] : undefined;
   if (q.kind === "item") return { kind: "item", itemId: q.itemId, yes: said === YES };
-  if (choiceOf(box, q.project.key)) return undefined; // chosen on the page meanwhile: that choice stays
-  setChoice(box, q.project, said === YES, now, said === YES || said === NO);
-  return { kind: "project", key: q.project.key, included: said === YES };
+  const { project } = q;
+  if (said === YES) return firstYes(box, project, now) ? { kind: "project", key: project.key, included: true } : undefined; // a choice on the page meanwhile stays
+  const old = choiceOf(box, project.key);
+  if (!old || old.included) setChoice(box, project, false, now, said === NO || old?.answered === true);
+  return { kind: "project", key: project.key, included: false };
 }

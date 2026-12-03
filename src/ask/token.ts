@@ -5,8 +5,8 @@ import { renameSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { defaultPaths, type Paths } from "../paths.js";
 import { allChoices, choiceOf, offNames, projectAllowed } from "../project/choices.js";
-import { isOff } from "../state/off.js";
-import { Box, epoch, readJson, readState } from "../state/store.js";
+import { flagOff, isOff } from "../state/off.js";
+import { Box, dropOpen, epoch, readJson, readState } from "../state/store.js";
 import { HOUR_MS, reported } from "./claim.js";
 import { chatAllowed, type Facts } from "./session.js";
 
@@ -82,6 +82,7 @@ export function takeToken(token: string, now: number, paths: Paths = defaultPath
   if (typeof token !== "string" || !TOKEN.test(token)) return null;
   const box = Box.open(paths);
   if (!box) return null;
+  if (flagOff(paths)) dropOpen(paths.root);
   const h = hash(token);
   for (const dir of box.list("tokens")) {
     const rel = `tokens/${dir}/${h}`;

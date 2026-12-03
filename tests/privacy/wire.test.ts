@@ -61,11 +61,26 @@ test("test_record_schema_has_no_scoring_fields", () => {
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 
+/** Every way a source file could run git. Only the project kind `"git"` is no call; a program whose name is not written out counts. */
+function gitUses(file: string, code: string): string[] {
+  const rest = file === "project/key.ts" ? code.replace('kind: "git" | "folder";', "").replace('? "folder" : "git" }', "") : code;
+  const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], {';
+  const n = rest.split(exact).length - 1;
+  const left = rest.replaceAll(exact, "");
+  const bad = [...left.matchAll(/["'`]git(?:\.exe)?["'`]|["'`](?:[^"'`\n]*\/)?git(?:\.exe)? [a-z-]+[^"'`\n]*["'`]/g)].map((m) => m[0]);
+  const hidden = file.startsWith("project/") || file.startsWith("ask/") || file.startsWith("hook/ask") ? [...left.matchAll(/\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\(/g)].map((m) => m[0]) : [];
+  return [...Array<string>(n).fill(exact), ...bad, ...hidden].map((x) => `${file} ${x}`);
+}
+
+test("the git check itself: variable arguments, other commands and hidden names are seen", () => {
+  const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd })';
+  for (const bad of ['execFileSync("git", args)', 'spawn("git", ["log"])', "execFileSync('git', a)", 'const g = "git"; execFileSync(g, x)', "execFileSync(`git`, x)", 'exec("git log -1")', "execFileSync(program, list)", 'execFileSync("git", ["rev-parse", "--git-common-dir", ...more], {})']) assert.ok(gitUses("project/key.ts", bad).length > 0 && !gitUses("project/key.ts", bad).every((x) => x === `project/key.ts ${exact.slice(0, -5)}`), bad);
+  assert.deepEqual(gitUses("project/key.ts", exact), ['project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
+});
+
 test("no source file opens a session log, and the one git call finds the project folder", () => {
   const src = join(repoRoot(), "src");
   for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"/, f);
   // the one git call finds the project folder (LLD 4a); it reads no commits
-  const git = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => [...readFileSync(join(src, f), "utf8").matchAll(/["']git["'](?:, \[[^\]]*\])?/g)].map((m) => `${f.replaceAll("\\", "/")} ${m[0]}`));
-  assert.deepEqual(git.filter((g) => !/ "git"$/.test(g)), ['project/key.ts "git", ["rev-parse", "--git-common-dir"]']);
-  assert.deepEqual(git.filter((g) => / "git"$/.test(g) && !g.startsWith("project/")), []);
+  assert.deepEqual(readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => gitUses(f.replaceAll("\\", "/"), readFileSync(join(src, f), "utf8"))), ['project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
 });

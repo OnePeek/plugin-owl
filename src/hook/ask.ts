@@ -1,13 +1,14 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
 import { askNow } from "../ask/stop.js";
-import { chatAllowed, noteTime, noteVisit, sweepChats } from "../ask/session.js";
+import { chatAllowed, notePassing, noteTime, noteVisit, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
-import { projectAllowed } from "../project/choices.js";
-import { projectOf } from "../project/key.js";
+import { folderOff, projectAllowed } from "../project/choices.js";
+import { placesOf, projectOf } from "../project/key.js";
 import { boxAnswered, boxShown, startNote } from "../project/question.js";
 import type { Paths } from "../paths.js";
-import { Box, wipeAsk } from "../state/store.js";
+import { envOff, flagOff } from "../state/off.js";
+import { Box, dropOpen, wipeAsk } from "../state/store.js";
 
 export interface HookOut {
   systemMessage?: string;
@@ -20,12 +21,21 @@ const str = (v: unknown): string => (typeof v === "string" ? v : "");
 export function onAsk(ev: Record<string, unknown>, paths: Paths, canAsk: boolean, now = Date.now()): HookOut | undefined {
   const box = Box.open(paths);
   const sid = str(ev["session_id"]);
-  if (!box || !ID.test(sid) || quiet(paths)) return undefined;
+  if (!box || !ID.test(sid) || envOff()) return undefined;
   try {
+    if (quiet(paths)) return void passing(box, ev, sid);
     return act(box, ev, sid, canAsk, now);
   } finally {
     if (existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || !existsSync(paths.vaultFile)) wipeAsk(paths);
   }
+}
+
+/** Off or paused: nothing is asked; only what keeps this chat silent later is noted, without its folder. */
+function passing(box: Box, ev: Record<string, unknown>, sid: string): void {
+  if (flagOff(box.paths)) dropOpen(box.paths.root); // a flag file comes without `writeState`
+  if (ev["tool_name"] !== undefined) return;
+  const cwd = str(ev["cwd"]).slice(0, 1024);
+  notePassing(box, sid, projectOf(cwd), placesOf(cwd));
 }
 
 function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean, now: number): HookOut | undefined {
@@ -38,9 +48,10 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
   }
   const cwd = str(ev["cwd"]).slice(0, 1024);
   const p = projectOf(cwd);
-  noteVisit(box, sid, p);
+  const places = placesOf(cwd);
+  (name === "UserPromptSubmit" ? notePassing : noteVisit)(box, sid, p, places);
   if (p && projectAllowed(box, p) && chatAllowed(box, sid)) noteTime(box, sid, now, name === "Stop", ev["model"]);
-  if (!canAsk) return undefined;
+  if (!canAsk || places.some((x) => folderOff(box.paths.stateFile, x))) return undefined;
   if (name === "SessionStart") {
     sweepChats(box, now);
     const n = startNote(box, sid, p, now);

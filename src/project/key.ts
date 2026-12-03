@@ -1,6 +1,6 @@
 // Which project a folder belongs to (LLD 4a). One git call, which finds the project folder; it reads no commits.
 import { execFileSync } from "node:child_process";
-import { readdirSync, realpathSync, existsSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pickEnv } from "../state/env.js";
@@ -24,6 +24,32 @@ export function plainName(s: string): string {
 
 export const folderKey = (real: string): string => sha256(real);
 
+/** A folder and every folder around it. */
+export function ancestors(path: string): string[] {
+  const out = [path];
+  for (let p = path; dirname(p) !== p; ) out.push((p = dirname(p)));
+  return out;
+}
+
+/** The folder as the hook was told, and the real one: "off here" counts for both. */
+export function placesOf(cwd: string): string[] {
+  try {
+    return [...new Set([realpathSync(cwd), cwd])];
+  } catch {
+    return [cwd];
+  }
+}
+
+/** The nearest `.git` at or above a folder. Git passes over a broken one; Owl must not. */
+function nearestGit(real: string): { path: string; stat: Stats } | undefined {
+  for (const p of ancestors(real)) {
+    const path = join(p, ".git");
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat) return { path, stat };
+  }
+  return undefined;
+}
+
 /** The common git folder, `null` when the folder is in no repository, undefined when that is not known (then: off). */
 function commonDir(cwd: string): string | null | undefined {
   try {
@@ -43,6 +69,8 @@ export function projectOf(cwd: string, home: string = homedir()): Project | unde
     const homeReal = existsSync(home) ? realpathSync(home) : home;
     const common = commonDir(real);
     if (common === undefined) return undefined;
+    const near = nearestGit(real);
+    if (near && (common === null || (!near.stat.isFile() && realpathSync(near.path) !== common))) return undefined; // a broken .git
     const path = common === null ? real : basename(common) === ".git" ? dirname(common) : common;
     // the home folder itself, a folder above it, or a repository that is the home folder
     if (real === homeReal || path === homeReal || dirname(path) === path || homeReal.startsWith(path.endsWith("/") ? path : `${path}/`)) return undefined;

@@ -14,7 +14,9 @@ import { isOff } from "../state/off.js";
 import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
-import { captureAllowed, projectKey, readState } from "../state/store.js";
+import { folderOff } from "../project/choices.js";
+import { placesOf } from "../project/key.js";
+import { readState } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -93,8 +95,8 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if (!hook) return undefined;
   const { event: name, cwd } = hook;
 
-  if (adapter.id === DEFAULT_TOOL && !isOff(home) && readState(home.stateFile).global === "on" && existsSync(home.vaultFile) && !captureAllowed(readState(home.stateFile), projectKey(cwd))) onAsk(ev, home, false); // this folder is off: only notes that the chat was here
-  if (isOff(home) || !captureAllowed(readState(home.stateFile), projectKey(cwd))) {
+  if (isOff(home) || readState(home.stateFile).global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
+    if (adapter.id === DEFAULT_TOOL && existsSync(home.vaultFile)) onAsk(ev, home, false); // off or paused, everywhere or here: only notes that keep this chat silent
     if (CLOSING.has(name) && hasOldFiles(home)) detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
     return undefined;
   }
