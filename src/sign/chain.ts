@@ -1,21 +1,21 @@
 import { createHash } from "node:crypto";
-import type { RecordV2, RecordV3 } from "../record/schema.js";
+import type { RecordV2, RecordV3, RecordV4 } from "../record/schema.js";
 import { canonicalize } from "./jcs.js";
 import { b64u, verifySig, type KeyAlg, type PublicJwk, type Signer } from "./keys.js";
 
 export const GENESIS = "0".repeat(64);
 
 export interface SignedRecord {
-  record: RecordV2 | RecordV3;
+  record: RecordV2 | RecordV3 | RecordV4;
   record_hash: string;
   sig: string;
   sig_alg: KeyAlg;
 }
 
-export const hashRecord = (r: RecordV2 | RecordV3): Buffer => createHash("sha256").update(canonicalize(r), "utf8").digest();
+export const hashRecord = (r: RecordV2 | RecordV3 | RecordV4): Buffer => createHash("sha256").update(canonicalize(r), "utf8").digest();
 
 /** AIP-D1: record_hash = sha256(RFC8785(record)); sig is made over the 32 raw digest bytes. */
-export function signRecord(record: RecordV3, signer: Signer): SignedRecord {
+export function signRecord(record: RecordV3 | RecordV4, signer: Signer): SignedRecord {
   const digest = hashRecord(record);
   return { record, record_hash: digest.toString("hex"), sig: b64u(signer.sign(digest)), sig_alg: signer.alg };
 }
