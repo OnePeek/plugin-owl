@@ -51,7 +51,7 @@ export function draft(ctx: Ctx, id: string): Draft {
   const box = boxOf(ctx);
   const c = setOrGet(ctx, box);
   const d = ready(id, ctx.now(), box.who, c.ref);
-  return { created_at_device: new Date(d.createdAt).toISOString(), account_id: d.accountId, content: insightContent(d)!, yes: yesOf(c) };
+  return { created_at_device: new Date(d.createdAt).toISOString(), account_id: d.accountId, content: insightContent(d, box.who.consentVersion), yes: yesOf(c) };
 }
 
 /** Adds drafts bound to the connected install (`bound: false`: as 0.2.0 wrote them, for no install). */

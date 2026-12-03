@@ -1,4 +1,4 @@
-// A save tool on a throwaway folder: a fake token list (the real one is src/ask/token.ts) and invented answers only.
+// A save tool on a throwaway folder: a fake token list (the real one is src/ask/token.ts, no expiry) and invented answers only.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ export const KEY = Buffer.alloc(32, 7);
 export const GOOD = "Split the import job into small steps so one bad row no longer stops the rest.";
 
 export function ticket(over: Partial<AskTicket> = {}): AskTicket {
-  return { projectId: "project-1", sessionId: "session-1", source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", ...OWNER, expiresAt: T0 + DAY * 90, ...over };
+  return { projectId: "project-1", sessionId: "session-1", source: "hourly", periodStart: "2026-11-20", periodEnd: "2026-11-20", ...OWNER, ...over };
 }
 
 export interface Rig extends SaveDeps {
@@ -38,13 +38,14 @@ export function rig(): Rig {
     drafts: new Drafts(dir, async () => KEY),
     now: () => clock.now,
     peekToken: (t, now) => {
-      const k = tokens.get(t);
-      return k && now < k.expiresAt ? k : null;
+      void now;
+      return tokens.get(t) ?? null;
     },
     takeToken: (t, now) => {
+      void now;
       const k = tokens.get(t);
       tokens.delete(t);
-      return k && now < k.expiresAt ? k : null;
+      return k ?? null;
     },
     owner: async () => signedIn.owner,
     project: async (p) => ({ allowed: !off.has(p), names: names.v }),

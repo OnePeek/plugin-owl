@@ -34,7 +34,7 @@ const WHEN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3
 function contract(r: RecordV3): void {
   const is = (v: unknown, re: RegExp): void => assert.match(String(v), re);
   const must = ["schema", "kind", "env", "audience", "install_id", "seq", "prev_hash", "created_at_device", "key_store", "plugin_version", "plugin_build_sha256", "rules_sha256", "tool", "tool_version"];
-  const more = { insights: ["source", "period", "project_ref", "items", "consent_version"], project_choice: ["project_ref", "included", "consent_version"], held: ["reason_code"], expired: ["reason_code"] }[r.kind];
+  const more = { insights: ["source", "period", "project_ref", "items", "consent_version"], project_choice: ["project_ref", "included", "consent_version"], held: ["reason_code"], expired: ["reason_code"], withheld: ["source", "project_ref", "count", "consent_version"] }[r.kind];
   const may = r.kind === "insights" ? ["session_ref", "skills", "commit_ids", ...(r.source === "past" ? [] : ["facts"])] : [];
   for (const k of [...must, ...more]) assert.ok(k in r, `needs ${k}`);
   for (const k of Object.keys(r)) assert.ok([...must, ...more, ...may].includes(k), `must not have ${k}`);
@@ -76,7 +76,7 @@ test("no facts for past, also when the draft has them", async () => {
   await send(env.ctx);
   assert.equal("facts" in recs(env).find((r) => r.source === "past")!, false);
   assert.equal(recs(env).find((r) => r.source === "hourly")!.facts!.turn_count, 1);
-  assert.equal("facts" in insightContent(mk(env, "x", { source: "past" }))!, false);
+  assert.equal("facts" in insightContent(mk(env, "x", { source: "past" }), who(env).consentVersion), false);
 });
 
 const who = (env: Env) => boxOf(env.ctx).who;
@@ -268,20 +268,14 @@ test("nothing is sent before a delete that could not be done is done", async () 
   assert.equal(await send(env.ctx), "sent");
 });
 
-test("an unreadable last-shown time waits 3 days; a yes stops at 200", async () => {
+test("a yes stops at 200 ready drafts and may be answered again", async () => {
   const env = await makeEnv();
   const o = who(env);
   const { items: _i, skills: _s, commitIds: _c, ...about } = mk(env, "w");
-  await env.ctx.drafts.change(o, (c) => void c.waiting.push({ ...about, topic: "skill", text: "Kept the queue small." }));
-  writeFileSync(join(env.ctx.drafts.dir, "last-shown.json"), "{broken");
-  const show = (at: number) => env.ctx.drafts.claimWaiting(o, at, 1, () => true);
-  assert.equal((await show(env.clock.now)).length, 0);
-  assert.equal((await show(env.clock.now + 71 * HOUR)).length, 0);
-  const at = env.clock.now + 73 * HOUR;
-  assert.equal((await show(at)).length, 1);
+  await env.ctx.drafts.change(o, (c) => void c.waiting.push({ ...about, topic: "skill", text: "Kept the queue small.", shownAt: env.clock.now }));
   await env.ctx.drafts.change(o, (c) => void c.ready.push(...Array.from({ length: MAX_READY }, (_, i) => mk(env, `r${i}`))));
   assert.equal(MAX_READY, 200);
-  assert.equal(await env.ctx.drafts.answer(o, idOf("w"), true, at, NO_V3_NAMES), "full");
+  assert.equal(await env.ctx.drafts.settle(o, [{ id: idOf("w"), yes: true }], env.clock.now, NO_V3_NAMES), "full");
   assert.equal((await env.ctx.drafts.list(o)).length, 200);
 });
 
@@ -592,9 +586,9 @@ test("text is put in one form before the filter and the length check: what is se
   const env = await makeEnv();
   includeShop(env.ctx);
   const d = mk(env, "a", { items: [{ topic: "skill", text: got.form.items[0]!.text, asked: false }] });
-  const c = insightContent(d)!;
+  const c = insightContent(d, who(env).consentVersion);
   assert.ok(c.kind === "insights" && c.items[0]!.text === d.items[0]!.text);
-  const raw = insightContent({ ...d, items: [{ topic: "skill", text: nfd, asked: false }] })!;
+  const raw = insightContent({ ...d, items: [{ topic: "skill", text: nfd, asked: false }] }, who(env).consentVersion);
   assert.ok(raw.kind === "insights" && raw.items[0]!.text === nfd);
 });
 
