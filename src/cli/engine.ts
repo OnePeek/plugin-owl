@@ -4,14 +4,14 @@ import { buildContent, buildGap, choiceContent, insightContent, type BuildMeta, 
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
-import { Api } from "../send/http.js";
+import { Api, NotNow, type Reply } from "../send/http.js";
 import { PATHS } from "../send/contract.js";
 import { BUILD_REASONS, refusedText, type Reason } from "../send/contract.js";
 import type { Head, Item, Receipt } from "../spool/index.js";
 import { wipeSpool } from "../state/migrate.js";
-import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices } from "../project/choices.js";
+import { allChoices, choiceOf, markChoiceSent, projectAllowed, unsentChoices, yesOf } from "../project/choices.js";
 import type { DeleteReason } from "../insight/drafts.js";
-import { Box, boundTo, readState, writeBinding } from "../state/store.js";
+import { binding, Box, boundTo, readState, writeBinding } from "../state/store.js";
 import type { Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
@@ -21,6 +21,9 @@ const BUSY_TRIES = 3;
 const UPDATE_WAIT_MS = 3_600_000;
 const AGE_DEFAULT_DAYS = 7;
 const BATCH_BYTES = 60_000;
+/** Refusals that come after the server looked whether it holds the record already. */
+const AFTER_CHAIN: readonly (Reason | undefined)[] = ["content_held", "injection_screen", "no_insights_consent"];
+const DAY_MS = 86_400_000;
 const TOKEN_SLACK_MS = 60_000;
 
 function meta(ctx: Ctx, seq: number, prev: string, createdIso: string, keyStore: "hardware" | "software", tv = "unknown"): BuildMeta {
@@ -69,18 +72,28 @@ async function purge(ctx: Ctx): Promise<boolean> {
   }
 }
 
-/** May this content still be sent by the connected install? */
+/** May this content still be sent by the connected install? The project's own choice decides, as it is right now. */
 function mayStillGo(ctx: Ctx, it: Item, box: Box | undefined): boolean {
   if (!it.draft) return true; // a question about a lost receipt has no content
-  const { content, choice, account_id } = it.draft;
+  const { content, choice, account_id, yes } = it.draft;
   if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion) return false;
   if (choice) return choiceOf(box, choice.key)?.rev === choice.rev;
   const c = allChoices(box).find((x) => x.ref === content.project_ref);
-  return c !== undefined && projectAllowed(box, c);
+  return c !== undefined && yes === yesOf(c) && projectAllowed(box, c);
+}
+
+/** Its choice is not found, but not every choice can be read now. */
+function unsure(it: Item, box: Box): boolean {
+  const d = it.draft;
+  if (!d?.content || (d.choice ? choiceOf(box, d.choice.key) : allChoices(box).find((x) => x.ref === d.content.project_ref))) return false;
+  return !box.readable("choices");
 }
 
 /** Signed bytes without content: a gap entry or a question about a lost receipt. */
 const isGap = (i: Item): boolean => i.signed?.record.kind === "held" || i.signed?.record.kind === "expired";
+
+/** Signed in with a yes, but the key to the choices cannot be read now: nothing is sent, and nothing of this person is lost. */
+const keyUnreadable = (ctx: Ctx): boolean => !Box.open(ctx.paths) && binding(ctx.paths) !== undefined;
 
 /** Deletes what may not be sent any more, also bytes a network error left signed. Unknown who is connected: nothing is touched. */
 function dropStale(ctx: Ctx): void {
@@ -88,9 +101,19 @@ function dropStale(ctx: Ctx): void {
   const install = ctx.vault().install?.install_id;
   if (!who || !install || who.installId !== install) return;
   const box = Box.open(ctx.paths);
-  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && !mayStillGo(ctx, i, box);
+  const blind = keyUnreadable(ctx);
+  const others = (i: Item): boolean => i.boundTo !== who.installId || i.draft?.account_id !== who.accountId || i.draft.content?.consent_version !== who.consentVersion;
+  const gone = (i: Item): boolean => (i.state === "pending" || i.state === "held" || (i.state === "signed" && !isGap(i))) && i.draft !== undefined && (others(i) || (!blind && !mayStillGo(ctx, i, box) && !(box && unsure(i, box))));
   ctx.spool.forget(new Set(ctx.spool.items().filter((i) => gone(i)).map((i) => i.id)));
 }
+
+/** A `held` gap for a refused choice: at most one a day, so it never uses up the day's gaps. A missing consent is no such refusal. */
+function refusedToday(i: Item, now: number): boolean {
+  const r = i.signed?.record;
+  return r?.kind === "held" && r.reason_code !== "no_insights_consent" && r.reason_code !== "receipt_lost" && now - Date.parse(r.created_at_device) < DAY_MS;
+}
+
+const ageOf = (ctx: Ctx): number => (ctx.vault().install?.limits.max_record_age_days || AGE_DEFAULT_DAYS) * DAY_MS;
 
 /** Waiting drafts and unreported choices go into the spool under their own id; then the draft is removed. A crash between repeats the id. */
 async function intake(ctx: Ctx): Promise<boolean> {
@@ -98,26 +121,33 @@ async function intake(ctx: Ctx): Promise<boolean> {
   const installId = ctx.vault().install?.install_id;
   if (!box || box.who.installId !== installId) return true;
   const { accountId, consentVersion } = box.who;
+  const age = ageOf(ctx);
   const owner = { installId, accountId };
   const known = new Set(ctx.spool.items().map((i) => i.id));
-  const put = (id: string, createdAt: number, content: Content, choice?: { key: string; rev: string }): void => {
+  const put = (id: string, createdAt: number, content: Content, more: { choice?: { key: string; rev: string }; yes?: string }): void => {
     if (known.has(id)) return;
-    ctx.spool.append({ t: "pending", id, at: createdAt, install_id: installId, draft: { created_at_device: new Date(createdAt).toISOString(), account_id: accountId, content, ...(choice ? { choice } : {}) } });
+    ctx.spool.append({ t: "pending", id, at: createdAt, install_id: installId, draft: { created_at_device: new Date(createdAt).toISOString(), account_id: accountId, content, ...more } });
   };
   for (const c of unsentChoices(box)) {
-    const before = ctx.spool.items().filter((i) => i.id.startsWith(`choice:${c.rev}:`));
-    if (before.some((i) => i.state === "stored" || (i.state === "sent" && i.signed?.record.kind === "project_choice"))) {
+    const all = ctx.spool.items().filter((i) => i.id.startsWith(`choice:${c.rev}:`));
+    const before = all.filter((i) => (i.boundTo ?? i.installId) === installId);
+    if (all.some((i) => i.state === "stored" || (i.state === "sent" && i.signed?.record.kind === "project_choice"))) {
       markChoiceSent(box, c); // the server has it, also under an older consent version; the mark was cut off
       continue;
     }
-    if (before.some((i) => i.lost && (i.state === "lost" || i.state === "signed"))) continue; // the server is asked first
-    const again = before.filter((i) => i.state === "dropped" || (i.state === "sent" && i.reason === "no_insights_consent")).length;
-    put(`choice:${c.rev}:${consentVersion}${again > 0 ? `:${again}` : ""}`, c.at, choiceContent(c, consentVersion), { key: c.key, rev: c.rev });
+    if (before.some((i) => i.maybe || (i.lost && (i.state === "lost" || i.state === "signed")))) continue; // the server is asked first
+    if (before.some((i) => i.draft?.content?.consent_version === consentVersion && (i.state === "pending" || i.state === "held" || i.state === "signed"))) continue;
+    if (before.some((i) => i.state === "sent" && refusedToday(i, ctx.now()))) continue;
+    // it ended as a gap, so the server does not know it: it is told again, dated now if its own date is too old to be taken
+    const id = (n: number): string => `choice:${c.rev}:${consentVersion}${n > 0 ? `:${n}` : ""}`;
+    let n = 0;
+    while (known.has(id(n))) n++;
+    put(id(n), all.length > 0 && ctx.now() - c.at > age ? ctx.now() : c.at, choiceContent(c, consentVersion), { choice: { key: c.key, rev: c.rev } });
   }
   try {
     for (const d of await ctx.drafts.list(owner)) {
       const content = insightContent(d);
-      if (content) put(d.id, d.createdAt, content);
+      if (content) put(d.id, d.createdAt, content, d.yes === undefined ? {} : { yes: d.yes });
       await ctx.drafts.remove(owner, d.id);
     }
     return true;
@@ -190,7 +220,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   if (!v.install || !signer) return "idle";
   const install = v.install;
   const installId = install.install_id;
-  const age = (install.limits.max_record_age_days || AGE_DEFAULT_DAYS) * 86_400_000;
+  const age = ageOf(ctx);
   const perRequest = Math.min(50, install.limits.max_records_per_request || 50);
   const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl, v.dpop_nonce);
   let token: string | undefined;
@@ -200,35 +230,73 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
   if (!(await purge(ctx))) return "wait";
   const busy = !(await intake(ctx));
 
-  /** Void every signed, unsent record of this install (any server answer other than a receipt re-derives them). The question about a lost receipt keeps its bytes: a second question at that seq could not be told from the lost record. */
-  const unsignAll = (): void => {
-    for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now() });
+  /** Signed here and never on the wire without an answer. Whatever else is signed, the server may hold. */
+  const fresh = new Set<string>();
+  const unsign = (it: Item, maybe = !fresh.has(it.id)): void => ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now(), ...(maybe ? { maybe } : {}) });
+  /** No signed record waits unsent. The question about a lost receipt keeps its bytes: a second question at that seq could not be told from the lost record. */
+  const unsignAll = (maybe?: boolean): void => {
+    for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) unsign(it, maybe);
+  };
+  const signedItem = (it: Item, env: SignedRecord, isFresh: boolean): Item => {
+    ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
+    if (isFresh) fresh.add(it.id);
+    else fresh.delete(it.id);
+    return { ...it, state: "signed", signed: env, installId };
   };
 
   for (let round = 0; round < 64; round++) {
-    if (!(await purge(ctx))) return any ? "sent" : "wait"; // consent went while this was sending
+    const now = gate(ctx);
+    if (now || !(await purge(ctx))) {
+      unsignAll();
+      return any ? "sent" : (now ?? "wait");
+    }
     dropStale(ctx);
-    const items = ctx.spool.items();
+    if (keyUnreadable(ctx)) {
+      unsignAll();
+      return any ? "sent" : "wait";
+    }
     const box = Box.open(ctx.paths);
-    // 1. signed bytes still unsent after a network error: retried first, unchanged
-    const picked = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed && (isGap(i) || mayStillGo(ctx, i, box))).sort((a, b) => a.signed!.record.seq - b.signed!.record.seq);
+    // bytes the server may hold are sent again as they are; their place is never used for other bytes
+    for (const i of ctx.spool.items()) if (i.maybe && i.maybe.record.install_id === installId && i.boundTo === installId && (isGap({ ...i, signed: i.maybe }) || mayStillGo(ctx, i, box))) signedItem(i, i.maybe, false);
+    const items = ctx.spool.items();
+    if (items.some((i) => i.maybe && i.maybe.record.install_id === installId)) return any ? "sent" : "wait"; // it may not go and may not be deleted now
+    // 1. signed bytes still unsent after a network error: retried first, unchanged, one unbroken run of them
+    const signed = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((x, y) => x.signed!.record.seq - y.signed!.record.seq);
+    if (signed.some((i) => !isGap(i) && !mayStillGo(ctx, i, box))) return any ? "sent" : "wait";
+    const run = signed.findIndex((i, n) => n > 0 && i.signed!.record.seq !== signed[n - 1]!.signed!.record.seq + 1);
+    const picked = run < 0 ? [...signed] : signed.slice(0, run);
     let bytes = 2 + picked.reduce((n, i) => n + JSON.stringify(i.signed).length + 1, 0);
     // 2. drafts that are due: signed now, at send time, from the current head
     let head: Head | undefined = picked.length > 0 ? headOf(picked[picked.length - 1]!.signed!) : ctx.spool.head(installId);
     // a v2 record may have been sent with its receipt lost: before its seq is used, a content-free entry at that seq asks
     // the server, which takes it (it had nothing there) or answers `seq_conflict` (it holds the lost record)
     const lost = items.filter((i) => i.state === "lost" && i.installId === installId && i.lost).sort((a, b) => a.lost!.seq - b.lost!.seq);
+    const ready = items.filter((it) => it.boundTo === installId && it.draft && (it.state === "pending" || it.state === "held") && mayStillGo(ctx, it, box));
+    if (picked.length === 0 && lost.length === 0 && ready.length === 0) {
+      if (any) return "sent";
+      return busy ? "wait" : "idle";
+    }
+    if (!token) {
+      // before anything is signed; then everything is looked at again
+      try {
+        token = await accessToken(ctx, api);
+      } catch {
+        return offline(ctx, any);
+      }
+      if (token) continue;
+      unsignAll();
+      return "stopped";
+    }
     if (picked.length === 0 && lost.length > 0) {
       const it = lost[0]!;
       const env = signRecord(buildGap(meta(ctx, it.lost!.seq, it.lost!.prev_hash, new Date(ctx.now()).toISOString(), install.key_store), "held", "receipt_lost"), signer);
-      ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
-      picked.push({ ...it, state: "signed", signed: env });
+      picked.push(signedItem(it, env, true));
     }
     const asking = picked.some((i) => i.lost);
-    for (const it of items) {
-      if (asking || picked.length >= perRequest) break;
-      if (it.boundTo !== installId) continue; // another install's, or a v2 draft: never sent
-      if (!it.draft || (it.state !== "pending" && it.state !== "held") || !mayStillGo(ctx, it, box)) continue;
+    // nothing new while the place of a lost record is open, or while signed bytes wait behind it
+    const alone = asking || lost.length > 0 || picked.length < signed.length;
+    for (const it of ready) {
+      if (alone || picked.length >= perRequest || !it.draft) break;
       const seq = (head?.seq ?? 0) + 1;
       const m = meta(ctx, seq, head?.record_hash ?? GENESIS, it.draft.created_at_device, install.key_store);
       // a content-free gap entry is dated when it is signed: it passes the server's age and clock checks like any record
@@ -244,42 +312,34 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const env = signRecord(rec, signer);
       const sz = JSON.stringify(env).length + 1;
       if (!byteFit(sz, bytes, picked.length)) break;
-      ctx.spool.append({ t: "signed", id: it.id, at: ctx.now(), install_id: installId, env });
-      picked.push({ ...it, state: "signed", signed: env, installId });
+      picked.push(signedItem(it, env, true));
       bytes += sz;
       head = headOf(env);
     }
-    if (picked.length === 0) {
-      if (any) return "sent";
-      return busy ? "wait" : "idle";
-    }
-
     const c = ctx.controls();
-    let reply;
+    let reply: Reply;
+    const may = (): boolean => {
+      const open = Box.open(ctx.paths);
+      return gate(ctx) === undefined && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || mayStillGo(ctx, i, open));
+    };
+    const post = (): Promise<Reply> => api.call("POST", PATHS.records, { token: token!, json: { records: picked.map((i) => i.signed as SignedRecord) }, may });
     try {
-      token ??= await accessToken(ctx, api);
-      if (!token) {
-        unsignAll();
-        return "stopped";
-      }
-      const body = { records: picked.map((i) => i.signed as SignedRecord) };
-      reply = await api.call("POST", PATHS.records, { token, json: body });
+      reply = await post();
       if (reply.status === 401 && (reply.reason === "invalid_token" || reply.reason === "dpop_invalid")) {
         token = await accessToken(ctx, api, true); // refresh once, retry once (§6.3)
         if (!token) {
           unsignAll();
           return "stopped";
         }
-        reply = await api.call("POST", PATHS.records, { token, json: body });
+        reply = await post();
       }
-    } catch {
+    } catch (e) {
+      if (e instanceof NotNow) {
+        unsignAll(); // a No or a pause came first: the next round deletes or stops
+        continue;
+      }
       // network error: the signed bytes stay as they are and the next send retries them first (AIP-D12); back off
-      const cc = ctx.controls();
-      cc.failures = (cc.failures ?? 0) + 1;
-      cc.next_attempt_at = ctx.now() + backoff(cc.failures);
-      cc.last_error = "network";
-      ctx.saveControls(cc);
-      return any ? "sent" : "wait";
+      return offline(ctx, any);
     }
     ctx.saveVault({ ...ctx.vault(), ...(api.nonce ? { dpop_nonce: api.nonce } : {}) });
     if (reply.status === 200) {
@@ -292,7 +352,9 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       }
       // the server took the question at that seq, so it holds none of the lost records
       if (asking) for (const x of lost) if (x.id !== picked[0]!.id) ctx.spool.append({ t: "dropped", id: x.id, at: ctx.now(), why: "not_stored" });
-      unsignAll(); // a record the server did not receipt is re-derived next time, never left signed
+      if (asking) for (const x of signed) if (!x.lost && x.signed!.record.seq > picked[0]!.lost!.seq) unsign(x, false); // not stored either
+      const bare = picked.some((it) => !receipts.some((x) => x.record_hash === it.signed!.record_hash));
+      unsignAll(true); // what got no receipt may still be held there
       applyControls(ctx, reply.body);
       const cur = ctx.controls();
       delete cur.next_attempt_at;
@@ -300,10 +362,11 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       delete cur.last_error;
       cur.failures = 0;
       cur.last_send_at = ctx.now();
+      if (bare) cur.next_attempt_at = ctx.now() + backoff((cur.failures = 1));
       if (cur.server_state === "paused") cur.next_attempt_at = ctx.now() + 600_000; // paused from the web app: sign nothing more
       ctx.saveControls(cur);
       any = true;
-      if (cur.server_state === "paused") return "sent";
+      if (cur.server_state === "paused" || bare) return "sent";
       continue;
     }
     const why: Reason | undefined = reply.reason;
@@ -314,15 +377,25 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       const at = typeof idx === "number" && idx >= 0 && idx < picked.length ? idx : 0;
       const target = picked[at]!;
       const rec = target.signed!.record;
+      // the server looks at the text only after the chain (contract steps 5 and 6): only such a refusal says it does not hold it
+      const heldThere = !fresh.has(target.id) && !target.lost && !AFTER_CHAIN.includes(why);
+      if (heldThere) {
+        for (const it of picked) if (fresh.has(it.id)) unsign(it);
+        ctx.spool.forget(new Set([target.id])); // its place and hashes stay, and the server is asked
+        if (BUILD_REASONS.includes(why)) c.next_attempt_at = ctx.now() + UPDATE_WAIT_MS;
+        ctx.saveControls(c);
+        if (BUILD_REASONS.includes(why)) return any ? "sent" : "stopped";
+        continue;
+      }
       if (rec.kind !== "insights" && rec.kind !== "project_choice") {
-        for (const it of picked) ctx.spool.append({ t: "unsigned", id: it.id, at: ctx.now() }); // nothing of this request was stored
+        for (const it of picked) unsign(it);
         // Owl is too old or too new for the server: it tries again later, at the latest after an update
         if (BUILD_REASONS.includes(why)) c.next_attempt_at = ctx.now() + UPDATE_WAIT_MS;
         else c.blocked = "needs_reset"; // a gap entry itself was refused: stop, never loop
         ctx.saveControls(c);
         return any ? "sent" : "stopped";
       }
-      for (const later of picked.slice(at)) ctx.spool.append({ t: "unsigned", id: later.id, at: ctx.now() }); // re-chained on the next round
+      for (const later of picked.slice(at)) unsign(later, false); // re-chained on the next round
       const named = refusedText(reply.body);
       if ((why === "content_held" || why === "injection_screen") && !target.trimmed && rec.kind === "insights" && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
         ctx.spool.append({ t: "trimmed", id: target.id, at: ctx.now(), ...named }); // the rest is signed at the same seq, once (AIP-E4)
@@ -330,8 +403,11 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         continue;
       }
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
-      const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
-      ctx.spool.append({ t: "signed", id: target.id, at: ctx.now(), install_id: installId, env: signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer) });
+      // asked again first: after a No or a pause nothing more is signed
+      if (gate(ctx) === undefined && mayStillGo(ctx, target, Box.open(ctx.paths))) {
+        const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
+        signedItem(target, signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer), true);
+      }
       ctx.saveControls(c);
       if (why === "no_insights_consent") setConsent(ctx, false, ""); // the next `controls` say it anew
       continue;
@@ -348,7 +424,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         continue;
       }
       const lastSent = Math.max(0, ...ctx.spool.items().filter((i) => i.receipt && i.installId === installId).map((i) => i.signed?.record.seq ?? i.receipt!.seq), ...ctx.spool.items().filter((i) => i.state === "stored" && i.installId === installId).map((i) => i.lost!.seq));
-      unsignAll();
+      // an answer about the chain: from `expected` on nothing is stored, and nothing of what was signed just now
+      for (const it of ctx.spool.items()) if (it.state === "signed" && it.installId === installId && !it.lost) unsign(it, !fresh.has(it.id) && (typeof expected !== "number" || it.signed!.record.seq < expected));
       if (!resynced && typeof expected === "number" && expected === lastSent + 1 && picked[0]!.signed!.record.seq !== expected) {
         resynced = true;
         ctx.saveControls(c);
@@ -358,11 +435,12 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       ctx.saveControls(c);
       return any ? "sent" : "stopped";
     }
-    unsignAll(); // every other server answer re-derives the records at the next send (AIP-D12)
+    // every other server answer makes the records again at the next send (AIP-D12); a 5xx may come from in between
+    unsignAll(reply.status >= 500 ? true : undefined);
     if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) {
       c.blocked = why === "key_revoked" ? "revoked" : "expired";
       if (why === "key_revoked") {
-        ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held").map((i) => i.id)));
+        ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
         ctx.saveControls(c);
         deleteLater(ctx, "revoked");
         await purge(ctx);
@@ -384,6 +462,15 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     return any ? "sent" : "stopped";
   }
   return any ? "sent" : "idle";
+}
+
+function offline(ctx: Ctx, any: boolean): SendOutcome {
+  const c = ctx.controls();
+  c.failures = (c.failures ?? 0) + 1;
+  c.next_attempt_at = ctx.now() + backoff(c.failures);
+  c.last_error = "network";
+  ctx.saveControls(c);
+  return any ? "sent" : "wait";
 }
 
 /** 1 min doubling to 1 h (§6.3). */

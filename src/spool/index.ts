@@ -14,6 +14,8 @@ export interface Draft {
   created_at_device: string;
   account_id: string;
   content: Content;
+  /** The Yes to the project it was saved under. */
+  yes?: string;
   /** A project choice: which one it reports. */
   choice?: { key: string; rev: string };
 }
@@ -31,8 +33,8 @@ export type Event =
   /** The server refused these items; the rest is signed at the same seq, once. */
   | { t: "trimmed"; id: string; at: number; items: number[]; skills: number[] }
   | { t: "signed"; id: string; at: number; install_id: string; env: SignedRecord }
-  /** A server answer other than a receipt or a network error: the signed bytes are void and the draft is re-derived (AIP-D12). */
-  | { t: "unsigned"; id: string; at: number }
+  /** The draft is a draft again (AIP-D12). `maybe`: the server may hold the signed bytes, so they alone may take that seq. */
+  | { t: "unsigned"; id: string; at: number; maybe?: boolean }
   | { t: "sent"; id: string; at: number; receipt: Receipt }
   | { t: "held"; id: string; at: number; reason: string }
   /** A v2 record that may have been sent but has no receipt (state/migrate.ts): its place and hashes, no content. */
@@ -56,6 +58,8 @@ export interface Item {
   created: number;
   draft?: Draft;
   signed?: SignedRecord;
+  /** Bytes that were unsigned although the server may hold them. Sent again as they are, or asked about; never made anew. */
+  maybe?: SignedRecord;
   installId?: string;
   receipt?: Receipt;
   /** Set for an item that began as a lost receipt. */
@@ -99,13 +103,16 @@ export class Spool {
     if (ids.size === 0) return;
     const out: Event[] = [];
     const { events } = this.events();
-    const signed = new Map(this.items().flatMap((i) => (ids.has(i.id) && i.state === "signed" && i.signed ? [[i.id, i] as const] : [])));
+    const signed = new Map(this.items().flatMap((i) => {
+      const env = i.state === "signed" ? i.signed : i.maybe;
+      return ids.has(i.id) && env ? [[i.id, { created: i.created, env }] as const] : [];
+    }));
     for (const e of events) {
       if (!ids.has(e.id)) out.push(e);
       const it = signed.get(e.id);
-      if (!it?.signed || !signed.delete(e.id)) continue;
-      const { seq, prev_hash, install_id } = it.signed.record;
-      out.push({ t: "lost", id: e.id, at: it.created, install_id, seq, prev_hash, record_hash: it.signed.record_hash });
+      if (!it || !signed.delete(e.id)) continue;
+      const { seq, prev_hash, install_id } = it.env.record;
+      out.push({ t: "lost", id: e.id, at: it.created, install_id, seq, prev_hash, record_hash: it.env.record_hash });
     }
     this.rewrite(out);
   }
@@ -153,8 +160,10 @@ export class Spool {
         it.state = "signed";
         it.signed = e.env;
         it.installId = e.install_id;
+        delete it.maybe;
       } else if (e.t === "unsigned") {
         if (it.state !== "signed") continue;
+        if (e.maybe && it.signed && !it.lost) it.maybe = it.signed;
         delete it.signed;
         if (!it.lost) delete it.installId;
         it.state = it.lost ? "lost" : it.held ? "held" : "pending";

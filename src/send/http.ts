@@ -13,13 +13,24 @@ export interface Reply {
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; redirect: "error"; signal: AbortSignal }) => Promise<{ status: number; headers: { get(n: string): string | null }; text(): Promise<string> }>;
 
+/** Sending was no longer allowed right before a request: that request was not made. */
+export class NotNow extends Error {}
+
+interface Opts {
+  json?: unknown;
+  form?: Record<string, string>;
+  token?: string;
+  /** Asked right before each request, also before a repeated one. */
+  may?: () => boolean;
+}
+
 export class Api {
   nonce: string | undefined;
   constructor(public base: string, private signer: Signer, private fetchImpl: FetchLike = fetch as unknown as FetchLike, nonce?: string) {
     this.nonce = nonce;
   }
 
-  private async once(method: string, path: string, o: { json?: unknown; form?: Record<string, string>; token?: string }): Promise<Reply> {
+  private async once(method: string, path: string, o: Opts): Promise<Reply> {
     const url = this.base + path;
     const headers: Record<string, string> = { DPoP: dpopProof(this.signer, { method, url, ...(this.nonce ? { nonce: this.nonce } : {}), ...(o.token ? { accessToken: o.token } : {}) }), Accept: "application/json" };
     if (o.token) headers["Authorization"] = `DPoP ${o.token}`;
@@ -31,6 +42,7 @@ export class Api {
       headers["Content-Type"] = "application/x-www-form-urlencoded";
       body = new URLSearchParams(o.form).toString();
     }
+    if (o.may && !o.may()) throw new NotNow();
     const res = await this.fetchImpl(url, { method, headers, ...(body !== undefined ? { body } : {}), redirect: "error", signal: AbortSignal.timeout(20_000) });
     const n = res.headers.get("DPoP-Nonce");
     if (n) this.nonce = n;
@@ -47,7 +59,7 @@ export class Api {
   }
 
   /** One call; when the server asks for its DPoP nonce, the same call is repeated once with it (RFC 9449 s8). */
-  async call(method: string, path: string, o: { json?: unknown; form?: Record<string, string>; token?: string } = {}): Promise<Reply> {
+  async call(method: string, path: string, o: Opts = {}): Promise<Reply> {
     let r = await this.once(method, path, o);
     if ((r.oauthError === "use_dpop_nonce" || r.reason === "dpop_nonce_required") && this.nonce) r = await this.once(method, path, o);
     return r;

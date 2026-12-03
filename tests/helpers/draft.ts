@@ -2,7 +2,7 @@
 import type { Ctx } from "../../src/cli/ctx.js";
 import { withLock } from "../../src/cli/lock.js";
 import type { ReadyDraft } from "../../src/insight/types.js";
-import { markChoiceSent, setChoice, type Choice } from "../../src/project/choices.js";
+import { allChoices, markChoiceSent, setChoice, yesOf, type Choice } from "../../src/project/choices.js";
 import { insightContent } from "../../src/record/build.js";
 import type { Draft } from "../../src/spool/index.js";
 import { Box, type Binding } from "../../src/state/store.js";
@@ -40,14 +40,18 @@ export function ready(id: string, now: number, who: Binding, projectId: string, 
 
 /** Puts checked answers where the save tool puts them. */
 export async function saveReady(ctx: Ctx, ...drafts: ReadyDraft[]): Promise<void> {
-  for (const d of drafts) await ctx.drafts.change(d, (c) => void c.ready.push(d));
+  const box = boxOf(ctx);
+  for (const d of drafts) {
+    const c = allChoices(box).find((x) => x.ref === d.projectId);
+    await ctx.drafts.change(d, (l) => void l.ready.push({ ...d, ...(c?.included ? { yes: yesOf(c) } : {}) }));
+  }
 }
 
 export function draft(ctx: Ctx, id: string): Draft {
   const box = boxOf(ctx);
   const c = setOrGet(ctx, box);
   const d = ready(id, ctx.now(), box.who, c.ref);
-  return { created_at_device: new Date(d.createdAt).toISOString(), account_id: d.accountId, content: insightContent(d)! };
+  return { created_at_device: new Date(d.createdAt).toISOString(), account_id: d.accountId, content: insightContent(d)!, yes: yesOf(c) };
 }
 
 /** Adds drafts bound to the connected install (`bound: false`: as 0.2.0 wrote them, for no install). */

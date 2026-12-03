@@ -8,7 +8,7 @@ import { Drafts } from "../insight/drafts.js";
 import type { SaveDeps } from "../insight/save.js";
 import { readMasterKey } from "../keystore/os.js";
 import { defaultPaths, type Paths } from "../paths.js";
-import { allChoices, offNames, projectAllowed } from "../project/choices.js";
+import { allChoices, offNames, projectAllowed, yesOf } from "../project/choices.js";
 import { Box } from "../state/store.js";
 
 export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date.now, key: () => Promise<Buffer> = () => readMasterKey(paths.root)): SaveDeps {
@@ -26,7 +26,7 @@ export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date
       const c = box && allChoices(box).find((x) => x.ref === projectId);
       const off = box && offNames(box);
       if (!box || !c || !off || !projectAllowed(box, c)) return { allowed: false, names: NO_V3_NAMES };
-      return { allowed: true, names: { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off } };
+      return { allowed: true, yes: yesOf(c), names: { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off } };
     },
   };
 }

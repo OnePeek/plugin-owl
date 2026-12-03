@@ -33,7 +33,7 @@ export function insightContent(d: ReadyDraft): Content | undefined {
     source: d.source,
     period: { start: d.periodStart, end: d.periodEnd },
     project_ref: d.projectId,
-    items: d.items.map(({ topic, text, asked }) => ({ topic, text: text.normalize("NFC"), asked })),
+    items: d.items.map(({ topic, text, asked }) => ({ topic, text, asked })),
     consent_version: d.consentVersion,
     ...(d.sessionRef === undefined ? {} : { session_ref: d.sessionRef }),
     ...(d.skills.length === 0 ? {} : { skills: [...d.skills] }),

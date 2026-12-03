@@ -14,8 +14,8 @@ export interface SaveDeps {
   now: () => number;
   /** The connected install and account, or null: not signed in, consent not yes, paused, off or disconnecting. Writes nothing. */
   owner: () => Promise<Owner | null>;
-  /** Is the project included right now, and the names that must not appear. */
-  project: (projectId: string) => Promise<{ allowed: boolean; names: V3Names }>;
+  /** Is the project included right now, the names that must not appear, and which Yes it is. */
+  project: (projectId: string) => Promise<{ allowed: boolean; names: V3Names; yes?: string }>;
 }
 export type SaveResult = { ok: true; saved: number; waiting: number; left_out: number } | { ok: false; why: "form" | "token" | "full" | "busy"; problem?: string };
 
@@ -38,7 +38,7 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       if (!owner || !sameOwner(owner, first)) return NO_TOKEN;
       dropOthers(); // this owner is the one signed in now
       if (!sameOwner(owner, ticket)) return NO_TOKEN;
-      const { allowed, names: known } = await d.project(ticket.projectId);
+      const { allowed, names: known, yes } = await d.project(ticket.projectId);
       if (!allowed) return NO_TOKEN;
       const names = { ...known, off: [...known.off, ...(ticket.offNames ?? [])] };
 
@@ -50,7 +50,7 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       const left_out = form.items.length - sure.length - doubtful.length + form.skills.length - skills.length;
 
       const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts } = ticket;
-      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }) };
+      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }), ...(yes === undefined ? {} : { yes }) };
       if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
       for (const { topic, text } of doubtful) c.waiting.push({ id: randomUUID(), ...about, topic, text });
       onCommit(() => d.takeToken(form.token, now) !== null);

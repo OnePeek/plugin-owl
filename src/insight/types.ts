@@ -49,6 +49,8 @@ interface Asked extends Owner {
   periodStart: string;
   periodEnd: string;
   createdAt: number;
+  /** The Yes to the project it was saved under (project/choices.ts). Stays on this computer. */
+  yes?: string;
   sessionRef?: string;
   consentVersion?: string;
 }

@@ -16,6 +16,8 @@ export interface Choice extends Project {
   at: number;
   /** New with every choice: a token opened under an earlier choice is void. */
   rev: string;
+  /** Stays the same while the answer stays Yes; new with a Yes after a No. */
+  yes?: string;
 }
 
 const rel = (box: Box, key: string): string => `choices/${box.name(key)}`;
@@ -30,16 +32,19 @@ export function allChoices(box: Box): Choice[] {
 
 export function setChoice(box: Box, p: Project, included: boolean, now: number, answered = true): Choice {
   const old = choiceOf(box, p.key);
-  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: old?.ref ?? randomUUID(), included, answered, at: now, rev: randomUUID() };
+  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: old?.ref ?? randomUUID(), included, answered, at: now, rev: randomUUID(), ...(included ? { yes: old?.included ? yesOf(old) : randomUUID() } : {}) };
   box.write(rel(box, p.key), c);
   if (old) rmSync(box.path(sentMark(box, old.rev)), { force: true });
   if (!included) rmSync(join(tokenDir(box.paths.root), box.name(p.key)), { recursive: true, force: true });
   return c;
 }
 
+/** Which Yes this is. Work saved under one Yes is not sent under a later one. */
+export const yesOf = (c: Choice): string => c.yes ?? c.rev;
+
 /** Yes in the box: only while there is no choice at all, so a No made at the same moment stays. False: there was one. */
 export function firstYes(box: Box, p: Project, now: number): boolean {
-  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: randomUUID(), included: true, answered: true, at: now, rev: randomUUID() };
+  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: randomUUID(), included: true, answered: true, at: now, rev: randomUUID(), yes: randomUUID() };
   return box.create(rel(box, p.key), c);
 }
 

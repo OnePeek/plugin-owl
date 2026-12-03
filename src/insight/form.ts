@@ -6,6 +6,8 @@ import { TOPICS, type Topic } from "./types.js";
 export const CAPS = { items: 12, highlights: 5, others: 8, chars: 600, skills: 12, commits: 50, token: 256 } as const;
 export const SKILL_PATTERN = "^[A-Za-z0-9][A-Za-z0-9 .+#/-]{0,39}$";
 export const COMMIT_PATTERN = "^([0-9a-f]{40}|[0-9a-f]{64})$";
+/** One sent character can arrive as several pieces. */
+const MAX_RAW = 8 * CAPS.chars;
 const SKILL = new RegExp(SKILL_PATTERN);
 const COMMIT = new RegExp(COMMIT_PATTERN);
 
@@ -32,9 +34,10 @@ function fields(v: unknown, must: string[], may: string[] = []): Record<string, 
 function readItem(v: unknown): FormItem | null {
   const o = fields(v, ["topic", "text", "ask_user"]);
   if (!o) return null;
-  const { topic, text, ask_user } = o;
-  if (!TOPICS.includes(topic as Topic) || typeof text !== "string" || typeof ask_user !== "boolean") return null;
-  if (text.trim() === "" || text.length > 2 * CAPS.chars || [...text].length > CAPS.chars || /\p{Cs}/u.test(text)) return null;
+  const { topic, text: raw, ask_user } = o;
+  if (!TOPICS.includes(topic as Topic) || typeof raw !== "string" || typeof ask_user !== "boolean" || raw.length > MAX_RAW) return null;
+  const text = raw.normalize("NFC"); // the form that is sent: counted, filtered and kept like this, and not changed after
+  if (text.trim() === "" || [...text].length > CAPS.chars || /\p{Cs}/u.test(text)) return null;
   return { topic: topic as Topic, text, ask_user };
 }
 

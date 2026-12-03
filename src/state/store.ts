@@ -196,6 +196,15 @@ export class Box {
     return createOnce(this.path(rel), this.sealed(rel, body));
   }
 
+  /** Can everything in this folder be read? None there at all counts as yes. */
+  readable(rel: string): boolean {
+    try {
+      return readdirSync(this.path(rel)).every((n) => n.endsWith(".tmp") || this.read(`${rel}/${n}`) !== undefined);
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "ENOENT";
+    }
+  }
+
   list(rel: string): string[] {
     try {
       return readdirSync(this.path(rel)).filter((n) => !n.endsWith(".tmp"));

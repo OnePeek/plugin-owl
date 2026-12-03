@@ -1,17 +1,20 @@
 // The v3 send path, written from the spec: contracts/openapi/ai-plugin.yaml (RecordV3) and LLD worklog-plugin AIP-B, D, E, 6.3.
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { drain, send } from "../../src/cli/engine.js";
-import { markChoiceSent, setChoice, unsentChoices } from "../../src/project/choices.js";
+import { allChoices, markChoiceSent, setChoice, unsentChoices, type Choice } from "../../src/project/choices.js";
 import { insightContent } from "../../src/record/build.js";
 import { validateRecord, type RecordV3 } from "../../src/record/schema.js";
 import { verify } from "../../src/cli/commands.js";
 import { MAX_READY } from "../../src/insight/drafts.js";
+import { readForm } from "../../src/insight/form.js";
+import { saveInsight } from "../../src/insight/save.js";
 import { NO_V3_NAMES } from "../../src/clean/v3.js";
-import { writeBinding } from "../../src/state/store.js";
+import { readState, writeBinding, writeState } from "../../src/state/store.js";
 import { boxOf, idOf, includeShop, ready, saveReady, SHOP, TEXT } from "../helpers/draft.js";
+import { GOOD, OWNER, rig, ticket } from "../helpers/save.js";
 import { ACCOUNT_ID, makeEnv, type Env } from "../helpers/env.js";
 
 const HOUR = 3_600_000;
@@ -292,4 +295,304 @@ test("revoked: nothing that waits stays, signed or not", async () => {
   await send(env.ctx);
   assert.equal(env.ctx.controls().blocked, "revoked");
   assert.ok(!JSON.stringify(env.ctx.spool.items()).includes("stale prices"));
+});
+
+// ---- review round 1
+
+const choices = (env: Env): Choice[] => allChoices(boxOf(env.ctx));
+const otherYes = (env: Env): string => {
+  const c = setChoice(boxOf(env.ctx), OTHER, true, env.clock.now);
+  markChoiceSent(boxOf(env.ctx), c);
+  return c.ref;
+};
+const no = (env: Env, p: typeof OTHER | typeof SHOP = SHOP): void => void setChoice(boxOf(env.ctx), p, false, env.clock.now);
+const lose = (env: Env, stored: boolean): void => void (env.server.failNext = stored ? { status: 0, afterStore: true } : { status: 0, network: true });
+const told = (env: Env): unknown[] => recs(env).filter((r) => r.kind === "project_choice").map((r) => [r.project_ref, r.included]);
+const spoolText = (env: Env): string => JSON.stringify(env.ctx.spool.events().events);
+
+for (const stored of [true, false]) for (const off of ["first", "second", "first and third"]) test(`lost receipts of three, then off for the ${off} (server ${stored ? "holds all" : "holds none"}): the signed go alone, the No goes last`, async () => {
+  const env = await makeEnv();
+  const shop = includeShop(env.ctx).ref;
+  const other = otherYes(env);
+  const at = env.clock.now;
+  const p = (n: string): string => (n === "b" ? other : shop);
+  await saveReady(env.ctx, ...["a", "b", "c"].map((n, i) => mk(env, n, { projectId: p(n), createdAt: at + i })));
+  lose(env, stored);
+  await send(env.ctx);
+  later(env);
+  no(env, off === "second" ? OTHER : SHOP);
+  const before = posts(env).length;
+  for (let i = 0; i < 4; i++) {
+    await send(env.ctx);
+    later(env);
+  }
+  assert.equal(env.ctx.controls().blocked, undefined);
+  assert.deepEqual(told(env), [[off === "second" ? other : shop, false]]);
+  assert.equal(recs(env).at(-1)!.kind, "project_choice");
+  const gone = off === "second" ? [other] : [shop];
+  for (const b of posts(env).slice(before)) for (const ref of gone) assert.ok(!(JSON.parse(b) as { records: { record: RecordV3 }[] }).records.some((r) => r.record.kind === "insights" && r.record.project_ref === ref), "nothing of the project that is off");
+  assert.equal(recs(env).filter((r) => r.kind === "insights").length, stored ? 3 : off === "second" ? 2 : 1, "the work of the other project is sent");
+  assert.ok(verify(env.ctx, { line: () => undefined }));
+});
+
+for (const stored of [true, false]) for (const answer of [{ status: 503, reason: "unavailable" }, { status: 403, reason: "install_paused" }, { status: 429, reason: "rate_limited", retryAfter: 1 }]) for (const off of [true, false]) test(`lost receipt (${stored ? "stored" : "not stored"}), then ${answer.status}, then ${off ? "off" : "nothing"}: the seq is never used again`, async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, stored);
+  await send(env.ctx);
+  later(env);
+  env.server.failNext = answer;
+  await send(env.ctx);
+  later(env);
+  if (off) no(env);
+  env.ctx.info = { ...env.ctx.info, pluginVersion: "0.2.1" }; // an update in between
+  await send(env.ctx);
+  assert.equal(env.ctx.controls().blocked, undefined);
+  assert.deepEqual(kinds(env), off ? [stored ? [1, "insights", undefined] : [1, "held", "receipt_lost"], [2, "project_choice", undefined]] : [[1, "insights", undefined]]);
+  if (off) assert.ok(!spoolText(env).includes("stale prices"), "no text is kept");
+  assert.ok(verify(env.ctx, { line: () => undefined }));
+});
+
+test("a 5xx after the server stored it, then off: the server is asked, the seq is not used again", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    const r = await real(u, i);
+    return u.endsWith("/records") && r.status === 200 ? { ...r, status: 502, text: async () => "<html>" } : r;
+  };
+  await send(env.ctx);
+  env.ctx.fetchImpl = real;
+  later(env);
+  no(env);
+  await send(env.ctx);
+  assert.equal(env.ctx.controls().blocked, undefined);
+  assert.deepEqual(kinds(env), [[1, "insights", undefined], [2, "project_choice", undefined]]);
+});
+
+test("stored, receipt lost for 8 days, refused as too old: the server is asked and the chain goes on", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  lose(env, true);
+  await send(env.ctx);
+  env.clock.now += 8 * 24 * HOUR;
+  env.server.failNext = { status: 422, reason: "record_too_old", index: 0 };
+  await saveReady(env.ctx, mk(env, "b"));
+  await send(env.ctx);
+  assert.equal(env.ctx.controls().blocked, undefined);
+  assert.deepEqual(kinds(env), [[1, "insights", undefined], [2, "insights", undefined]]);
+});
+
+/** Runs `what` in the middle of a request. */
+function during(env: Env, hit: (url: string, n: number) => boolean, what: () => void): void {
+  const real = env.server.fetch;
+  let n = 0;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records")) n++;
+    if (!hit(u, n)) return real(u, i);
+    what();
+    return real(u, i);
+  };
+}
+const pause = (env: Env): void => writeState(env.ctx.paths.stateFile, { ...readState(env.ctx.paths.stateFile), global: "paused" });
+const STOPS: [string, (e: Env) => void][] = [["a No", (e) => no(e)], ["a pause", pause]];
+
+for (const [name, stop] of STOPS) test(`${name} while the sign-in is refreshed: nothing is signed or sent`, async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  later(env); // the token is over
+  let done = false;
+  during(env, (u) => u.endsWith("/token") && !done, () => { done = true; stop(env); });
+  await send(env.ctx);
+  assert.ok(done);
+  assert.ok(!posts(env).join().includes("stale prices"));
+  assert.ok(!env.ctx.spool.events().events.some((e) => e.t === "signed" && e.env.record.kind === "insights"));
+  if (name === "a No") assert.ok(!spoolText(env).includes("stale prices"), "deleted");
+  else assert.equal(env.ctx.spool.items()[0]!.state, "pending");
+});
+
+for (const [name, stop] of STOPS) for (const at of ["401", "nonce"]) test(`${name} before the second try after a ${at}: it is not sent`, async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  if (at === "401") env.server.failNext = { status: 401, reason: "invalid_token" };
+  else env.server.failNext = { status: 401, reason: "dpop_nonce_required" };
+  let done = false;
+  during(env, (u) => (at === "401" ? u.endsWith("/token") : u.endsWith("/records")) && !done, () => { done = true; stop(env); });
+  const before = posts(env).length;
+  await send(env.ctx);
+  assert.ok(done);
+  assert.equal(posts(env).slice(before).filter((b) => b.includes("stale prices")).length, 1, "only the one that was under way");
+  assert.equal(env.server.accepted.filter((e) => e.record.kind === "insights").length, 0);
+  assert.equal(env.ctx.spool.items().filter((i) => i.state === "signed").length, 0);
+});
+
+test("a pause after the first request: the second is not sent; after resume the rest goes", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, ...Array.from({ length: 60 }, (_, n) => mk(env, `x${n}`, { createdAt: env.clock.now + n })));
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    const r = await real(u, i);
+    if (u.endsWith("/records")) pause(env);
+    return r;
+  };
+  await send(env.ctx);
+  const n = env.server.accepted.length;
+  assert.ok(n > 0 && n <= 50, String(n));
+  writeState(env.ctx.paths.stateFile, { ...readState(env.ctx.paths.stateFile), global: "on" });
+  env.ctx.fetchImpl = real;
+  await send(env.ctx);
+  assert.equal(env.server.accepted.length, 60);
+});
+
+for (const [name, stop] of STOPS) test(`${name} while the server refuses: no gap is signed for it`, async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  env.server.failNext = { status: 422, reason: "usage_implausible", index: 0 };
+  during(env, (u) => u.endsWith("/records"), () => stop(env));
+  await send(env.ctx);
+  assert.deepEqual(recs(env).filter((r) => r.kind !== "project_choice"), []);
+  assert.equal(env.ctx.spool.events().events.filter((e) => e.t === "signed" && e.env.record.kind === "held").length, 0);
+});
+
+for (const how of ["expired", "held", "receipt_lost"]) test(`a No that ended as ${how} is told later, once`, async () => {
+  const env = await makeEnv();
+  const ref = includeShop(env.ctx).ref;
+  no(env);
+  if (how === "expired") env.clock.now += 8 * 24 * HOUR;
+  if (how === "held") env.server.failNext = { status: 422, reason: "usage_implausible", index: 0 };
+  if (how === "receipt_lost") {
+    lose(env, false);
+    await send(env.ctx);
+    later(env);
+    const b = who(env);
+    env.server.consentVersion = "insights-2";
+    writeBinding(env.ctx.paths, { ...b, consentVersion: "insights-2" });
+  }
+  await send(env.ctx);
+  for (let i = 0; i < 4; i++) {
+    env.clock.now += 25 * HOUR;
+    await send(env.ctx);
+  }
+  assert.deepEqual(told(env), [[ref, false]]);
+  assert.deepEqual(unsentChoices(boxOf(env.ctx)), []);
+  assert.equal(recs(env).length, 2, "one gap, one choice");
+});
+
+test("a No the server keeps refusing costs one gap a day, so it never uses up the day's gaps", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  no(env);
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records") && i.body!.includes('"project_choice"')) env.server.failNext = { status: 422, reason: "usage_implausible", index: 0 };
+    return real(u, i);
+  };
+  for (let i = 0; i < 6; i++) {
+    await send(env.ctx);
+    later(env);
+  }
+  assert.equal(recs(env).length, 1);
+});
+
+test("a No with a lost receipt under an older install is told under the new one", async () => {
+  const env = await makeEnv();
+  const c = includeShop(env.ctx);
+  no(env);
+  const rev = choices(env).find((x) => x.ref === c.ref)!.rev;
+  env.ctx.spool.append({ t: "lost", id: `choice:${rev}:insights-1`, at: env.clock.now, install_id: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee", seq: 1, prev_hash: "0".repeat(64), record_hash: "1".repeat(64) });
+  await send(env.ctx);
+  assert.deepEqual(told(env), [[c.ref, false]]);
+});
+
+for (const broken of ["key gone", "key short", "key not readable", "choice not readable", "choices not readable"]) for (const signed of [false, true]) test(`${broken}${signed ? ", bytes left signed" : ""}: nothing is sent and the drafts wait`, async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  await saveReady(env.ctx, mk(env, "a"));
+  const ask = join(env.ctx.paths.root, "ask");
+  if (signed) {
+    lose(env, false);
+    await send(env.ctx);
+    later(env);
+  }
+  const dir = broken.startsWith("choice") ? join(ask, "choices") : ask;
+  const file = broken === "choice not readable" ? join(dir, readdirSync(dir)[0]!) : broken === "choices not readable" ? dir : join(ask, "key");
+  const aside = `${file}.aside`;
+  renameSync(file, broken === "choice not readable" ? `${file}.tmp` : aside);
+  if (broken === "key short") writeFileSync(file, "x");
+  if (broken === "key not readable" || broken === "choice not readable") mkdirSync(file);
+  if (broken === "choices not readable") writeFileSync(file, "x");
+  const before = posts(env).length;
+  await send(env.ctx);
+  assert.equal(posts(env).length, before, "nothing is sent");
+  assert.ok(spoolText(env).includes("stale prices"), "kept");
+  rmSync(file, { recursive: true, force: true });
+  renameSync(broken === "choice not readable" ? `${file}.tmp` : aside, file);
+  await send(env.ctx);
+  assert.equal(recs(env).filter((r) => r.kind === "insights").length, 2);
+});
+
+for (const where of ["drafts", "spool", "signed"]) test(`No, then Yes before the next send: work of the old Yes in the ${where} is not sent, new work is`, async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  if (where !== "drafts") {
+    if (where === "signed") lose(env, false);
+    else env.server.failNext = { status: 429, reason: "rate_limited", retryAfter: 1 };
+    await send(env.ctx);
+    later(env);
+  }
+  const before = posts(env).length;
+  no(env);
+  setChoice(boxOf(env.ctx), SHOP, true, env.clock.now);
+  await saveReady(env.ctx, mk(env, "n", { items: [{ topic: "skill", text: "Split an invented job into steps.", asked: false }] }));
+  await send(env.ctx);
+  await send(env.ctx);
+  assert.ok(!posts(env).slice(before).join().includes("stale prices"));
+  assert.ok(posts(env).slice(before).join().includes("invented job"));
+  assert.ok(!spoolText(env).includes("stale prices"), "deleted");
+});
+
+test("Yes again without a No keeps what waits", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  await saveReady(env.ctx, mk(env, "a"));
+  setChoice(boxOf(env.ctx), SHOP, true, env.clock.now);
+  await send(env.ctx);
+  assert.ok(posts(env).join().includes("stale prices"));
+});
+
+test("the save tool keeps the Yes it was saved under", async () => {
+  const r = rig();
+  const t = "A".repeat(32);
+  r.tokens.set(t, ticket());
+  r.project = async () => ({ allowed: true, names: NO_V3_NAMES, yes: "yes-1" });
+  await saveInsight(r, { token: t, items: [{ topic: "skill", text: GOOD, ask_user: false }, { topic: "skill", text: "Kept the queue small.", ask_user: true }] });
+  const { ready: [d], waiting: [w] } = (await r.drafts.change(OWNER, (c) => c))!;
+  assert.deepEqual([d!.yes, w!.yes], ["yes-1", "yes-1"]);
+});
+
+test("text is put in one form before the filter and the length check: what is sent is what was screened", async () => {
+  const form = (text: string) => readForm({ token: "t", items: [{ topic: "skill", text, ask_user: false }] });
+  const nfd = "é";
+  const got = form(`Caf${nfd} invented.`);
+  assert.ok(got.ok && got.form.items[0]!.text === "Café invented.");
+  assert.ok(form(nfd.repeat(600)).ok, "600 characters as they are sent");
+  assert.ok(form("한".repeat(600)).ok, "600 characters that were 1800 pieces");
+  assert.ok(!form(nfd.repeat(601)).ok);
+  assert.ok(!form("क़".repeat(400)).ok, "400 characters that become 800");
+  // the one who builds the record changes nothing after the filter
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const d = mk(env, "a", { items: [{ topic: "skill", text: got.form.items[0]!.text, asked: false }] });
+  const c = insightContent(d)!;
+  assert.ok(c.kind === "insights" && c.items[0]!.text === d.items[0]!.text);
+  const raw = insightContent({ ...d, items: [{ topic: "skill", text: nfd, asked: false }] })!;
+  assert.ok(raw.kind === "insights" && raw.items[0]!.text === nfd);
 });
