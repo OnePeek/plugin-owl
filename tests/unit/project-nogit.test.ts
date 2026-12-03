@@ -2,7 +2,7 @@
 // unusual is still asked of git, and without git it is off.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -93,4 +93,28 @@ test("anything unusual is asked of git: without git it is off, with git it is gi
   const a = repo("inside");
   assert.equal(noGit(join(a, ".git", "refs")), undefined);
   assert.deepEqual(projectOf(join(a, ".git", "refs"), join(dir, "home")), projectOf(a, join(dir, "home")));
+});
+
+test("a `..` after a symlink, in .git or in commondir: git's answer, and off without git", () => {
+  const at = join(dir, "dots");
+  for (const p of ["w", "x/in", "y/inner/wt"]) mkdirSync(join(at, p), { recursive: true });
+  for (const p of ["w/r.git", "x/r.git"]) git(dir, "init", "-q", "--bare", join(at, p));
+  symlinkSync(join(at, "x", "in"), join(at, "w", "l"));
+  writeFileSync(join(at, "w", ".git"), "gitdir: l/../r.git\n");
+  assert.equal(asGit(join(at, "w")), join(at, "x", "r.git"));
+  assert.equal(projectOf(join(at, "w"), join(dir, "home"))?.path, join(at, "x", "r.git"));
+  assert.equal(noGit(join(at, "w")), undefined);
+
+  // the worktree's own git folder is a symlink to another place, so `../..` is seen from there
+  const a = repo("dots-a");
+  const b = repo("dots-b");
+  git(a, "worktree", "add", "-q", join(dir, "dots-wt"));
+  const own = join(a, ".git", "worktrees", "dots-wt");
+  mkdirSync(join(b, ".git", "worktrees"), { recursive: true });
+  cpSync(own, join(b, ".git", "worktrees", "dots-wt"), { recursive: true });
+  rmSync(own, { recursive: true });
+  symlinkSync(join(b, ".git", "worktrees", "dots-wt"), own);
+  assert.equal(asGit(join(dir, "dots-wt")), join(b, ".git"));
+  assert.equal(projectOf(join(dir, "dots-wt"), join(dir, "home"))?.path, b);
+  assert.equal(noGit(join(dir, "dots-wt")), undefined);
 });

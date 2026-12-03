@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { pickEnv } from "../state/env.js";
 import { sha256 } from "../state/store.js";
 
@@ -67,6 +67,20 @@ export function treeOf(cwd: string, p: Project): string {
 const line = (file: string): string => readFileSync(file, "utf8").replace(/[\r\n]+$/, "");
 const isDir = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
+/** Where a path leads, spelled without `..`. Undefined: a `..` comes after a symlink, so only the disk can say (git is asked). */
+function plainPath(base: string, to: string): string | undefined {
+  let at = isAbsolute(to) ? to : `${base}/${to}`;
+  const parts = at.split("/");
+  at = "";
+  for (const part of parts) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") at = `${at}/${part}`;
+    else if (lstatSync(at || "/").isSymbolicLink()) return undefined;
+    else at = at.slice(0, Math.max(0, at.lastIndexOf("/")));
+  }
+  return at || "/";
+}
+
 /** The common git folder of a `.git` git itself takes without a question. Undefined: not plain, so git is asked. */
 function plainCommon(near: { path: string; stat: Stats }): string | undefined {
   const uid = process.geteuid?.();
@@ -76,13 +90,16 @@ function plainCommon(near: { path: string; stat: Stats }): string | undefined {
   if (near.stat.isFile()) {
     const to = line(near.path).match(/^gitdir: ([^\r\n]+)$/)?.[1];
     if (to === undefined) return undefined;
-    gitDir = resolve(tree, to);
+    const path = plainPath(tree, to);
+    if (path === undefined) return undefined;
+    gitDir = path;
   } else if (!near.stat.isDirectory()) return undefined;
   if (!mine(tree) || !mine(near.path) || !mine(gitDir)) return undefined;
   const link = join(gitDir, "commondir"); // a linked worktree
   const linked = existsSync(link);
   if (linked && near.stat.isDirectory()) return undefined;
-  const common = linked ? resolve(gitDir, line(link)) : gitDir;
+  const common = linked ? plainPath(gitDir, line(link)) : gitDir;
+  if (common === undefined) return undefined;
   if (!/^(ref: refs\/\S+|[0-9a-f]{40}|[0-9a-f]{64})$/.test(line(join(gitDir, "HEAD")))) return undefined;
   for (const name of ["objects", "refs"]) {
     if (!isDir(join(common, name))) return undefined;
@@ -117,7 +134,7 @@ function commonDir(cwd: string): string | null | undefined {
 function askGit(cwd: string): string | null | undefined {
   try {
     const out = execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd, env: { ...pickEnv(GIT_ENV), LC_ALL: "C" }, encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).replace(/\r?\n$/, "");
-    return out ? realFolder(isAbsolute(out) ? out : resolve(cwd, out)) : undefined;
+    return out ? realFolder(isAbsolute(out) ? out : `${cwd}/${out}`) : undefined;
   } catch (e) {
     const err = e as { status?: number | null; stderr?: string };
     return err.status === 128 && /^fatal: not a git repository \(or any/.test(String(err.stderr ?? "")) ? null : undefined;
