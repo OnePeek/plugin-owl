@@ -3,7 +3,9 @@
 //   exists), so two makers of one job id cannot both win and nobody reads a half-written job (F3, F7).
 // - A state change runs under the job's own lock: read, check the move, write a temp file, rename it over the job.
 // - A file that does not parse or has another ledger format is damaged: it is removed and the job made again from server
-//   coverage (F4). Acked jobs are never made again: coverage lists their ids.
+//   coverage (F4). Acked jobs are never made again: coverage lists their ids. A past job that ended only here (refused or
+//   dropped: the server never stored it, so coverage still says past "none") leaves an empty `<id>.ended` mark when it is
+//   pruned, so it is not made again every week.
 // - Writes go through `LedgerIo` so a full disk (F18) can be injected; a failed write leaves no partial file.
 import { randomBytes } from "node:crypto";
 import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -28,6 +30,10 @@ export class Ledger {
     return join(this.dir, `${id}.json`);
   }
 
+  private endedMark(id: string): string {
+    return join(this.dir, `${id}.ended`);
+  }
+
   private temp(id: string, data: string): string {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = join(this.dir, `${id}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
@@ -40,8 +46,9 @@ export class Ledger {
     return tmp;
   }
 
-  /** True for exactly one maker of this id; false when the job exists (in any state). */
+  /** True for exactly one maker of this id; false when the job exists (in any state) or ended here and was pruned. */
   create(n: NewJob): boolean {
+    if (this.endedHere(n.id)) return false;
     const job: Job = { ...n, format: LEDGER_FORMAT, state: "due", attempts: 0 };
     const tmp = this.temp(n.id, JSON.stringify(job));
     try {
@@ -121,9 +128,28 @@ export class Ledger {
     return r.ok ? r.value : undefined;
   }
 
-  /** Ended jobs older than `keepMs` go (they are 7 days in the LLD); open jobs stay. */
+  private endedHere(id: string): boolean {
+    try {
+      readFileSync(this.endedMark(id));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Ended jobs older than `keepMs` go (they are 7 days in the LLD); open jobs stay. A past job not acked keeps its mark. */
   prune(now: number, keepMs: number): void {
-    for (const j of this.scan().jobs) if (j.ended_at && now - Date.parse(j.ended_at) > keepMs) rmSync(this.file(j.id), { force: true });
+    for (const j of this.scan().jobs) {
+      if (!j.ended_at || now - Date.parse(j.ended_at) <= keepMs) continue;
+      if (j.kind === "past" && j.state !== "acked") {
+        try {
+          this.io.write(this.endedMark(j.id), "");
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") continue; // no mark written: the job stays, so it is not made again
+        }
+      }
+      rmSync(this.file(j.id), { force: true });
+    }
   }
 
   /** Account switch or disconnect: no job stays. */

@@ -50,6 +50,22 @@ test("F2 + F17: a lost receipt stays queued, then coverage's acked ids end it; i
   assert.equal(w.runner.calls.length, 1);
 });
 
+test("F12: a past job that ended only on the device (refused) stays ended after the 7-day prune; it never runs again", async () => {
+  const w = world();
+  w.outbox.answer = () => ({ refused: "unknown_build" });
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(w.ledger().get(PAST)?.state, "gave_up");
+  const runs = w.runner.calls.length;
+  for (const step of [8 * DAY, 16 * MIN, 7 * DAY]) {
+    later(w, step); // the server still says past "none": it never stored the refused report
+    await w.helper().pass();
+  }
+  assert.equal(w.ledger().get(PAST), undefined, "the ended job itself is pruned");
+  assert.equal(w.outbox.put_.filter((p) => p.id === PAST).length, 1, "the past report is not made again");
+  assert.ok(!w.ledger().scan().jobs.some((j) => j.kind === "past"));
+  assert.ok(w.runner.calls.length - runs <= 3, "only daily runs followed");
+});
+
 test("F4: a deleted ledger is rebuilt from coverage: acked jobs are not made again, missing ones are", async () => {
   const w = world();
   await w.helper().pass({ sessionStart: true });
