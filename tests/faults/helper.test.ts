@@ -24,7 +24,7 @@ test("first pass: coverage none makes past and daily jobs, runs them with the ex
   assert.deepEqual(w.outbox.put_.map((p) => p.id), [PAST, daily], "past first, then daily");
   assert.deepEqual(w.runner.calls.map((c) => [c.bin, c.args, c.cwd]), [["/usr/local/bin/claude", claudeArgs(false), "/work/app"], ["/usr/local/bin/claude", claudeArgs(false), "/work/app"]]);
   for (const c of w.git.calls.filter((a) => a.includes("log"))) {
-    assert.ok(c.includes("--fixed-strings") && c.includes("--author=<me@example.test>") &&c.includes("--no-merges"));
+    assert.ok(c.includes("--fixed-strings") && c.includes("--author=<me@example.test>") && c.includes("--no-merges"));
     for (const bad of ["-p", "--patch", "--all", "--stat", "--format=%B", "--branches"]) assert.ok(!c.includes(bad), bad);
   }
   assert.deepEqual(states(w), { past: "acked", daily: "acked" });
