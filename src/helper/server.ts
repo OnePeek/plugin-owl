@@ -28,8 +28,7 @@ export function parseAnswer(b: unknown): HeartbeatAnswer | undefined {
   if (!isObj(b) || !isProjectKey(b["project_key"])) return undefined;
   if (typeof b["server_time"] !== "string" || !Number.isFinite(Date.parse(b["server_time"]))) return undefined;
   if (typeof b["server_date"] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b["server_date"])) return undefined;
-  const projects = b["projects"];
-  const acked = b["acked_job_ids"];
+  const { projects, acked_job_ids: acked } = b;
   if (!Array.isArray(projects) || !Array.isArray(acked) || !acked.every((x) => typeof x === "string" && HEX64.test(x))) return undefined;
   const okRow = (p: unknown): boolean =>
     isObj(p) &&
