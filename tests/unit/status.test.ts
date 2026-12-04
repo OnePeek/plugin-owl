@@ -143,6 +143,13 @@ test("a signed-out or disconnected device reports nothing", async () => {
   assert.deepEqual(e.server.statusReports, []);
 });
 
+test("a device the server ended (403 install_disconnected) counts as stopped: no report goes", async () => {
+  const e = await makeEnv();
+  setControls(e, (c) => void (c.blocked = "disconnected"));
+  assert.equal(await reportStatus(e.ctx), false);
+  assert.deepEqual(e.server.statusReports, []);
+});
+
 test("sends are tried again after 1, 2, 4, 8, then every 15 minutes", () => {
   assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(backoff), [1, 2, 4, 8, 15, 15, 15].map((m) => m * MIN));
 });

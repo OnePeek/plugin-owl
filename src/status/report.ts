@@ -59,9 +59,9 @@ const same = (a: StatusReport | undefined, b: StatusReport): boolean => a !== un
 
 export const lastReport = (root: string): Sent => readJson<Sent>(statusFile(root), {});
 
-/** Nothing can be reported: never signed in, signed out, revoked, or tracking is off by the environment. */
+/** Nothing can be reported: never signed in, signed out, revoked, disconnected (marker or a server 403), or tracking is off by the environment. */
 function cannotReport(paths: Paths, c: Controls): boolean {
-  return envOff() || !existsSync(paths.vaultFile) || existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || c.blocked === "revoked" || c.blocked === "expired" || c.blocked === "reconnect";
+  return envOff() || !existsSync(paths.vaultFile) || existsSync(paths.removingFile) || existsSync(paths.disconnectedFile) || c.blocked === "revoked" || c.blocked === "disconnected" || c.blocked === "expired" || c.blocked === "reconnect";
 }
 
 /** A report should go now: the state changed, or the last one is 15 minutes old. */
