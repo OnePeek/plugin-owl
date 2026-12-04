@@ -54,7 +54,9 @@ export class HttpServer implements Server {
   constructor(private readonly ctx: Ctx) {}
 
   /** One DPoP-bound call with the stored token; a 401 refreshes once and repeats once. undefined: no token (signed out). */
-  private async call(path: string, json: unknown, transient?: "throw"): Promise<Reply | undefined | "offline"> {
+  /** `forDisconnect`: a refresh 5xx/429 is offline, and no nonce is stored (a disconnect that cannot finish leaves the vault as it was). */
+  private async call(path: string, json: unknown, forDisconnect = false): Promise<Reply | undefined | "offline"> {
+    const transient = forDisconnect ? "throw" : undefined;
     const { ctx } = this;
     const v = ctx.vault();
     const signer = ctx.signer();
@@ -70,7 +72,7 @@ export class HttpServer implements Server {
         if (!token) return undefined;
         r = await post();
       }
-      if (api.nonce) ctx.saveVault({ ...ctx.vault(), dpop_nonce: api.nonce });
+      if (api.nonce && !forDisconnect) ctx.saveVault({ ...ctx.vault(), dpop_nonce: api.nonce });
       return r;
     } catch {
       return "offline";
@@ -113,7 +115,7 @@ export class HttpServer implements Server {
   async disconnectHeld(): Promise<HeldDisconnectEnd> {
     const id = this.ctx.vault().install?.install_id;
     if (!id) return { kind: "needs_signin" };
-    const r = await this.call(PATHS.disconnect(id), undefined, "throw");
+    const r = await this.call(PATHS.disconnect(id), undefined, true);
     if (r === "offline") return { kind: "offline" };
     if (!r || r.status === 401) return { kind: "needs_signin" };
     if (r.status === 204 || r.status === 200 || ended(r)) return { kind: "done" };
