@@ -88,7 +88,7 @@ export function offNow(box) {
     const { projects } = readState(box.paths.stateFile);
     return [...allChoices(box).filter((c) => !c.included).map((c) => c.rev), ...Object.keys(projects).filter((k) => projects[k] !== "on")].sort();
 }
-/** `/onepeek-off --here` or pause, for this folder or one it is in. */
+/** `/onepeek-owl:off here` or pause, for this folder or one it is in. */
 export function folderOff(stateFile, path) {
     return stopsFolder(readState(stateFile), path);
 }
@@ -220,7 +220,7 @@ function reposBelow(todo) {
 }
 /** The label shown for a choice: the one set or synced, or the default (LLD 4c "Project label"). */
 export const shownLabel = (c) => c.label ?? defaultLabel(basename(c.path).replace(/\.git$/, "") || c.name, 0);
-/** Renames an included project (`/onepeek-projects`). False: no such included project, or the name fails the label rules. */
+/** Renames an included project (`/onepeek-owl:projects`). False: no such included project, or the name fails the label rules. */
 export function renameChoice(box, key, label, now) {
     const old = choiceOf(box, key);
     const ok = checkLabel(label);

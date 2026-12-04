@@ -9,6 +9,7 @@ import { randomBytes } from "node:crypto";
 import { saveOrder } from "../state/store.js";
 import { basename } from "node:path";
 import { checkLabel, defaultLabel, labelKept } from "./label.js";
+import { includedLine, otherNameLine, projectOffLine } from "../words/state.js";
 export const HEADER = "OnePeek Owl";
 export const YES = "Yes";
 /** Includes the project and asks for another name (LLD 4c "Project label"). */
@@ -57,7 +58,7 @@ export function startNote(box, sessionId, p, now, included = () => allChoices(bo
     // noted before and no choice came: the box failed or was passed over; one line, once
     const at = box.read(asked)?.at ?? now;
     if (now - at >= STALE_MS && box.create(`${asked}.line`, { at: now }))
-        return { line: `OnePeek Owl: logging work in ${p.name} is off. To choose on a page on this computer, run /onepeek-projects.` };
+        return { line: projectOffLine(p.name) };
     return undefined;
 }
 const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : undefined);
@@ -153,13 +154,15 @@ export function boxAnswered(box, sessionId, ev, now) {
         return named(box, project, label, said, now);
     if (isYes(said)) {
         const made = firstYes(box, project, now, label); // a choice on the page meanwhile stays
-        if (!made || said !== YES_OTHER_NAME)
+        if (!made)
             return undefined;
+        if (said !== YES_OTHER_NAME)
+            return { line: includedLine(label), yes: true };
         const ask = nameQuestion(label, neutralOf(box, project.key));
         if (!ask)
-            return { line: LINE_OTHER_NAME(label) };
+            return { line: LINE_OTHER_NAME(label), yes: true };
         box.write(`${dir}/question`, { kind: "name", ask, project, label });
-        return { context: NAME_NOTE(ask) };
+        return { context: NAME_NOTE(ask), yes: true };
     }
     const old = choiceOf(box, project.key);
     if (old && !old.included)
@@ -172,16 +175,16 @@ export function boxAnswered(box, sessionId, ev, now) {
 /** The answer in the name box: one of its options or a typed name. A name that fails the rules keeps the default. */
 function named(box, project, label, said, now) {
     if (typeof said !== "string")
-        return undefined; // nothing chosen: the default stays
+        return { line: includedLine(label) }; // nothing chosen: the default stays
     const name = checkLabel(said);
     if (!name)
         return { line: labelKept(label) };
     if (name === label)
-        return undefined;
-    return renameChoice(box, project.key, name, now) ? undefined : { line: labelKept(label) };
+        return { line: includedLine(label) };
+    return renameChoice(box, project.key, name, now) ? { line: includedLine(name) } : { line: labelKept(label) };
 }
-/** When the name box cannot be offered (see nameQuestion): the project stays under its default label. */
-export const LINE_OTHER_NAME = (label) => `OnePeek Owl: this project is included as ${label}. To give it another name, run /onepeek-projects.`;
+/** When the name box cannot be offered (see nameQuestion): the project stays under its default label (LLD 4d). */
+export const LINE_OTHER_NAME = otherNameLine;
 /** As the choices page does, and without the file lock: what waits of this project goes before anything is sent. */
 function deleteLater(box, ref) {
     try {

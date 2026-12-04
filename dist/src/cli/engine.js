@@ -505,11 +505,12 @@ async function sendLocked(ctx, refs) {
             if (rec.kind !== "insights" && rec.kind !== "project_choice" && rec.kind !== "withheld" && !report) {
                 for (const it of picked)
                     unsign(it);
-                // Owl is too old or too new for the server: it tries again later, at the latest after an update
-                if (BUILD_REASONS.includes(why))
+                // Owl is too old or too new for the server, or the server refused the gap entry's format (LLD 4d): it waits an
+                // hour and tries again, at the latest after an update; never needs_reset for these
+                if (BUILD_REASONS.includes(why) || why === "schema_invalid")
                     c.next_attempt_at = ctx.now() + UPDATE_WAIT_MS;
                 else
-                    c.blocked = "needs_reset"; // a gap entry itself was refused: stop, never loop
+                    c.blocked = "needs_reset"; // a gap entry refused for any other reason: stop, never loop (/onepeek-owl:reset)
                 ctx.saveControls(c);
                 return any ? "sent" : "stopped";
             }

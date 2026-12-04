@@ -1,16 +1,16 @@
 // The helper's wiring (LLD section 4c "The helper"): the real Local on the Owl data folder, the HTTP Server, the spool
 // Outbox and git, put together from the CLI context. The engine's project map is keyed by the choice's path: the keyed
 // ref of each included project to its folder (paths stay on the device).
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { reportedFor } from "../jobs/reported.js";
 import { findClaude, realRunner, runEnv } from "../run/launch.js";
 import { ReviewWaitingStore } from "./review.js";
 import { realGit } from "../git/log.js";
 import { isProjectKey } from "../keystore/vault.js";
-import { allChoices, labelsAnswered, pendingLabels, stopsFolder } from "../project/choices.js";
+import { allChoices, labelsAnswered, pendingLabels, shownLabel, stopsFolder } from "../project/choices.js";
 import { isOff } from "../state/off.js";
-import { Box, loadState, readState } from "../state/store.js";
+import { Box, loadState, readJson, readState, writeJsonPrivate } from "../state/store.js";
 import { refProjects } from "./coverage.js";
 import { ServerClock } from "./heartbeat.js";
 import { Helper } from "./main.js";
@@ -97,7 +97,64 @@ export class CtxLocal {
         if (box)
             labelsAnswered(box, sent, answered);
     }
+    /** LLD 4d: one note per waiting folder, by its choice key; the others go. A note keeps the time it was first written. */
+    noGitEmail(roots, at) {
+        const box = this.box();
+        if (!box)
+            return;
+        const dir = noGitEmailDir(this.ctx.paths.root);
+        const keep = new Set();
+        for (const c of allChoices(box).filter((x) => roots.includes(x.path))) {
+            const file = join(dir, c.key);
+            const since = readJson(file, {}).since;
+            writeJsonPrivate(file, { since: typeof since === "string" ? since : at, label: shownLabel(c) });
+            keep.add(c.key);
+        }
+        let names = [];
+        try {
+            names = readdirSync(dir);
+        }
+        catch {
+            return; // no folder: no note to drop
+        }
+        for (const n of names)
+            if (!keep.has(n) && !n.endsWith(".tmp"))
+                rmSync(join(dir, n), { force: true });
+    }
+    /**
+     * One note per included project, `notes/project-refs/<choice key>` = `{project_ref}` (the keyed job ref only, no label and
+     * no path), so owl_status can match a job to the current project without the key store. Only projects this pass keyed are
+     * written; a note goes once its project is no longer included (a folder only paused keeps its note).
+     */
+    projectRefNotes(refs) {
+        const box = this.box();
+        if (!box)
+            return;
+        const dir = projectRefsDir(this.ctx.paths.root);
+        const included = allChoices(box).filter((c) => c.included);
+        for (const c of included) {
+            const r = refs.find((x) => x.root === c.path);
+            const file = join(dir, c.key);
+            if (r && readJson(file, {}).project_ref !== r.ref)
+                writeJsonPrivate(file, { project_ref: r.ref });
+        }
+        const keep = new Set(included.map((c) => c.key));
+        let names = [];
+        try {
+            names = readdirSync(dir);
+        }
+        catch {
+            return; // no folder: no note to drop
+        }
+        for (const n of names)
+            if (!keep.has(n) && !n.endsWith(".tmp"))
+                rmSync(join(dir, n), { force: true });
+    }
 }
+/** owl_status's map from an included project to its job ref (decision 12-04, S3). */
+export const projectRefsDir = (root) => join(root, "notes", "project-refs");
+/** The notes the hook shows when a project's git has no user.email (LLD 4d, contract "Local files"). */
+export const noGitEmailDir = (root) => join(root, "notes", "no-git-email");
 /** The engine's project map: keyed ref of each included project to its choice's path. Empty until a project key is known. */
 export async function projectRefs(local, git) {
     const key = local.projectKey();

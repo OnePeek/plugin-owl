@@ -7,12 +7,14 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMain } from "../entry.js";
-import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, finishMode, neverConnected, keyStoreMessage, notConnected, orderMode, resultLine, status, uninstall, verify, UNFINISHED } from "./commands.js";
+import { changeMode, cleanupPending, COMMANDS, connect, disconnectUnconnected, finishCleanup, finishMode, neverConnected, keyStoreMessage, notConnected, orderMode, REASONS_SHOWN, resultLine, status, uninstall, verify } from "./commands.js";
 import { withLock } from "./lock.js";
 import { choices } from "./choices.js";
 import { migrate, wipeOldFiles } from "../state/migrate.js";
 import { hasOldFiles } from "../state/old.js";
-import { ordersWait } from "../state/store.js";
+import { boundTo, dropEnded, noteEnded, ordersWait, takeConnected } from "../state/store.js";
+import { ALREADY_CONNECTED, connectedLine, notTyped, UNFINISHED } from "../words/state.js";
+import { allowed, NOT_TYPED_EXIT } from "../hook/typed.js";
 import { NOT_DELETED } from "./engine.js";
 import { openCtx, ToolNotShipped } from "./ctx.js";
 import { setup, setupLog, unwire } from "./setup.js";
@@ -49,7 +51,9 @@ export function parseArgs(argv) {
 function unhook(only) {
     unwire({ env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), owlBase: owlBase(), ...(only ? { only } : {}), out: () => undefined });
 }
-export async function runCommand(ctx, argv, out, cwd) {
+/** `seen`: the person sees what this run prints (inside Claude Code or a terminal); the hook's own sign-in is not seen. */
+export async function runCommand(ctx, argv, out, cwd, o = {}) {
+    const seen = o.seen ?? true;
     const a = parseArgs(argv);
     if ("error" in a) {
         out.line(a.error);
@@ -61,7 +65,7 @@ export async function runCommand(ctx, argv, out, cwd) {
             return setupExit(await runSetup(out, parseTool(argv), a.reset));
         case "connect": {
             if (ctx.vault().install && !a.reset) {
-                out.line("This device is already connected. To replace its install (lost key or reinstall), run connect with --reset.");
+                out.line(ALREADY_CONNECTED);
                 return 1;
             }
             const file = setupLog(ctx.paths.setupLog, ctx.now);
@@ -69,7 +73,19 @@ export async function runCommand(ctx, argv, out, cwd) {
             const log = (line) => void (existsSync(ctx.paths.askedFile) && file(line));
             const r = await connect(ctx, out, { reset: a.reset, log });
             log(`${TOOL_NAMES[r.tool]}: ${r.ok ? "connected" : `not connected (${r.why ?? "unknown"})`}.`);
-            out.line(resultLine([r]));
+            try {
+                if (r.ok)
+                    dropEnded(ctx.paths.root);
+                else if (!seen && r.why && REASONS_SHOWN.includes(r.why))
+                    noteEnded(ctx.paths.root, r.why); // the next message says it once (J3, J4)
+                // the person reads this run's own line: the next message shows nothing more (J6)
+                if (r.ok && seen)
+                    takeConnected(ctx.paths.root);
+            }
+            catch {
+                // only a line is lost
+            }
+            out.line(r.ok ? connectedLine(r.email, boundTo(ctx.paths)?.consent === true) : r.line ?? resultLine([r]));
             return r.ok ? 0 : 1;
         }
         case "status":
@@ -174,6 +190,14 @@ async function main() {
         process.exitCode = 2;
         return;
     }
+    // LLD 4d (record 926): inside Claude Code, connect, reset, disconnect and projects run only after the person typed them
+    const insideClaude = process.env["CLAUDECODE"] === "1";
+    const gate = allowed(defaultPaths(tool ?? DEFAULT_TOOL).root, a.cmd === "setup" ? "connect" : a.cmd, a.reset, insideClaude);
+    if (!gate.ok) {
+        out.line(notTyped(gate.verb));
+        process.exitCode = NOT_TYPED_EXIT;
+        return;
+    }
     if (a.cmd === "setup") {
         process.exitCode = setupExit(await runSetup(out, tool, a.reset));
         return;
@@ -220,7 +244,7 @@ async function main() {
         process.exitCode = 1;
         return;
     }
-    process.exitCode = await runCommand(r.value, argv, out, process.cwd());
+    process.exitCode = await runCommand(r.value, argv, out, process.cwd(), { seen: insideClaude || process.stdout.isTTY === true });
 }
 /** The order and the mode are saved first: a busy helper or a locked key store can only delay the delete. */
 export async function runMode(paths, out, mode, cwd, open) {

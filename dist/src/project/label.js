@@ -29,5 +29,5 @@ export function defaultLabel(folderName, included) {
     const trimmed = [...folderName.trim()].slice(0, LABEL_MAX).join("");
     return checkLabel(trimmed) ?? `Project ${(typeof included === "number" ? included : included()) + 1}`; // counted only when needed
 }
-/** The one line when a typed name fails the rules (the default stays). */
-export const labelKept = (label) => `OnePeek Owl: that name cannot be used, so this project is called ${label}. To change it, run /onepeek-projects.`;
+/** The one line when a typed name fails the rules (the default stays; LLD 4d). */
+export { labelKeptLine as labelKept } from "../words/state.js";

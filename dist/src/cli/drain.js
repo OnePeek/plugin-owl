@@ -12,6 +12,8 @@ import { resumeDisconnect } from "./commands.js";
 import { toolAdapter } from "../hook/enqueue.js";
 import { openHelper, productionWiring } from "../helper/ctx.js";
 import { DEFAULT_TOOL } from "../adapters/types.js";
+import { Box } from "../state/store.js";
+import { allChoices, unsentChoices } from "../project/choices.js";
 async function main() {
     if (process.env["ONEPEEK_WORKLOG_INTERNAL"] === "1")
         return;
@@ -41,15 +43,29 @@ async function main() {
         return;
     await drainWithHelper(r.value, { helper: adapter.id === DEFAULT_TOOL, sessionStart: process.argv.includes("--session-start") });
 }
+/** The `rev` of every project Yes the server has stored (its `project_choice` was sent and answered). */
+export function storedYes(ctx) {
+    const box = Box.open(ctx.paths);
+    if (!box || box.who.installId !== ctx.vault().install?.install_id)
+        return new Set();
+    const unsent = new Set(unsentChoices(box).map((c) => c.rev));
+    return new Set(allChoices(box).filter((c) => c.included && c.answered && !unsent.has(c.rev)).map((c) => c.rev));
+}
 /**
  * The helper's pass first (heartbeat, coverage, due daily and past runs, their sends; LLD 4c), then the hourly sends and
  * retries. Only Claude Code has the helper; a pass that fails never stops the hourly sends.
+ * LLD 4d: when these sends store a project Yes, the helper passes again at once as at session start: the heartbeat goes
+ * again, coverage now lists the project, and its past job is made and run now (within the caps, R6), not at the next session.
  */
 export async function drainWithHelper(ctx, o, wiring = productionWiring, sleep) {
     const w = o.helper ? wiring(ctx) : undefined;
+    const before = w ? storedYes(ctx) : new Set();
     if (w)
         await openHelper(ctx, w).pass({ sessionStart: o.sessionStart }).catch(() => undefined);
     await drain(ctx, sleep);
+    if (!w || ![...storedYes(ctx)].some((rev) => !before.has(rev)))
+        return;
+    await openHelper(ctx, w).pass({ sessionStart: true }).catch(() => undefined);
 }
 if (isMain(import.meta.url)) {
     main().catch(() => undefined);

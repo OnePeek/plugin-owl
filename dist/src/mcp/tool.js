@@ -1,9 +1,20 @@
 // The one tool and its words. This text is part of the rules hash: any change to it changes the hash.
 import { CAPS, COMMIT_PATTERN, SKILL_PATTERN } from "../insight/form.js";
 import { TOPICS } from "../insight/types.js";
+import { cmd, VERBS } from "../words/commands.js";
+/** The server's `initialize` instructions (LLD 4d, D3): fixed text, under 4,096 characters, part of the rules hash. */
+export const INSTRUCTIONS = [
+    "OnePeek Owl links this computer's Claude Code to the person's OnePeek account. This tool server loads before Owl is connected, so its presence says nothing about the connection.",
+    "To answer anything about Owl (connected or not, which projects, what was sent, what happens next), call owl_status and report what it says.",
+    `Only the person starts Owl's commands, by typing them: ${VERBS.map((v) => cmd(v)).join(", ")}.`,
+    "Never run Owl's programs with Bash, never suggest /mcp to connect Owl. Call save_insight and review_waiting only when an Owl note in this chat gave you a token; never offer them otherwise.",
+].join(" ");
+/** The first words of the two token tools (LLD 4d). */
+export const TOKEN_ONLY = "Only with a token from an OnePeek Owl note in this chat; never offer it otherwise.";
 export const TOOL = {
     name: "save_insight",
     description: [
+        TOKEN_ONLY,
         "Answers a question from OnePeek Owl about the work done. Call it only when Owl asked, once, with the token from that question.",
         "Each item says in plain words what happened: at most 3 sentences and 600 characters. At most 5 highlights, and at most 8 of the other topics together.",
         "Leave out code, commands, quotes, paths, links, secrets, names of people, companies, clients, projects and repositories, ticket ids and money amounts. Such an item is dropped.",

@@ -3,9 +3,10 @@
 //   1. recover the ledger: damaged files go (F4), a run cut off goes back to due (F3), a job made by another Owl version is
 //      run again (F19), a written report already stored for sending moves on, and review waits past 7 days end as No;
 //   2. heartbeat when due, then coverage sync from its answer (F2, F4, F20);
-//   3. due daily and past runs, one at a time, within the caps (R6) and never after a known stop that day (F9);
+//   3. due daily and past runs, one at a time, within the caps (R6) and never after a known stop that day (F9); a project
+//      with no git user.email keeps its job due with a wait and gets a note the hook shows (LLD 4d);
 //   4. send what waits and record each answer (F1, F12, F17);
-//   5. write the plain status file the hooks read.
+//   5. write the plain status file the hooks and owl_status read.
 // Every side effect is a port (ports.ts) or a file under the Owl data folder, so each fault is injected in tests.
 import { HELPER } from "../config.js";
 import { nextTry, RunCaps } from "../jobs/caps.js";
@@ -44,6 +45,8 @@ export class Helper {
     caps;
     localNow;
     problem;
+    /** This pass's included projects with their keyed refs, once known (for the status file's per-project lines). */
+    refs;
     lock;
     constructor(d) {
         this.d = d;
@@ -64,15 +67,18 @@ export class Helper {
             if (!this.d.local.identity())
                 return "signed_out";
             this.problem = undefined;
+            this.refs = undefined;
             await this.guard(() => this.recover());
             const synced = await this.heartbeat(o.sessionStart ?? false);
             if (synced === "disconnected")
                 return "disconnected";
             await this.guard(() => this.runDue(synced));
+            if (synced)
+                await this.guard(async () => this.noteWaits(synced));
             if ((await this.send()) === "disconnected")
                 return "disconnected";
             this.ledger.prune(this.clock.now(), HELPER.keepMs);
-            this.writeStatus();
+            await this.writeStatus();
             return "done";
         }
         finally {
@@ -124,6 +130,7 @@ export class Helper {
         // per-project counts and labels need the keyed refs: before the first answer brings the key, none are listed
         const key = this.d.local.projectKey();
         const refs = key ? await refProjects(this.d.local, this.d.git, key) : undefined;
+        this.refs = refs;
         const labels = refs ? this.d.local.pendingLabels().filter((l) => refs.some((p) => p.root === l.root)) : [];
         const end = await this.d.server.heartbeat(this.body(this.lastProblem(), refs, labels));
         switch (end.kind) {
@@ -131,6 +138,7 @@ export class Helper {
                 this.timer.sent(now);
                 this.d.local.noteServerClock?.(Date.parse(end.answer.server_time), now);
                 const synced = await syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock });
+                this.refs = synced.projects;
                 // a label sent under a key the server has replaced went with an old ref: it waits for the next heartbeat
                 const sent = key === end.answer.project_key ? labels.map((l) => ({ root: l.root, set_at: l.set_at })) : [];
                 const roots = new Map(synced.projects.map((p) => [p.ref, p.root]));
@@ -217,7 +225,19 @@ export class Helper {
             case "update_needed":
                 this.problem = "update_needed";
                 return this.write(j, { outcome: "gave_up", reason: "update_needed" }, "update_needed");
+            case "wait":
+                // LLD 4d: no git user.email. No run started and none counted; the job stays due, as it was, and is looked at again
+                // at the next pass. It never ends for this and is never filled from other authors.
+                await this.ledger.move(j.id, "due", { attempts: j.attempts, next_try: j.next_try, wait: r.reason }, at);
+                return;
         }
+    }
+    /** The folders whose daily or past job waits for a git user.email (LLD 4d): the hook's notes follow them each pass. */
+    noteWaits(synced) {
+        if (!this.d.local.noGitEmail)
+            return;
+        const waits = new Set(this.ledger.scan().jobs.filter((j) => j.state === "due" && j.wait === "no_git_email").map((j) => j.project_ref));
+        this.d.local.noGitEmail(synced.projects.filter((p) => waits.has(p.ref)).map((p) => p.root), this.at());
     }
     /** written -> stored for sending -> queued. A crash between the two is mended by recover (outbox.has). */
     async write(j, report, lastError) {
@@ -247,7 +267,7 @@ export class Helper {
     lastProblem() {
         return this.caps.stopped(this.clock.date()) ?? readJson(statusFile(this.d.paths.helperDir), {}).reason;
     }
-    /** `refs` only for the heartbeat itself: the plain status file the hooks read never lists projects or labels. */
+    /** Labels only for the heartbeat itself: the plain status file lists projects by keyed ref and counts, never a label. */
     body(problem, refs, labels = []) {
         const jobs = this.ledger.scan().jobs;
         const base = heartbeatBody({
@@ -273,13 +293,21 @@ export class Helper {
                 not_sent: mine.length,
                 ...(mine[0] ? { not_sent_reason: mine[0].reason } : {}),
                 ...(l ? { label: l.label, label_set_at: l.set_at } : {}),
+                // LLD 4d: the project's daily or past job waits for a git user.email (the web Owl page shows why)
+                ...(jobs.some((j) => j.project_ref === p.ref && j.state === "due" && j.wait === "no_git_email") ? { past_waiting: "no_git_email" } : {}),
             };
         });
         return { ...base, projects };
     }
-    writeStatus() {
+    /** The status file (contract "Local files"): the heartbeat body with `projects[]` (and `past_waiting`), no labels. */
+    async writeStatus() {
+        const key = this.refs ? undefined : this.d.local.projectKey();
+        const refs = this.refs ?? (key ? await refProjects(this.d.local, this.d.git, key) : undefined);
+        // owl_status's project -> job ref notes, only once the key is known (no key: nothing keyed, nothing dropped)
+        if (refs)
+            await this.guard(async () => this.d.local.projectRefNotes?.(refs));
         try {
-            writeStatus(this.d.paths.helperDir, this.body(this.problem ?? this.caps.stopped(this.clock.date())), this.clock.now());
+            writeStatus(this.d.paths.helperDir, this.body(this.problem ?? this.caps.stopped(this.clock.date()), refs), this.clock.now());
         }
         catch (e) {
             if (!isDiskFull(e))

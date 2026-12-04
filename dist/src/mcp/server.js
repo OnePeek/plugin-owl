@@ -1,5 +1,5 @@
 import { buildInfo } from "../config.js";
-import { TOOL } from "./tool.js";
+import { INSTRUCTIONS, TOOL } from "./tool.js";
 export const MAX_LINE = 256 * 1024;
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /** A bare handler is the save tool alone. */
@@ -81,7 +81,7 @@ async function answer(line, call) {
 async function handle(method, params, tools) {
     if (method === "initialize") {
         const want = object(params) ? params["protocolVersion"] : undefined;
-        return { protocolVersion: VERSIONS.find((v) => v === want) ?? VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "onepeek-owl", version: buildInfo().pluginVersion } };
+        return { protocolVersion: VERSIONS.find((v) => v === want) ?? VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "onepeek-owl", version: buildInfo().pluginVersion }, instructions: INSTRUCTIONS };
     }
     if (method === "ping")
         return {};

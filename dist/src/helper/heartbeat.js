@@ -1,7 +1,8 @@
 // The heartbeat (LLD section 4c "Heartbeat and device status") and the helper's plain, content-free state files:
 // - clock.json: the server clock's offset, from the last answer; every job window uses it (F20), never the laptop clock.
 // - heartbeat.json: when the last one went and when the next may go (every 15 minutes while hooks fire; 429 waits).
-// - status.json: the last heartbeat body, which the hooks and /onepeek-status read (no key store, no network).
+// - status.json: the last heartbeat body with its projects (keyed refs and counts, never a label), which the hooks,
+//   /onepeek-owl:status and owl_status read (no key store, no network).
 import { join } from "node:path";
 import { HELPER } from "../config.js";
 import { ENDED, OPEN } from "../jobs/states.js";

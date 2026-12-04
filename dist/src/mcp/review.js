@@ -8,10 +8,10 @@ import { takeReview } from "../ask/review.js";
 import { quiet } from "../ask/token.js";
 import { MAX_OFFER } from "../insight/save.js";
 import { Box } from "../state/store.js";
-import { ASK } from "./tool.js";
+import { ASK, TOKEN_ONLY } from "./tool.js";
 export const REVIEW_TOOL = {
     name: "review_waiting",
-    description: "Shows the person highlights from OnePeek Owl's background report that wait for their review. Call it only when Owl asked, once, with the token from that note.",
+    description: `${TOKEN_ONLY} Shows the person highlights from OnePeek Owl's background report that wait for their review. Call it only when Owl asked, once, with the token from that note.`,
     inputSchema: {
         type: "object",
         additionalProperties: false,

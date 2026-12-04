@@ -12,6 +12,7 @@ import { placesOf, projectOf, treeOf } from "../project/key.js";
 import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, isYes } from "../project/question.js";
 import { envOff, flagOff } from "../state/off.js";
 import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from "../state/store.js";
+import { cmd, PROJECTS_CMD } from "../words/commands.js";
 const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it.";
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const str = (v) => (typeof v === "string" ? v : "");
@@ -63,9 +64,9 @@ function owlNo(ev) {
     return undefined;
 }
 const signedIn = (paths) => existsSync(paths.vaultFile) && !existsSync(paths.removingFile) && !existsSync(paths.disconnectedFile);
-const UNKNOWN_YES = "If you said Yes to this project before, that Yes may still count. To turn it off, untick it with /onepeek-projects; to stop Owl everywhere, run /onepeek-pause.";
+const UNKNOWN_YES = `If you said Yes to this project before, that Yes may still count. To turn it off, untick it with ${PROJECTS_CMD}; to stop Owl everywhere, type ${cmd("pause")}.`;
 const YES_GONE = "Your earlier Yes was removed, so this project is off.";
-const YES_STUCK = "Your earlier Yes could not be removed, so Owl is paused everywhere and nothing is sent. Free some space and untick this project with /onepeek-projects before you run /onepeek-resume.";
+const YES_STUCK = `Your earlier Yes could not be removed, so Owl is paused everywhere and nothing is sent. Free some space and untick this project with ${PROJECTS_CMD} before you type ${cmd("resume")}.`;
 /** A No that was not recorded is never silent. */
 function told(what, then) {
     const item = "This text is not sent without your Yes.";
@@ -85,7 +86,7 @@ function unheard(box, sid) {
         return told("project", UNKNOWN_YES);
     if (choiceOf(box, q.project.key)?.included === false)
         return undefined;
-    return told("project", yesMayStand(box, q.project.key) ? "Only the first box in a chat counts, so your earlier Yes still counts. To turn this project off, untick it with /onepeek-projects." : "This project is off, because there is no Yes to it. To choose on a page, run /onepeek-projects.");
+    return told("project", yesMayStand(box, q.project.key) ? `Only the first box in a chat counts, so your earlier Yes still counts. To turn this project off, untick it with ${PROJECTS_CMD}.` : `This project is off, because there is no Yes to it. To choose on a page, type ${PROJECTS_CMD}.`);
 }
 /** The person's No in this very box, over a Yes. Without a note that the box was shown (it could not be saved) it counts too. */
 function noOverYes(box, sid, ev) {
@@ -124,8 +125,12 @@ function answered(box, sid, ev, now) {
             throw e;
         failed = true;
     }
-    if (!no)
-        return note?.context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note.context } } : note?.line ? { systemMessage: note.line } : undefined;
+    if (!no) {
+        const out = note?.context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note.context } } : note?.line ? { systemMessage: note.line } : {};
+        if (note?.yes)
+            out.helper = true; // the helper makes and runs the past job now (LLD 4d)
+        return Object.keys(out).length > 0 ? out : undefined;
+    }
     const { project } = no;
     const stands = () => yesMayStand(box, project.key) && choiceOf(box, project.key)?.rev === old?.rev; // a newer choice is not this Yes
     if (!failed && !stands())
@@ -148,10 +153,10 @@ function answered(box, sid, ev, now) {
     const stopped = !gone && stopAll(box.paths);
     const what = `OnePeek Owl could not save your No for ${project.name}: the disk is full, or Owl's folder cannot be written.`;
     const then = gone
-        ? `${YES_GONE} Free some space and run /onepeek-projects to check it.`
+        ? `${YES_GONE} Free some space and type ${PROJECTS_CMD} to check it.`
         : stopped
             ? YES_STUCK
-            : `${old ? "Your earlier Yes still counts" : "An earlier Yes may still count"}, so work here can still be sent. To stop Owl, run /onepeek-pause. Or free some space and untick this project with /onepeek-projects.`;
+            : `${old ? "Your earlier Yes still counts" : "An earlier Yes may still count"}, so work here can still be sent. To stop Owl, type ${cmd("pause")}. Or free some space and untick this project with ${PROJECTS_CMD}.`;
     return { systemMessage: `${what} ${then}` };
 }
 function act(box, ev, sid, canAsk, now) {

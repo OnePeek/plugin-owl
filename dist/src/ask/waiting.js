@@ -34,7 +34,7 @@ export function waitingFor(paths, ref, now) {
         return false;
     }
 }
-/** How many projects have items waiting (for `/onepeek-status` and the heartbeat's `waiting_review`). */
+/** How many projects have items waiting (for `/onepeek-owl:status` and the heartbeat's `waiting_review`). */
 export function waitingProjects(paths, now) {
     try {
         return readdirSync(dir(paths)).filter((r) => waitingFor(paths, r, now)).length;

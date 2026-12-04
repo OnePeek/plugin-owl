@@ -7,6 +7,13 @@ import { failing } from "./history.js";
 function reasonCode(code) {
     return REASONS.includes(code) ? code : "unavailable";
 }
+/**
+ * LLD 4d: OnePeek refused a gap entry's format (422 `schema_invalid`) and Owl waits an hour to try again; never
+ * `needs_reset`. The state sentence "format refused, waiting" is shown while this holds.
+ */
+export function formatRefusedWaiting(c, now) {
+    return !c.blocked && c.last_error === "schema_invalid" && (c.next_attempt_at ?? 0) > now && failing(c)?.code === "schema_invalid";
+}
 /** This device's state now, from its own files only. */
 export function computeStatus(paths, c, now) {
     const f = failing(c);

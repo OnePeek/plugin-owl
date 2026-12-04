@@ -7,6 +7,8 @@ import { claudeArgs, RUN_TIMEOUT_MS, usesApiKey } from "./launch.js";
 export async function runJob(job, projectRoot, p) {
     const { from, to } = job.window;
     const commits = await ownCommits(p.git, projectRoot, from, to);
+    if (!Array.isArray(commits))
+        return { kind: "wait", reason: "no_git_email" }; // never filled from other authors, never empty
     const reported = job.kind === "daily" ? p.reported(projectRoot, from, to) : [];
     const input = buildInput(p.template, { window: job.window, commits, reported });
     if (input === undefined)

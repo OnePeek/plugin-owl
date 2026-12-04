@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.3.0" };
+const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.3.1" };
 export function buildInfo() {
     try {
         const j = JSON.parse(readFileSync(new URL("../build-info.json", import.meta.url), "utf8"));
