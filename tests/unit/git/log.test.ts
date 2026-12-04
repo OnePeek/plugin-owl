@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { emailArgs, logArgs, originUrl, ownCommits, parseLog, realGit, type GitExec } from "../../../src/git/log.js";
+import { emailArgs, logArgs, repoArgs, originUrl, ownCommits, parseLog, realGit, type GitExec } from "../../../src/git/log.js";
 
 const P = "/work/shop";
 const FROM = "2026-11-19T00:00:00Z";
@@ -30,8 +30,8 @@ test("git: the history command is exactly the LLD's, with the person's own email
 test("git: no user.email means no history read at all (never another author's work)", async () => {
   const calls: string[][] = [];
   const list = await ownCommits(async (a) => (calls.push([...a]), a.includes("config") ? "" : "x"), P, FROM, TO);
-  assert.deepEqual(list, []);
-  assert.equal(calls.length, 1);
+  assert.deepEqual(list, [], "not a work tree here ('x'): empty");
+  assert.deepEqual(calls, [emailArgs(P), repoArgs(P)], "the config read and the work-tree read only, never a log");
 });
 
 test("git: an email with a newline is refused", async () => {
@@ -40,9 +40,8 @@ test("git: an email with a newline is refused", async () => {
 
 test("git: a folder that is gone or not git gives an empty list (real git)", async () => {
   assert.deepEqual(await ownCommits(realGit, join(tmpdir(), "owl-gone-folder-xyz"), FROM, TO), []);
-  // a folder that is there but not git, with no user.email in the test HOME: it waits (LLD 4d), it never ends empty
-  const notGit = await ownCommits(realGit, mkdtempSync(join(tmpdir(), "owl-notgit-")), FROM, TO);
-  assert.ok(Array.isArray(notGit) ? notGit.length === 0 : notGit.kind === "no_email");
+  // a folder that is there but not git ends empty as before, email or not (only a real repo waits, LLD 4d)
+  assert.deepEqual(await ownCommits(realGit, mkdtempSync(join(tmpdir(), "owl-notgit-")), FROM, TO), []);
   assert.equal(await originUrl(realGit, join(tmpdir(), "owl-gone-folder-xyz")), undefined);
 });
 
@@ -77,13 +76,25 @@ test("git: only the person's own commits come back, never a look-alike address (
   assert.deepEqual(list.map((c) => c.title), ["Mine two", "Mine one"]);
 });
 
-test("git: no user.email gives no_email, never an empty list or other authors; a gone folder gives an empty list (LLD 4d)", async () => {
+test("git: no user.email in a repo gives no_email, never an empty list or other authors; not a repo gives an empty list (LLD 4d)", async () => {
   const calls: string[][] = [];
-  const noEmail = async (args: readonly string[]): Promise<string | undefined> => (calls.push([...args]), args.includes("log") ? "2026-11-19T10:00:00+00:00\x1fSomeone else\n" : undefined);
-  assert.deepEqual(await ownCommits(noEmail, "/p", "a", "b", () => true), { kind: "no_email" });
-  assert.deepEqual(calls, [emailArgs("/p")], "one git config read, no log");
-  assert.deepEqual(await ownCommits(async () => "two\nlines\n", "/p", "a", "b", () => true), { kind: "no_email" }, "not one address");
-  assert.deepEqual(await ownCommits(noEmail, "/gone", "a", "b", () => false), []);
+  const noEmail = (repo: boolean) => async (args: readonly string[]): Promise<string | undefined> => {
+    calls.push([...args]);
+    if (args.includes("rev-parse")) return repo ? "true\n" : undefined;
+    return args.includes("log") ? "2026-11-19T10:00:00+00:00\x1fSomeone else\n" : undefined;
+  };
+  assert.deepEqual(await ownCommits(noEmail(true), "/p", "a", "b"), { kind: "no_email" });
+  assert.deepEqual(calls, [emailArgs("/p"), repoArgs("/p")], "one config read and one work-tree read, no log");
+  assert.deepEqual(await ownCommits(async (a) => (a.includes("rev-parse") ? "true\n" : "two\nlines\n"), "/p", "a", "b"), { kind: "no_email" }, "not one address");
+  calls.length = 0;
+  assert.deepEqual(await ownCommits(noEmail(false), "/notgit", "a", "b"), [], "not a repo (or gone): empty as before");
+  assert.deepEqual(calls, [emailArgs("/notgit"), repoArgs("/notgit")]);
+});
+
+test("git: the work-tree read is made only when no email is set", async () => {
+  const calls: string[][] = [];
+  await ownCommits(async (a) => (calls.push([...a]), a.includes("config") ? "me@example.test\n" : ""), "/p", "a", "b");
+  assert.ok(!calls.some((c) => c.includes("rev-parse")));
 });
 
 test("git: real repo with no user.email anywhere gives no_email; once set, the commits come", async () => {

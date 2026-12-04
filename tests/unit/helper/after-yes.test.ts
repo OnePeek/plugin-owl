@@ -13,7 +13,7 @@ import { makeEnv } from "../../helpers/env.js";
 import { answer, FakeRunner } from "../../helpers/owl-world.js";
 
 const git = async (args: readonly string[]): Promise<string | undefined> => (args.includes("config") ? "me@example.test\n" : args.includes("log") ? "2026-11-18T10:00:00+00:00\x1fAdd search page\n 3 files changed\n" : undefined);
-const wiringWith = (runner: FakeRunner): HelperWiring => ({ git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [], exists: () => true } });
+const wiringWith = (runner: FakeRunner): HelperWiring => ({ git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
 const noSleep = async (): Promise<void> => undefined;
 const kinds = (accepted: { record: unknown }[]): string[] => accepted.map((e) => (e.record as RecordV4).kind);
 

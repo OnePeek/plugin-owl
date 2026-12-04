@@ -23,7 +23,7 @@ import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } f
 import { HelperLock, type Alive } from "./lock.js";
 import type { HeartbeatBody, HeartbeatProject, Local, Outbox, Server } from "./ports.js";
 
-export type RunSetup = Pick<RunPorts, "runner" | "claude" | "env" | "template" | "reported" | "timeoutMs" | "exists">;
+export type RunSetup = Pick<RunPorts, "runner" | "claude" | "env" | "template" | "reported" | "timeoutMs">;
 
 export interface HelperDeps {
   paths: Pick<Paths, "jobsDir" | "helperDir">;

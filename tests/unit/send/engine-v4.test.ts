@@ -75,3 +75,50 @@ test("engine v4: 403 install_disconnected stops sending and deletes unsent work"
   assert.equal(env.ctx.controls().blocked, "disconnected");
   assert.equal(state(env, id), undefined);
 });
+
+const HOUR = 3_600_000;
+const posts = (env: Env): number => env.server.seen.filter((s) => s.path.endsWith("/records")).length;
+/** Every POST /records is answered with this refusal. */
+function refuseAll(env: Env, f: NonNullable<Env["server"]["failNext"]>): void {
+  const real = env.server.fetch;
+  env.ctx.fetchImpl = async (u, i) => {
+    if (u.endsWith("/records")) env.server.failNext = { ...f };
+    return real(u, i);
+  };
+}
+
+test("engine v4 (LLD 4d): a gap entry refused as schema_invalid waits 1 h and tries again; it never needs a reset", async () => {
+  const env = await makeEnv();
+  await env.add("s1");
+  refuseAll(env, { status: 422, reason: "schema_invalid", index: 0 }); // the record, then its gap entry
+  await send(env.ctx);
+  const n = posts(env);
+  assert.ok(n <= 2, `one record try, one gap try: ${n}`);
+  assert.equal(env.ctx.controls().blocked, undefined, "not needs_reset");
+  assert.equal((env.ctx.controls().next_attempt_at ?? 0) - env.clock.now, HOUR);
+  await send(env.ctx);
+  assert.equal(posts(env), n, "silent for the hour");
+  env.clock.now += HOUR + 1;
+  await send(env.ctx);
+  assert.ok(posts(env) > n, "tries again after the hour");
+});
+
+test("engine v4: a gap entry refused for another reason, and a chain 409 one resync cannot mend, still need a reset", async () => {
+  const other = await makeEnv();
+  await other.add("s1");
+  refuseAll(other, { status: 422, reason: "bad_signature", index: 0 });
+  await send(other.ctx);
+  assert.equal(other.ctx.controls().blocked, "needs_reset");
+
+  const env = await makeEnv();
+  await env.add("s1");
+  env.clock.now += 11 * 60_000;
+  assert.equal(await send(env.ctx), "sent"); // seq 1 has its receipt
+  await env.add("s2");
+  env.clock.now += 11 * 60_000;
+  refuseAll(env, { status: 409, reason: "seq_conflict", expected_seq: 2 }); // the server wants 2, refuses the 2 it gets: lost
+  const before = posts(env);
+  await send(env.ctx);
+  assert.ok(posts(env) - before <= 2, "at most one resync, then it stops: it never loops");
+  assert.equal(env.ctx.controls().blocked, "needs_reset");
+});

@@ -1,8 +1,9 @@
 // Owl v3 helper by injected fault (LLD section 4c failure catalogue): F1-F5, F7, F9, F12, F17-F20, the flag error, caps,
 // ledger rebuild from coverage, the review wait and the project key change. Every port is a fake (tests/helpers/owl-world).
 import assert from "node:assert/strict";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { test } from "node:test";
+import { statusFile } from "../../src/helper/heartbeat.js";
 import { HelperLock } from "../../src/helper/lock.js";
 import { jobId, pastWindow, projectRef } from "../../src/jobs/id.js";
 import { claudeArgs } from "../../src/run/launch.js";
@@ -304,4 +305,51 @@ test("heartbeat: 429 waits for Retry-After; a disconnected install ends the pass
   w.server.next = { kind: "disconnected" };
   later(w, 30 * MIN);
   assert.equal(await w.helper().pass(), "disconnected");
+});
+
+test("LLD 4d no git email: the jobs stay due with a wait, no claude run, the note and past_waiting; once an email is set they run", async () => {
+  const w = world();
+  let email: string | undefined;
+  const calls: string[][] = [];
+  const git = Object.assign(async (args: readonly string[]) => {
+    calls.push([...args]);
+    if (args.includes("config")) return email;
+    if (args.includes("rev-parse")) return "true\n"; // a real work tree
+    if (args.includes("log")) return "2026-11-20T10:00:00+00:00\x1fSomeone else's work\n 3 files changed\n";
+    return undefined;
+  }, { calls });
+  const notes: string[][] = [];
+  w.local.noGitEmail = (roots) => void notes.push(roots);
+  assert.equal(await w.helper({ git }).pass({ sessionStart: true }), "done");
+  const jobs = w.ledger().scan().jobs;
+  assert.deepEqual(jobs.map((j) => [j.kind, j.state, j.attempts, j.wait]).sort(), [["daily", "due", 0, "no_git_email"], ["past", "due", 0, "no_git_email"]]);
+  assert.equal(w.runner.calls.length, 0, "no claude run");
+  assert.ok(!calls.some((c) => c.includes("log")), "never read from other authors");
+  assert.deepEqual(w.outbox.put_, [], "nothing ended, nothing sent");
+  assert.deepEqual(notes.at(-1), ["/work/app"], "the note for the waiting folder");
+  const status = JSON.parse(readFileSync(statusFile(w.paths.helperDir), "utf8")) as { projects?: { project_ref: string; past_waiting?: string }[] };
+  assert.deepEqual(status.projects?.map((p) => [p.project_ref, p.past_waiting]), [[REF, "no_git_email"]], "status.json says why");
+  later(w, 16 * MIN); // the next heartbeat carries it (up to one heartbeat late: accepted)
+  await w.helper({ git }).pass();
+  assert.equal(w.server.bodies.at(-1)?.projects?.[0]?.past_waiting, "no_git_email");
+  assert.equal(w.runner.calls.length, 0, "still waiting, still no run");
+  email = "me@example.test\n";
+  later(w, 16 * MIN);
+  await w.helper({ git }).pass();
+  assert.equal(w.runner.calls.length, 2, "the past and daily jobs run once the email is set");
+  assert.ok(w.ledger().scan().jobs.every((j) => j.wait === undefined), "the wait mark is gone");
+  assert.deepEqual(notes.at(-1), [], "the note goes");
+  const after = JSON.parse(readFileSync(statusFile(w.paths.helperDir), "utf8")) as { projects?: { past_waiting?: string }[] };
+  assert.equal(after.projects?.[0]?.past_waiting, undefined);
+});
+
+test("LLD 4d: a folder that is not a git repo ends its jobs empty as before; it never waits", async () => {
+  const w = world();
+  const git = Object.assign(async (args: readonly string[]) => (args.includes("rev-parse") ? undefined : undefined), { calls: [] as string[][] });
+  const notes: string[][] = [];
+  w.local.noGitEmail = (roots) => void notes.push(roots);
+  await w.helper({ git }).pass({ sessionStart: true });
+  assert.ok(w.ledger().scan().jobs.every((j) => j.state !== "due" && j.wait === undefined), JSON.stringify(states(w)));
+  assert.equal(w.runner.calls.length, 0);
+  assert.deepEqual(notes.at(-1), []);
 });
