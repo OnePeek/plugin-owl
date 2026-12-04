@@ -384,7 +384,7 @@ test("two disconnects overlap and the other one finishes first: this one says so
   await new Promise((r) => setTimeout(r, 300)); // the second has seen the marker and waits for the lock
   release();
   assert.deepEqual([await first, await second], [0, 0]);
-  assert.equal(d.lines.filter((l) => /Disconnected: the spool/.test(l)).length, 2);
+  assert.equal(d.lines.filter((l) => /Disconnected: this device's sign-in was revoked/.test(l)).length, 2);
   assert.equal(d.lines.filter((l) => /Another disconnect/.test(l)).length, 1);
   assert.equal(d.revokes(), 1);
   clean(d);
@@ -398,7 +398,7 @@ test("two disconnects overlap and a connect comes in between: this one says what
     rmSync(paths.removingFile);
     d.k.keys.set("master-key", "ab".repeat(32));
   }), 1);
-  assert.match(d.lines.join("\n"), /Not disconnected: .*Run \/onepeek-disconnect again/);
+  assert.match(d.lines.join("\n"), /Not disconnected: .*Type \/onepeek-owl:disconnect again/);
   assert.ok(d.k.keys.has("master-key") && existsSync(paths.vaultFile));
 });
 

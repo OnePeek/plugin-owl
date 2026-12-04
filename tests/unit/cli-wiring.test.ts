@@ -212,7 +212,7 @@ for (const blocked of ["revoked", "expired", "reconnect"] as const) {
     env.ctx.saveControls({ blocked });
     const said: string[] = [];
     status(env.ctx, { line: (s) => void said.push(s) });
-    assert.match(said.join("\n"), /--reset/); // without it connect answers "already connected"
+    assert.match(said.join("\n"), /type \/onepeek-owl:reset\./); // the reset skill runs `connect --reset`; plain connect answers "already connected"
   });
 }
 

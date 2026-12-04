@@ -52,6 +52,8 @@ export function connectedLine(email: string | undefined, insights: boolean): str
 
 export const includedLine = (label: string): string => `OnePeek Owl: ${label} is included. Owl is reading your last 30 days of commits here now; the first hourly note comes after about an hour of work in this project.`;
 /** A daily or past job of this project waits for a git user.email (LLD 4d; Captain's S3 ruling: no word "past"). */
+/** `owl_status`, a project the person did not include. */
+export const NOT_INCLUDED = `not included. To include it, the person types ${cmd("projects")}`;
 export const NO_EMAIL_WAITING = "Owl is waiting: this project has no git email";
 export const noEmailLine = (): string => `OnePeek ${NO_EMAIL_WAITING}. Set git's user.email here to the address on your commits (git config user.email <address>); Owl goes on as soon as it is set.`;
 export const projectOffLine = (name: string): string => `OnePeek Owl: logging work in ${name} is off. To choose on a page on this computer, type ${cmd("projects")}.`;

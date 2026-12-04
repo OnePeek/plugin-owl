@@ -14,7 +14,7 @@ import { lastClaimAt, HOUR_MS } from "../ask/claim.js";
 import { statusFile } from "../helper/heartbeat.js";
 import type { Controls } from "../cli/ctx.js";
 import { cmd } from "../words/commands.js";
-import { blockedSentence, NO_EMAIL_WAITING, PAUSED_EVERYWHERE, PAUSED_HERE, shownWhy, STILL_STOPPED, UNFINISHED } from "../words/state.js";
+import { blockedSentence, NO_EMAIL_WAITING, NOT_INCLUDED, PAUSED_EVERYWHERE, PAUSED_HERE, shownWhy, STILL_STOPPED, UNFINISHED } from "../words/state.js";
 
 export const STATUS_TOOL = {
   name: "owl_status",
@@ -62,7 +62,7 @@ export function owlStatus(s: StatusInput): string {
   const choice = box && p ? choiceOf(box, p.key) : undefined;
   const jobs = readJobs(paths.root);
   const included = choice?.included === true && choice.answered;
-  lines.push(`This project: ${!p ? "none (Claude Code is not in a project folder)" : included ? `included as ${shownLabel(choice)}` : choice ? `not included. To include it, the person types ${cmd("projects")}` : "not asked yet; Owl asks in the next chat here"}.`);
+  lines.push(`This project: ${!p ? "none (Claude Code is not in a project folder)" : included ? `included as ${shownLabel(choice)}` : choice ? NOT_INCLUDED : "not asked yet; Owl asks in the next chat here"}.`);
   if (p && included && box) {
     const waits = noEmailNotes(paths.root).some((n) => n.key === p.key);
     lines.push(waits ? `${NO_EMAIL_WAITING}: git has no user.email here. Set it to the address on your commits (git config user.email <address>).` : `Past work (last 30 days): ${pastWords(pastJob(paths.root, p.key, box, choice, jobs), choice, now)}.`);

@@ -1,4 +1,4 @@
-// /onepeek-disconnect and a second connect while something older is still running: the older work saves nothing, so the
+// /onepeek-owl:disconnect and a second connect while something older is still running: the older work saves nothing, so the
 // device never ends on the wrong account or with data no key can open. Fake servers and loopback only: no browser is opened.
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
