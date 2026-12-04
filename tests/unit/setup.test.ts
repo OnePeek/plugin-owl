@@ -119,7 +119,7 @@ test("test_claude_code_hooks_skipped_when_plugin_enabled: user-level hooks only 
   const without = await runSetup({ tools: [".claude"], prepare: (h) => writeFileSync(join(h, ".claude", "settings.json"), JSON.stringify({ theme: "dark", enabledPlugins: { "onepeek-owl@onepeek": false } })) });
   const doc = JSON.parse(readFileSync(join(without.home, ".claude", "settings.json"), "utf8")) as { theme: string; hooks: Record<string, { hooks: { command: string }[] }[]> };
   assert.equal(doc.theme, "dark", "the person's settings are kept");
-  assert.deepEqual(Object.keys(doc.hooks).sort(), ["PreCompact", "SessionEnd", "SessionStart", "Stop"]);
+  assert.deepEqual(Object.keys(doc.hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"], "the same events as hooks/hooks.json");
   assert.equal(doc.hooks["Stop"]![0]!.hooks[0]!.command, cmdIn(without.home, "claude_code").sh);
   assert.deepEqual(without.lines, ["Connected as me@example.test. Logging is on for Claude Code."]);
 

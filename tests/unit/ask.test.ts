@@ -17,6 +17,7 @@ import { projectQuestion, type BoxQuestion } from "../../src/project/question.js
 import { askDir, Box, readState, writeBinding, writeJsonPrivate, wipeAsk, type Binding } from "../../src/state/store.js";
 import { repoRoot } from "../helpers/paths.js";
 import { writeState } from "../helpers/state.js";
+import { warm } from "../helpers/hourly.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const HOUR = 3_600_000;
@@ -49,7 +50,7 @@ function repo(path: string): string {
 }
 const ev = (name: string, cwd: string, sid = "chat-1", more: object = {}): Record<string, unknown> => ({ hook_event_name: name, session_id: sid, cwd, ...(name === "Stop" ? { stop_hook_active: false } : {}), ...more });
 const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext ?? (o?.decision === "block" ? o.reason : undefined); // Stop blocks with `reason` (decision 621)
-const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now));
+const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => (warm(w.paths, cwd, sid, now), ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now)));
 const tokenIn = (text: string | undefined): string => /token "([A-Za-z0-9_-]{32})"/.exec(text ?? "")?.[1] ?? "";
 const include = (w: World, cwd: string, yes = true): Project => {
   const p = projectOf(cwd)!;
@@ -249,35 +250,33 @@ test("the choices page: own host, one-time secret, only what was ticked, names e
 
 // ---- the ask
 
-test("the ask: the past 30 days at the session start, then hourly from the last report; counts from hook events only", () => {
+test("the hourly ask (LLD 4c): never at the session start; one clock hour of this chat; counts from hook events only", () => {
   const w = world();
   const cwd = shop(w);
   include(w, cwd);
-  const start = ctxOf(onAsk(ev("SessionStart", cwd, "chat-1", { model: "sample-model-1" }), w.paths, true, T0 - 1000));
-  const first = takeToken(tokenIn(start), T0 + 5, w.paths)!;
-  assert.deepEqual([first.source, first.periodStart, first.periodEnd, first.facts], ["session_start", "2026-10-21", "2026-11-20", undefined]);
-  assert.equal(stop(w, cwd), undefined, "not within the hour of the session start ask");
-  assert.equal(stop(w, cwd, "chat-1", T0 + HOUR - 1001), undefined);
-  const second = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + HOUR)), T0 + HOUR, w.paths)!;
-  assert.equal(second.source, "hourly");
-  assert.deepEqual([second.periodStart, second.periodEnd], ["2026-11-20", "2026-11-20"]);
-  assert.equal(second.facts?.model_id, "sample-model-1");
-  assert.match(second.sessionRef, /^[0-9a-f-]{36}$/);
+  assert.equal(ctxOf(onAsk(ev("SessionStart", cwd, "chat-1", { model: "sample-model-1" }), w.paths, true, T0 - 2 * HOUR)), undefined, "daily and past are background runs");
+  const first = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + 5 * 60_000)), T0, w.paths)!;
+  assert.equal(first.source, "hourly");
+  assert.deepEqual(first.window, { from: "2026-11-20T10:00:00.000Z", to: "2026-11-20T11:00:00.000Z" });
+  assert.deepEqual([first.periodStart, first.periodEnd], ["2026-11-20", "2026-11-20"]);
+  assert.equal(first.facts?.model_id, "sample-model-1");
+  assert.match(first.sessionRef, /^[0-9a-f-]{36}$/);
+  assert.equal(first.projectId, choiceOf(w.box, projectOf(cwd)!.key)!.ref);
+  const second = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + 65 * 60_000)), T0 + HOUR, w.paths)!;
   assert.equal(second.sessionRef, first.sessionRef);
-  assert.equal(second.projectId, choiceOf(w.box, projectOf(cwd)!.key)!.ref);
-  const day = 4 * 24 * HOUR;
-  const third = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + day)), T0 + day, w.paths)!;
-  assert.deepEqual([third.source, third.periodStart, third.periodEnd], ["hourly", "2026-11-20", "2026-11-24"]);
+  assert.deepEqual(second.window, { from: "2026-11-20T11:00:00.000Z", to: "2026-11-20T12:00:00.000Z" });
 });
 
-test("no answer: the next hour asks again over the past 30 days, and a late answer still counts", () => {
+test("F10: no answer: the next hour asks again, the newer question replaces the older, a late answer still counts", () => {
   const w = world();
   const cwd = shop(w);
   include(w, cwd);
   const unanswered = tokenIn(stop(w, cwd));
   assert.ok(unanswered);
+  assert.equal(ctxOf(onAsk(ev("Stop", cwd, "chat-1", { stop_hook_active: true }), w.paths, true, T0 + 1)), undefined, "the blocked turn ends: no loop");
+  assert.equal(stop(w, cwd, "chat-1", T0 + HOUR - 1), undefined, "not within the hour");
   const again = takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + HOUR)), T0 + HOUR, w.paths)!;
-  assert.deepEqual([again.source, again.periodStart], ["session_start", "2026-10-21"], "nothing was reported yet: the first ask's period");
+  assert.equal(again.source, "hourly");
   assert.equal(takeToken(unanswered, T0 + HOUR, w.paths), null, "the newer question of the project replaced it");
   const late = tokenIn(stop(w, cwd, "chat-1", T0 + 2 * HOUR));
   assert.ok(takeToken(late, T0 + 40 * 24 * HOUR, w.paths), "no expiry: a late answer is taken");
@@ -302,8 +301,11 @@ test("test_stop_once_hour_parallel: 20 chats at once make one ask, and one proje
   const cwd = shop(w);
   assert.equal(await parallel(w, cwd, "SessionStart", T0), 1);
   include(w, cwd);
+  const warmAll = (now: number): void => { for (let i = 0; i < 20; i++) warm(w.paths, cwd, `p-${i}`, now); };
+  warmAll(T0);
   assert.equal(await parallel(w, cwd, "Stop", T0), 1);
   assert.equal(await parallel(w, cwd, "Stop", T0 + HOUR - 1), 0);
+  warmAll(T0 + HOUR);
   assert.equal(await parallel(w, cwd, "Stop", T0 + HOUR), 1);
   assert.equal(openTokens(w.paths), 1);
 });
@@ -339,6 +341,7 @@ test("test_headless_silent (own process): no question and no ask, whatever the s
   for (const env of headless) assert.equal(onlyContext(run(ev("SessionStart", cwd, "h-start"), env)), undefined, JSON.stringify(env));
   assert.match(onlyContext(run(ev("SessionStart", cwd), person)) ?? "", /Include logging work in sample-shop/);
   setChoice(box, projectOf(cwd)!, true, T0);
+  warm(paths, cwd, "chat-1", Date.now());
   for (const env of headless) assert.equal(run(ev("Stop", cwd), env), "", JSON.stringify(env));
   assert.equal(openTokens(paths), 0);
   assert.match(onlyContext(run(ev("Stop", cwd), person)) ?? "", /save_insight/);
@@ -348,21 +351,6 @@ const onlyContext = (out: string): string | undefined => {
   const o = JSON.parse(out) as { decision?: string; reason?: string; hookSpecificOutput?: { additionalContext: string } };
   return o.decision === "block" ? o.reason : o.hookSpecificOutput?.additionalContext;
 };
-
-test("test_past_once", () => {
-  const w = world();
-  const cwd = shop(w);
-  const p = include(w, cwd);
-  const sources: string[] = [];
-  for (let i = 0; i < 4; i++) {
-    if (i === 2) {
-      setChoice(w.box, p, false, T0);
-      setChoice(w.box, p, true, T0);
-    }
-    sources.push(takeToken(tokenIn(stop(w, cwd, "chat-1", T0 + i * HOUR)), T0 + i * HOUR, w.paths)!.source);
-  }
-  assert.deepEqual(sources, ["session_start", "hourly", "hourly", "hourly"]);
-});
 
 // ---- tokens
 

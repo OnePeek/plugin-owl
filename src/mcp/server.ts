@@ -7,6 +7,13 @@ import { TOOL } from "./tool.js";
 export const MAX_LINE = 256 * 1024;
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 export type Call = (args: unknown) => Promise<{ text: string; isError: boolean }>;
+/** One tool: its declaration and its handler. */
+export interface Tool {
+  def: { readonly name: string };
+  call: Call;
+}
+/** A bare handler is the save tool alone. */
+const toolsOf = (t: Call | readonly Tool[]): readonly Tool[] => (typeof t === "function" ? [{ def: TOOL, call: t }] : t);
 type Id = string | number;
 
 class RpcError extends Error {
@@ -21,7 +28,8 @@ const object = (v: unknown): v is Record<string, unknown> => typeof v === "objec
 const isId = (v: unknown): v is Id => (typeof v === "string" && v.length <= 200) || Number.isSafeInteger(v);
 
 /** Reads until the input ends. One message at a time, so a flood waits in the pipe and not in memory. */
-export async function serve(input: Readable, output: Writable, call: Call): Promise<void> {
+export async function serve(input: Readable, output: Writable, tools: Call | readonly Tool[]): Promise<void> {
+  const call = toolsOf(tools);
   const send = async (m: Record<string, unknown> | null): Promise<void> => {
     if (!m || output.destroyed) return;
     if (!output.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n")) await new Promise<void>((ok) => { for (const e of ["drain", "close", "error"]) output.once(e, () => ok()); });
@@ -51,7 +59,7 @@ export async function serve(input: Readable, output: Writable, call: Call): Prom
   if (size > 0) await end();
 }
 
-async function answer(line: Buffer, call: Call): Promise<Record<string, unknown> | null> {
+async function answer(line: Buffer, call: readonly Tool[]): Promise<Record<string, unknown> | null> {
   let m: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(line);
@@ -72,18 +80,19 @@ async function answer(line: Buffer, call: Call): Promise<Record<string, unknown>
   }
 }
 
-async function handle(method: string, params: unknown, call: Call): Promise<unknown> {
+async function handle(method: string, params: unknown, tools: readonly Tool[]): Promise<unknown> {
   if (method === "initialize") {
     const want = object(params) ? params["protocolVersion"] : undefined;
     return { protocolVersion: VERSIONS.find((v) => v === want) ?? VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "onepeek-owl", version: buildInfo().pluginVersion } };
   }
   if (method === "ping") return {};
-  if (method === "tools/list") return { tools: [TOOL] };
+  if (method === "tools/list") return { tools: tools.map((t) => t.def) };
   if (method !== "tools/call") throw new RpcError(-32601, "Method not found");
-  if (!object(params) || params["name"] !== TOOL.name || !object(params["arguments"])) throw new RpcError(-32602, "Invalid params");
+  const tool = object(params) ? tools.find((t) => t.def.name === params["name"]) : undefined;
+  if (!object(params) || !tool || !object(params["arguments"])) throw new RpcError(-32602, "Invalid params");
   let r: { text: string; isError: boolean };
   try {
-    r = await call(params["arguments"]);
+    r = await tool.call(params["arguments"]);
   } catch {
     r = { text: "Nothing was saved: Owl cannot take an answer right now. Do not try again.", isError: true };
   }

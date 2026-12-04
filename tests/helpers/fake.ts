@@ -34,10 +34,18 @@ export class FakeServer {
   paused = false;
   /** When set, the next POST /records fails with this status and reason (once); `network` makes fetch throw instead. */
   failNext: { status: number; reason?: string; index?: number; expected_seq?: number; retryAfter?: number; network?: boolean; afterStore?: boolean; field_codes?: { path: string; code: string }[] } | undefined;
-  /** Every device status report body, in order (POST /installs/{id}/status). */
-  statusReports: unknown[] = [];
-  /** When set, every status report is refused with this status (and Retry-After), until cleared. */
-  statusFail: { status: number; reason?: string; retryAfter?: number } | undefined;
+  /** Schema 4 dedupe (contract step 5a): job_id -> record_hash of the stored report. */
+  jobs = new Map<string, string>();
+  /** Every heartbeat body, in order (POST /installs/{id}/heartbeat). */
+  heartbeats: unknown[] = [];
+  /** When set, every heartbeat is refused with this status (and Retry-After), until cleared. */
+  heartbeatFail: { status: number; reason?: string; retryAfter?: number } | undefined;
+  /** The heartbeat answer's project key and coverage rows. */
+  projectKey = "k".repeat(43);
+  coverage: { project_ref: string; past: "none" | "covered" | "gave_up"; last_daily_date: string | null; last_hourly_at: string | null; jobs_today: { daily: number; past: number } }[] = [];
+  /** Set by POST /installs/{id}/disconnect; then every device call but /disconnect is 403 install_disconnected. */
+  disconnected = false;
+  disconnects = 0;
   /** Every refresh token presented to /token, in order (a replay shows up as a duplicate). */
   refreshPresented: string[] = [];
   installJwk: PublicJwk | undefined;
@@ -78,11 +86,17 @@ export class FakeServer {
     const at = auth.startsWith("DPoP ") ? auth.slice(5) : "";
     if (!this.tokens.has(at) || this.tokens.get(at) !== dp.jkt) return problem(401, "invalid_token");
     if (dp.ath !== createHash("sha256").update(at).digest("base64url")) return problem(401, "dpop_invalid");
+    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/disconnect`) return this.disconnect(body);
+    // a new connect registers a new install (this fake reuses the id): only the ended install is refused
     if (u.pathname === "/api/v1/connectors/ai-plugin/installs") return this.register(body, dp.jkt);
+    if (this.disconnected) return problem(403, "install_disconnected");
     if (u.pathname === "/api/v1/connectors/ai-plugin/records") return this.records(body);
-    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/status`) return this.status(body);
+    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/heartbeat`) return this.heartbeat(body);
     return problem(404, "not_found");
   };
+
+  /** When set, /disconnect is answered with this status (`network`: fetch throws) until cleared (LLD 4c). */
+  disconnectFail: { status: number; reason?: string; network?: boolean } | undefined;
 
   private checkProof(p: string, method: string, url: string): "need_nonce" | { jkt: string; ath?: string } | undefined {
     const [h, pl, sg] = p.split(".");
@@ -124,14 +138,27 @@ export class FakeServer {
     for (const k of need) if (b[k] === undefined) return problem(422, "schema_invalid");
     this.installJwk = b.public_key;
     this.installBody = b;
+    this.disconnected = false;
     if (this.installLimit) return problem(409, "install_limit");
-    return json(201, { install_id: this.installId, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, ...(this.registerVersion === undefined ? {} : { insights_consent_version: this.registerVersion }), key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
+    return json(201, { install_id: this.installId, project_key: this.projectKey, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, ...(this.registerVersion === undefined ? {} : { insights_consent_version: this.registerVersion }), key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
   }
 
-  private status(body: string): ReturnType<FetchLike> {
-    const f = this.statusFail;
+  private heartbeat(body: string): ReturnType<FetchLike> {
+    const f = this.heartbeatFail;
     if (f) return problem(f.status, f.reason ?? "unavailable", {}, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
-    this.statusReports.push(JSON.parse(body));
+    this.heartbeats.push(JSON.parse(body));
+    const now = new Date(this.now());
+    return json(200, { project_key: this.projectKey, server_time: now.toISOString(), server_date: now.toISOString().slice(0, 10), projects: this.coverage, acked_job_ids: [...this.jobs.keys()] });
+  }
+
+  /** Empty body; 204, also when repeated. */
+  private disconnect(body: string): ReturnType<FetchLike> {
+    const f = this.disconnectFail;
+    if (f?.network) return Promise.reject(new TypeError("fetch failed"));
+    if (f) return problem(f.status, f.reason ?? "unavailable");
+    if (body !== "") return problem(422, "schema_invalid");
+    this.disconnected = true;
+    this.disconnects += 1;
     return Promise.resolve({ status: 204, headers: { get: () => null }, text: () => Promise.resolve("") });
   }
 
@@ -163,8 +190,10 @@ export class FakeServer {
       // contract step 5: a record_hash already stored gets its ORIGINAL receipt, no new write
       if (this.accepted.some((a) => a.record_hash === e.record_hash)) continue;
       const r = e.record;
-      if (r.schema !== "worklog_record.v3") return problem(422, "schema_retired", { failed_index: i });
+      if (r.schema !== "worklog_record.v3" && r.schema !== "worklog_record.v4") return problem(422, "schema_retired", { failed_index: i });
       const expected_seq = (last?.record.seq ?? 0) + 1;
+      // step 5a: another report of this job is stored; nothing of the request is, and the duplicate takes no seq
+      if (r.schema === "worklog_record.v4" && r.job_id !== undefined && this.jobs.has(r.job_id)) return problem(409, "job_already_recorded", { failed_index: i, expected_seq });
       if (e.record.seq < expected_seq) return problem(409, "seq_conflict", { failed_index: i, expected_seq });
       if (e.record.seq !== expected_seq) return problem(409, "seq_gap", { failed_index: i, expected_seq });
       if (e.record.prev_hash !== (last?.record_hash ?? "0".repeat(64))) return problem(409, "prev_hash_mismatch", { failed_index: i, expected_seq });
@@ -176,6 +205,7 @@ export class FakeServer {
     }
     const receipts = recs.map(receiptOf);
     this.accepted.push(...fresh);
+    for (const e of fresh) if (e.record.schema === "worklog_record.v4" && e.record.job_id !== undefined) this.jobs.set(e.record.job_id, e.record_hash);
     if (this.failNext?.afterStore) {
       // the server stored the records but the answer never arrived (a network error after the write)
       this.failNext = undefined;

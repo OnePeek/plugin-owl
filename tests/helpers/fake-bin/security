@@ -1,0 +1,31 @@
+#!/bin/sh
+# Test-only stand-in for macOS `security` (scripts/test-env.mjs puts this folder first on PATH): the key lives in a file
+# under the test's HOME, so no test ever reaches the real keychain or pops a keychain dialog.
+dir="${HOME:-/tmp}/.fake-keystore"
+mkdir -p "$dir"
+echo "security $1" >> "$dir/calls.log"
+[ -n "$OWL_FAKE_KEYSTORE_LOG" ] && echo "security $1" >> "$OWL_FAKE_KEYSTORE_LOG"
+item() { # -s SERVICE -a ACCOUNT
+  s=""; a=""
+  while [ $# -gt 0 ]; do
+    case "$1" in -s) s="$2"; shift; shift;; -a) a="$2"; shift; shift;; -w) [ $# -ge 2 ] && { w="$2"; shift; }; shift;; *) shift;; esac
+  done
+  f="$dir/$(printf '%s' "$s-$a" | tr -c 'A-Za-z0-9._-' '_')"
+}
+case "$1" in
+  find-generic-password)
+    shift; item "$@"
+    if [ -f "$f" ]; then cat "$f"; echo; exit 0; fi
+    echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44;;
+  delete-generic-password)
+    shift; item "$@"
+    if [ -f "$f" ]; then rm -f "$f"; exit 0; fi
+    echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2; exit 44;;
+  -i)
+    read -r line
+    set -- $line
+    [ "$1" = "add-generic-password" ] || exit 1
+    shift; w=""; item "$@"
+    printf '%s' "$w" > "$f"; exit 0;;
+  *) exit 1;;
+esac

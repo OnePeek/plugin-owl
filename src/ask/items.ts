@@ -28,6 +28,8 @@ export interface Ground {
   key: string;
   yes: string;
   epoch: string;
+  /** `background`: the items are daily or past ones from the waiting store (`WaitingReviewStore.settle` applies the answer); else hourly drafts. */
+  origin?: "background";
 }
 interface Batch extends Ground {
   id: string;

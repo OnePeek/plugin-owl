@@ -16,6 +16,9 @@ import { keyAccount, readMasterKey } from "../keystore/os.js";
 import { defaultPaths, type Paths } from "../paths.js";
 import { allChoices, offNames, projectAllowed, yesOf } from "../project/choices.js";
 import { Box, epoch } from "../state/store.js";
+import { noteSaved } from "../ask/line.js";
+import { NO_WAITING_STORE, type WaitingReviewStore } from "../ask/waiting.js";
+import type { ReviewDeps } from "./review.js";
 
 /** The background helper, detached with only its own environment: it signs and sends what is ready (decision 621). */
 export function startHelper(script = fileURLToPath(new URL("../cli/drain.js", import.meta.url))): void {
@@ -80,6 +83,31 @@ export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date
       return show.map((w) => itemQuestion(w.text));
     },
     kick,
+    noteSaved: (ticket) => {
+      try {
+        const box = Box.open(paths);
+        const c = box && ticket.window ? allChoices(box).find((x) => x.ref === ticket.projectId) : undefined;
+        if (box && c) noteSaved(box, ticket.sessionId, c.name);
+      } catch {
+        // the line is a courtesy: the answer is kept
+      }
+    },
   };
   return deps;
+}
+
+/** The review tool's needs. `store`: P1's encrypted waiting store (state `waiting_review`). */
+export function reviewDeps(paths: Paths = defaultPaths(), store: WaitingReviewStore = NO_WAITING_STORE, now: () => number = Date.now): ReviewDeps {
+  return {
+    paths,
+    store,
+    now,
+    names: async (projectRef) => {
+      const box = quiet(paths) ? undefined : Box.open(paths);
+      const c = box && allChoices(box).find((x) => x.ref === projectRef);
+      const off = box && offNames(box);
+      if (!box || !c || !off || !projectAllowed(box, c)) return null;
+      return { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off };
+    },
+  };
 }

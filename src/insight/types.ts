@@ -22,6 +22,8 @@ export interface AskTicket {
   facts?: Facts;
   /** Names of left-out projects, for the filter. */
   offNames?: string[];
+  /** v4 hourly: the clock hour the job covers (ISO 8601 UTC); the record builder makes `job_id` and `window` from it. */
+  window?: { from: string; to: string };
 }
 /** Counted from Owl's own hook events (contract `SessionFacts`). */
 export interface Facts {
@@ -56,6 +58,8 @@ interface Asked extends Owner {
   yes?: string;
   sessionRef?: string;
   consentVersion?: string;
+  /** v4 hourly job: the clock hour it covers, from the ticket. */
+  window?: { from: string; to: string };
 }
 /** Checked and ready for the helper to sign and send. */
 export interface ReadyDraft extends Asked {

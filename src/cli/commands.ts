@@ -14,16 +14,36 @@ import { placesOf } from "../project/key.js";
 import { beginStart, boundTo, changeState, dropConnected, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
+import { HttpServer } from "../helper/server.js";
 import { withLock } from "./lock.js";
 import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
+import { isProjectKey } from "../keystore/vault.js";
 import { dropUnsent } from "../state/migrate.js";
-import { removeDir } from "../state/remove.js";
+import { dropJobs, removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { computeStatus } from "../status/report.js";
+import { readJobs, reportLines } from "../status/jobs.js";
+import { allChoices, shownLabel } from "../project/choices.js";
+import { Box } from "../state/store.js";
+
+/** The label of a job's project for /onepeek-status; "a project" when this device does not know it (never a path). */
+function reportLabel(paths: Paths): (ref: string) => string {
+  let choices: ReturnType<typeof allChoices> = [];
+  try {
+    const box = Box.open(paths);
+    if (box) choices = allChoices(box);
+  } catch {
+    // only the names are lost
+  }
+  return (ref) => {
+    const c = choices.find((x) => x.ref === ref || (x as { project_ref?: string }).project_ref === ref);
+    return c ? shownLabel(c) : "a project";
+  };
+}
 
 /** A generic label from the OS and the tool only, `<OS> - <Tool>` (AIP-J1); the machine host name is never sent (rule E1). */
 export function deviceLabel(os: string = osPlatform(), tool: ToolId = DEFAULT_TOOL): string {
@@ -306,7 +326,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
-  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  const rb = reg.body as { install_id?: string; project_key?: unknown; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
   /**
    * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
@@ -347,7 +367,10 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     if (o.reset) ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
     const start = paused ? undefined : beginStart(ctx.paths); // before anything is saved; a stop from here on wins
     // quiet while the new install is saved; the same account keeps its choices
-    if (other) wipeAsk(ctx.paths);
+    if (other) {
+      wipeAsk(ctx.paths);
+      dropJobs(ctx.paths.root); // account switch: jobs and waiting items go, as for a disconnect
+    }
     else if (old) writeBinding(ctx.paths, { ...old, consent: false });
     ctx.saveVault({
       install: { install_id: ok.install_id, alg: software.alg, private_pem: software.privatePem, key_store: signer.keyStore, key_expires_at: ok.key_expires_at, env: rb.env ?? "prod", genesis_prev_hash: rb.genesis_prev_hash ?? "0".repeat(64), limits: ok.limits },
@@ -356,6 +379,8 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
       access_expires_at: ctx.now() + (typeof tb.expires_in === "number" && tb.expires_in > 0 ? tb.expires_in * 1000 : 600_000),
       ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
       ...(email ? { account_email: email } : {}),
+      // the person's project key (decision 679): kept only here, never logged, never sent back; a heartbeat may bring a new one
+      ...(isProjectKey(rb.project_key) ? { project_key: rb.project_key } : {}),
     });
     ctx.saveControls(left.length > 0 ? { purge: left } : {});
     if (!(await purge(ctx))) out.line(NOT_DELETED);
@@ -463,6 +488,7 @@ export function status(ctx: Ctx, out: Out): void {
   else if (now.reason === "plugin_outdated") out.line("Not sending: plug-in out of date: update it.");
   else if (now.reason === "insights_off") out.line("Not sending: insights are off.");
   else if (now.state === "waiting_review") out.line("Waiting for your review: a review box is open.");
+  for (const l of reportLines(readJobs(ctx.paths.root), reportLabel(ctx.paths))) out.line(l);
   const history = c.history ?? [];
   if (history.length > 0) {
     out.line(`Failures (last ${history.length}, newest first):`);
@@ -647,11 +673,26 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
   dropConnected(paths.root);
   dropModes(paths.stateFile);
   for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)]) removeDir(d);
+  dropJobs(paths.root);
   dropOrders(paths); // all work is gone
   rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
   rmSync(paths.keyStoreFile, { force: true });
   rmSync(paths.removingFile, { force: true });
   return true;
+}
+
+/** F15: the server could not be told; Owl stays quiet and the next start of Claude Code finishes the disconnect. */
+export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, run /onepeek-disconnect again.";
+
+/**
+ * Tells the server first, so the web shows Disconnected at once (LLD 4c), through the helper's sender (PATHS.disconnect in
+ * send/contract.ts). "done": 204, a 401 or any other refusal after the call was sent (403 `key_revoked` or
+ * `install_disconnected` included), or a sign-in the server refuses to refresh (its family is revoked already; the token
+ * revoke and the Hub finish the rest). "later": offline, 5xx or 429, also at the refresh (F15). The caller holds the lock.
+ */
+async function tellServer(ctx: Ctx): Promise<"done" | "later"> {
+  const end = await new HttpServer(ctx).disconnectHeld().catch(() => ({ kind: "offline" as const }));
+  return end.kind === "offline" || end.kind === "wait" ? "later" : "done";
 }
 
 /** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
@@ -661,9 +702,11 @@ export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
     const stored = await ctx.masterStore.read();
     if (stored.kind === "found" && !stored.key.equals(ctx.master)) return BUSY; // a disconnect and a new connect came in between
     if (stored.kind === "error" || (stored.kind === "missing" && existsSync(paths.vaultFile))) return keyStoreMessage(ctx.masterStore.name);
-    const { refresh_token } = ctx.vault();
     const signer = ctx.signer();
     writeFileSync(paths.removingFile, "", { mode: 0o600 });
+    const install = ctx.vault().install;
+    if (signer && install && (await tellServer(ctx)) === "later") return OFFLINE; // F15: the marker stays
+    const { refresh_token } = ctx.vault(); // after the call: a refresh in it rotated the token
     const key = await ctx.masterStore.remove();
     if (key === "unknown") return UNKNOWN; // the marker stays, so the next disconnect or connect can tell
     if (key === "failed") {
@@ -746,3 +789,18 @@ export async function disconnectUnconnected(o: Leftover, out: Out): Promise<bool
 }
 
 export { accessToken };
+
+/**
+ * F15: the next start of Claude Code finishes a disconnect that could not reach the server (the hook starts the drain with
+ * `--finish-disconnect` while the `removing` marker stands). Silent: nobody is in the terminal. True when Owl is disconnected.
+ */
+export async function resumeDisconnect(o: Leftover, open: () => Promise<Ctx>): Promise<boolean> {
+  const { paths } = o;
+  if (!existsSync(paths.removingFile)) return false;
+  const quiet: Out = { line: () => undefined };
+  if (await cleanupPending(o)) return finishCleanup(o, quiet);
+  // the key is still here: the call never reached the server. Opened under the lock, so a disconnect that ends meanwhile
+  // cannot make openCtx mint a new key
+  const r = await withLock(paths.lockFile, async () => (existsSync(paths.removingFile) && existsSync(paths.vaultFile) && (await readStored(paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "found" ? open() : undefined), 20_000);
+  return r.ok && r.value !== undefined ? uninstall(r.value, quiet) : false;
+}

@@ -99,7 +99,8 @@ test("gap entries are content-free and validate; session fields on a gap are ref
   for (const kind of ["held", "expired"] as const) {
     const { reason_code: _gone, ...none } = buildGap(meta(1, GENESIS), kind, "content_held"); // contract: required on every gap kind
     assert.ok(validateRecord(none).some((e) => e.path === "reason_code" && e.code === "required"));
-    for (const k of ["items", "skills", "facts", "commit_ids", "session_ref", "project_ref", "included", "source", "period", "consent_version"]) assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), kind, "content_held"), [k]: "x" }).some((e) => e.path === k && e.code === "forbidden_field"), k);
+    for (const k of ["items", "skills", "facts", "commit_ids", "session_ref", "project_ref", "included", "source", "consent_version"]) assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), kind, "content_held"), [k]: "x" }).some((e) => e.path === k && e.code === "forbidden_field"), k);
+    assert.ok(validateRecord({ ...buildGap(meta(1, GENESIS), kind, "content_held"), period: "x" }).some((e) => e.code === "unknown_field")); // schema 4 has no period
   }
   const bad = { ...buildGap(meta(1, GENESIS), "expired", "record_too_old"), items: [{ topic: "skill", text: "x", asked: false }] };
   assert.ok(validateRecord(bad).some((e) => e.code === "forbidden_field"));

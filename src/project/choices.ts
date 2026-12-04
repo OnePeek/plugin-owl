@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readdirSync, rmSync, truncateSync } from "node:f
 import { basename, join } from "node:path";
 import type { Paths } from "../paths.js";
 import { Box, modeOf, projectKey, readState, REST, saveOrder, tokenDir, type Mode, type State } from "../state/store.js";
+import { checkLabel, defaultLabel } from "./label.js";
 import { ancestors, folderKey, placesOf, plainName, projectOf, type Project } from "./key.js";
 
 export interface Choice extends Project {
@@ -18,6 +19,10 @@ export interface Choice extends Project {
   rev: string;
   /** Stays the same while the answer stays Yes; new with a Yes after a No. */
   yes?: string;
+  /** The project label (LLD 4c): set with the Yes, changed by a rename; the server's copy wins once the heartbeat brings it. */
+  label?: string;
+  /** Set when the person set or changed the label on this device and the heartbeat has not carried it yet. */
+  label_set_at?: number;
 }
 
 const rel = (box: Box, key: string): string => `choices/${box.name(key)}`;
@@ -32,7 +37,7 @@ export function allChoices(box: Box): Choice[] {
 
 export function setChoice(box: Box, p: Project, included: boolean, now: number, answered = true): Choice {
   const old = choiceOf(box, p.key);
-  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: old?.ref ?? randomUUID(), included, answered, at: now, rev: randomUUID(), ...(included ? { yes: old?.included ? yesOf(old) : randomUUID() } : {}) };
+  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: old?.ref ?? randomUUID(), included, answered, at: now, rev: randomUUID(), ...(included ? { yes: old?.included ? yesOf(old) : randomUUID() } : {}), ...(old?.label ? { label: old.label } : {}), ...(old?.label_set_at ? { label_set_at: old.label_set_at } : {}) };
   box.write(rel(box, p.key), c);
   if (old) rmSync(box.path(sentMark(box, old.rev)), { force: true });
   if (!included) rmSync(join(tokenDir(box.paths.root), box.name(p.key)), { recursive: true, force: true });
@@ -43,8 +48,8 @@ export function setChoice(box: Box, p: Project, included: boolean, now: number, 
 export const yesOf = (c: Choice): string => c.yes ?? c.rev;
 
 /** Yes in the box: only while there is no choice at all, so a No made at the same moment stays. False: there was one. */
-export function firstYes(box: Box, p: Project, now: number): boolean {
-  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: randomUUID(), included: true, answered: true, at: now, rev: randomUUID(), yes: randomUUID() };
+export function firstYes(box: Box, p: Project, now: number, label?: string): boolean {
+  const c: Choice = { key: p.key, name: p.name, path: p.path, kind: p.kind, ref: randomUUID(), included: true, answered: true, at: now, rev: randomUUID(), yes: randomUUID(), ...(label ? { label, label_set_at: now } : {}) };
   return box.create(rel(box, p.key), c);
 }
 
@@ -234,4 +239,50 @@ function reposBelow(todo: string[]): string[] | undefined {
     }
   }
   return out;
+}
+
+/** The label shown for a choice: the one set or synced, or the default (LLD 4c "Project label"). */
+export const shownLabel = (c: Pick<Choice, "label" | "name" | "path">): string => c.label ?? defaultLabel(basename(c.path).replace(/\.git$/, "") || c.name, 0);
+
+/** Renames an included project (`/onepeek-projects`). False: no such included project, or the name fails the label rules. */
+export function renameChoice(box: Box, key: string, label: string, now: number): boolean {
+  const old = choiceOf(box, key);
+  const ok = checkLabel(label);
+  if (!old?.included || !ok) return false;
+  box.write(rel(box, key), { ...old, label: ok, label_set_at: now } satisfies Choice);
+  return true;
+}
+
+/** The ISO form of a label's change time, as the heartbeat carries it (`label_set_at`). */
+const setAtIso = (ms: number): string => new Date(ms).toISOString();
+
+/** Labels the person set or changed on this device that no answered heartbeat has carried yet (folder, label, change time). */
+export function pendingLabels(box: Box): { root: string; label: string; set_at: string }[] {
+  return allChoices(box).flatMap((c) => (c.included && c.label !== undefined && c.label_set_at !== undefined ? [{ root: c.path, label: c.label, set_at: setAtIso(c.label_set_at) }] : []));
+}
+
+/**
+ * After an answered heartbeat: a label it carried is no longer pending (unless changed again meanwhile), and each answered
+ * label is adopted where no newer change on this device waits. A choice changed since it was read (new `rev`) is left alone,
+ * so a No made at the same moment is never undone.
+ */
+export function labelsAnswered(box: Box, sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]): void {
+  const byRoot = (root: string): Choice | undefined => allChoices(box).find((c) => c.included && c.path === root);
+  const update = (old: Choice, next: Choice): void => {
+    const now = choiceOf(box, old.key);
+    if (now?.rev === old.rev && now.label === old.label && now.label_set_at === old.label_set_at) box.write(rel(box, old.key), next);
+  };
+  for (const s of sent) {
+    const c = byRoot(s.root);
+    if (c?.label_set_at !== undefined && setAtIso(c.label_set_at) === s.set_at) {
+      const { label_set_at: _sent, ...rest } = c;
+      update(c, rest);
+    }
+  }
+  for (const a of answered) {
+    const label = checkLabel(a.label);
+    const c = byRoot(a.root);
+    if (!label || !c || c.label_set_at !== undefined || c.label === label) continue;
+    update(c, { ...c, label });
+  }
 }

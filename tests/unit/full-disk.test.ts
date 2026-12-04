@@ -22,7 +22,7 @@ import { boundTo, readState, stopAll } from "../../src/state/store.js";
 import { boxOf, ready, saveReady } from "../helpers/draft.js";
 import { connectViaLoopback, makeEnv, type Env } from "../helpers/env.js";
 import { CAN_MAKE_DISK, makeDisk, type Disk } from "../helpers/full-disk.js";
-import { repoRoot } from "../helpers/paths.js";
+import { repoRoot, SYS_PATH } from "../helpers/paths.js";
 
 const say = (env: Env): { line: (s: string) => void } => ({ line: (s) => void env.lines.push(s) });
 const runFile = (p: Paths): string => join(p.root, "running");
@@ -32,7 +32,7 @@ const here = (p: Paths): string => readState(p.stateFile).global;
 const dist = (f: string): string => JSON.stringify(join(repoRoot(), "dist", f));
 const start = (code: string): { p: ReturnType<typeof spawn>; done: Promise<string> } => {
   const home = mkdtempSync(join(tmpdir(), "owl-run-home-"));
-  const p = spawn(process.execPath, ["--input-type=module", "-e", code], { env: { PATH: "/usr/bin:/bin", HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_ENTRYPOINT: "cli" }, stdio: ["ignore", "pipe", "pipe"] });
+  const p = spawn(process.execPath, ["--input-type=module", "-e", code], { env: { PATH: SYS_PATH, HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_ENTRYPOINT: "cli" }, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   for (const s of [p.stdout, p.stderr]) s?.on("data", (d) => void (out += d));
   return { p, done: new Promise((r) => p.once("close", (c, sig) => r(`${out}${sig ?? (c ? `exit ${c}` : "")}`))) };
@@ -42,7 +42,7 @@ const command = (paths: Paths, mode: string): string => `const { orderMode } = a
 const later = (p: Paths): string => {
   const home = mkdtempSync(join(tmpdir(), "owl-run-home-"));
   const code = `const { quiet } = await import(${dist("src/ask/token.js")}); process.stdout.write(quiet(${JSON.stringify(p)}) ? "quiet" : "runs");`;
-  return execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { PATH: "/usr/bin:/bin", HOME: home, CLAUDE_CONFIG_DIR: home } }).toString();
+  return execFileSync(process.execPath, ["--input-type=module", "-e", code], { env: { PATH: SYS_PATH, HOME: home, CLAUDE_CONFIG_DIR: home } }).toString();
 };
 
 interface World {

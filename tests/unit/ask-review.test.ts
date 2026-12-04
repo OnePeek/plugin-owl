@@ -18,6 +18,7 @@ import { ChoicesPage } from "../../src/project/page.js";
 import { projectQuestion, type BoxQuestion } from "../../src/project/question.js";
 import { askDir, Box, readState, writeBinding, type Binding, type Mode } from "../../src/state/store.js";
 import { writeState } from "../helpers/state.js";
+import { warm } from "../helpers/hourly.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const HOUR = 3_600_000;
@@ -50,7 +51,7 @@ function repo(path: string): string {
 }
 const ev = (name: string, cwd: string, sid = "chat-1", more: object = {}): Record<string, unknown> => ({ hook_event_name: name, session_id: sid, cwd, ...(name === "Stop" ? { stop_hook_active: false } : {}), ...more });
 const ctxOf = (o: ReturnType<typeof onAsk>): string | undefined => o?.hookSpecificOutput?.additionalContext ?? (o?.decision === "block" ? o.reason : undefined); // Stop blocks with `reason` (decision 621)
-const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now));
+const stop = (w: World, cwd: string, sid = "chat-1", now = T0, more: object = {}): string | undefined => (warm(w.paths, cwd, sid, now), ctxOf(onAsk(ev("Stop", cwd, sid, more), w.paths, true, now)));
 const tokenIn = (text: string | undefined): string => /token "([A-Za-z0-9_-]{32})"/.exec(text ?? "")?.[1] ?? "";
 const include = (w: World, cwd: string, yes = true): Project => {
   const p = projectOf(cwd)!;

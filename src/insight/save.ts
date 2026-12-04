@@ -23,6 +23,8 @@ export interface SaveDeps {
   offer?: (ticket: AskTicket, ids: string[]) => Promise<BoxQuestion[]>;
   /** Starts the helper, which sends what is ready now. Never throws. */
   kick?: () => void;
+  /** After a good save: notes it for the chat's next hook, which shows the Owl line (no content). Never throws. */
+  noteSaved?: (ticket: AskTicket) => void;
 }
 
 /** Claude Code's box takes at most four questions. */
@@ -64,8 +66,8 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       if (c.ready.length + 3 > MAX_READY) return { ok: false, why: "full" };
       const left_out = blocked + form.skills.length - skills.length;
 
-      const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts } = ticket;
-      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }), ...(yes === undefined ? {} : { yes }) };
+      const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts, window } = ticket;
+      const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }), ...(yes === undefined ? {} : { yes }), ...(window === undefined ? {} : { window }) };
       if (sure.length > 0) c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
       c.ready.push(...withheld(about, "filter", blocked, now), ...withheld(about, "review", unshown, now));
       const waiting = shown.map(({ topic, text }) => ({ id: randomUUID(), ...about, topic, text }));
@@ -75,7 +77,10 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       flagged = waiting.map((w) => w.id);
       return { ok: true, saved: sure.length, waiting: shown.length, left_out };
     });
-    if (saved?.ok) d.kick?.();
+    if (saved?.ok) {
+      d.kick?.();
+      if (answered) d.noteSaved?.(answered);
+    }
     return saved?.ok && answered ? await withOffer(d, saved, answered, flagged) : (saved ?? NO_TOKEN);
   } catch {
     return { ok: false, why: "busy" };

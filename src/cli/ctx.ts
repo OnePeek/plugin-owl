@@ -19,7 +19,8 @@ import type { FetchLike } from "../send/http.js";
 export interface Controls {
   server_state?: "active" | "paused";
   build_status?: string;
-  blocked?: "revoked" | "expired" | "reconnect" | "needs_reset" | "scope" | "bug";
+  /** `disconnected`: the server said the install was disconnected (from the web or another device's disconnect). */
+  blocked?: "revoked" | "disconnected" | "expired" | "reconnect" | "needs_reset" | "scope" | "bug";
   blocked_until?: number;
   next_attempt_at?: number;
   failures?: number;

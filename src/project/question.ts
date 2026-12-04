@@ -1,12 +1,14 @@
 // The project question (LLD 4a). SessionStart asks Claude to show Claude Code's own question box. Only the box counts:
 // before it is shown the hook sees Claude's own input (exact, with no answer in it), after it the person's real answer, and
 // both must be the same tool call. What Claude says is never read.
-import { choiceOf, firstYes, setChoice } from "./choices.js";
+import { allChoices, choiceOf, firstYes, renameChoice, setChoice } from "./choices.js";
 import { reposInside, type Project } from "./key.js";
 import { sessionDir } from "../ask/session.js";
 import { renameSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { saveOrder, type Box } from "../state/store.js";
+import { basename } from "node:path";
+import { checkLabel, defaultLabel, labelKept } from "./label.js";
 
 export interface BoxQuestion {
   question: string;
@@ -16,14 +18,21 @@ export interface BoxQuestion {
 }
 /** The one Owl question of a chat. A chat with a box about waiting items (ask/items.ts) has another kind here. */
 interface Pending {
-  kind: "project";
+  /** `name`: the follow-up box "Name for this project?" after "Yes, with another name"; part of the same question. */
+  kind: "project" | "name";
   ask: BoxQuestion;
   project: Project;
+  /** The default label shown in the question. */
+  label?: string;
 }
 
 export const HEADER = "OnePeek Owl";
 export const YES = "Yes";
+/** Includes the project and asks for another name (LLD 4c "Project label"). */
+export const YES_OTHER_NAME = "Yes, with another name";
 const NO = "No";
+/** Only the two exact Yes options count as a Yes; free text stays No. */
+export const isYes = (said: unknown): boolean => said === YES || said === YES_OTHER_NAME;
 const STALE_MS = 60 * 60_000;
 
 export const YES_NO = (yes: string, no: string): BoxQuestion["options"] => [
@@ -31,13 +40,20 @@ export const YES_NO = (yes: string, no: string): BoxQuestion["options"] => [
   { label: NO, description: no },
 ];
 
-export function projectQuestion(p: Project): BoxQuestion {
+/** The default label of a project: its folder's base name (decision 700), or `Project <n>`. */
+export const labelOf = (p: Project, included: number | (() => number) = 0): string => defaultLabel(basename(p.path).replace(/\.git$/, "") || p.name, included);
+
+export function projectQuestion(p: Project, label: string = labelOf(p)): BoxQuestion {
   const parent = p.kind === "folder" && reposInside(p.path).length > 0;
   const leak = parent ? " It has repositories inside; each can be left out. A fact about a left-out one can slip through without its name, so choose No if that matters." : "";
   return {
-    question: `Include logging work in ${p.name}?`,
+    question: `Include logging work in ${label}?`,
     header: HEADER,
-    options: YES_NO(`Owl asks Claude at most hourly what was done here and sends the answer to OnePeek.${leak}`, "Nothing about this project is asked or sent."),
+    options: [
+      { label: YES, description: `Owl asks Claude at most hourly what was done here and sends the answer to OnePeek, under the name ${label}.${leak}` },
+      { label: YES_OTHER_NAME, description: "The same, under a name you choose for this project." },
+      { label: NO, description: "Nothing about this project is asked or sent." },
+    ],
     multiSelect: false,
   };
 }
@@ -56,10 +72,11 @@ export interface Note {
 }
 
 /** The SessionStart note: at most once per project for the whole computer, and one question a chat. */
-export function startNote(box: Box, sessionId: string, p: Project | undefined, now: number): Note | undefined {
+export function startNote(box: Box, sessionId: string, p: Project | undefined, now: number, included: number | (() => number) = () => allChoices(box).filter((c) => c.included).length): Note | undefined {
   if (!p || choiceOf(box, p.key)) return undefined;
   const asked = `asked/${box.name(p.key)}`;
-  const q: Pending = { kind: "project", project: p, ask: projectQuestion(p) };
+  const label = labelOf(p, included);
+  const q: Pending = { kind: "project", project: p, ask: projectQuestion(p, label), label };
   const sq = `${sessionDir(box, sessionId)}/question`;
   if (box.read(sq)) return undefined;
   if (box.create(asked, { at: now })) return openQuestion(box, sessionId, q) ? { context: NOTE(q.ask) } : undefined;
@@ -107,34 +124,92 @@ export const callId = (ev: Record<string, unknown>): string => (typeof ev["tool_
 export function boxShown(box: Box, sessionId: string, ev: Record<string, unknown>): void {
   const dir = sessionDir(box, sessionId);
   const q = box.read<Pending>(`${dir}/question`);
-  if (q?.kind !== "project" || !sameBox(ev["tool_input"], q.ask)) return;
+  if ((q?.kind !== "project" && q?.kind !== "name") || !sameBox(ev["tool_input"], q.ask)) return;
   box.create(`${dir}/shown`, { call: prefilled(ev["tool_input"]) ? "" : callId(ev) });
 }
 
-/** PostToolUse: the person's real answer. Used once. Only the exact word Yes is a yes; any other answer is a no. */
-export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): void {
-  const dir = sessionDir(box, sessionId);
-  const q = box.read<Pending>(`${dir}/question`);
+export const NAME_QUESTION = "Name for this project?";
+
+/**
+ * The follow-up box (LLD 4c "Project label"; decision 721): Claude Code's box needs 2 to 4 options, so it offers the
+ * folder name and the neutral `Project <n>`, plus the box's own free-text field. Undefined when the two are the same
+ * name (the folder name failed the rules): then there is nothing to choose between, and the line points to the rename.
+ */
+export function nameQuestion(label: string, neutral: string): BoxQuestion | undefined {
+  if (label === neutral) return undefined;
+  return {
+    question: NAME_QUESTION,
+    header: HEADER,
+    options: [
+      { label, description: "The project folder's name." },
+      { label: neutral, description: "A name that does not show the folder's name." },
+    ],
+    multiSelect: false,
+  };
+}
+
+const NAME_NOTE = (ask: BoxQuestion): string =>
+  `OnePeek Owl needs one more answer from the person, for the same question. Call AskUserQuestion exactly once with exactly this input: ${JSON.stringify({ questions: [ask] })} Do not answer it yourself, do not change the words, and do not ask again if it is dismissed. Then carry on with what the person asked.`;
+
+/** `Project <n>`, n = the person's included projects other than this one + 1. */
+const neutralOf = (box: Box, key: string): string => `Project ${allChoices(box).filter((c) => c.included && c.key !== key).length + 1}`;
+
+/** Takes the shown note once. False: no box was shown for this call, or it was used already. */
+function takeShown(box: Box, dir: string, ev: Record<string, unknown>): boolean {
   const shown = box.read<{ call: string }>(`${dir}/shown`)?.call;
-  if (q?.kind !== "project" || !shown || shown !== callId(ev) || !sameBox(ev["tool_input"], q.ask)) return;
-  const answers = answersOf(ev);
-  if (!answers) return;
+  if (!shown || shown !== callId(ev)) return false;
   const used = box.path(`${dir}/shown.${randomBytes(4).toString("hex")}.tmp`);
   try {
     renameSync(box.path(`${dir}/shown`), used);
     rmSync(used, { force: true });
+    return true;
   } catch {
-    return; // used already
+    return false; // used already
   }
+}
+
+/**
+ * PostToolUse: the person's real answer. Used once. Only the exact Yes options are a yes; any other answer is a no.
+ * "Yes, with another name" includes the project under its default label and returns the note that opens the name box;
+ * the answer in the name box returns at most one line.
+ */
+export function boxAnswered(box: Box, sessionId: string, ev: Record<string, unknown>, now: number): Note | undefined {
+  const dir = sessionDir(box, sessionId);
+  const q = box.read<Pending>(`${dir}/question`);
+  if ((q?.kind !== "project" && q?.kind !== "name") || !box.read(`${dir}/shown`) || !sameBox(ev["tool_input"], q.ask)) return undefined;
+  const answers = answersOf(ev);
+  if (!answers || !takeShown(box, dir, ev)) return undefined;
   const keys = Object.keys(answers);
   const said = keys.length === 1 && keys[0] === q.ask.question ? answers[q.ask.question] : undefined;
   const { project } = q;
-  if (said === YES) return void firstYes(box, project, now); // a choice on the page meanwhile stays
+  const label = q.label ?? labelOf(project);
+  if (q.kind === "name") return named(box, project, label, said, now);
+  if (isYes(said)) {
+    const made = firstYes(box, project, now, label); // a choice on the page meanwhile stays
+    if (!made || said !== YES_OTHER_NAME) return undefined;
+    const ask = nameQuestion(label, neutralOf(box, project.key));
+    if (!ask) return { line: LINE_OTHER_NAME(label) };
+    box.write(`${dir}/question`, { kind: "name", ask, project, label } satisfies Pending);
+    return { context: NAME_NOTE(ask) };
+  }
   const old = choiceOf(box, project.key);
-  if (old && !old.included) return;
+  if (old && !old.included) return undefined;
   setChoice(box, project, false, now, said === NO || old?.answered === true);
   if (old) deleteLater(box, old.ref);
+  return undefined;
 }
+
+/** The answer in the name box: one of its options or a typed name. A name that fails the rules keeps the default. */
+function named(box: Box, project: Project, label: string, said: unknown, now: number): Note | undefined {
+  if (typeof said !== "string") return undefined; // nothing chosen: the default stays
+  const name = checkLabel(said);
+  if (!name) return { line: labelKept(label) };
+  if (name === label) return undefined;
+  return renameChoice(box, project.key, name, now) ? undefined : { line: labelKept(label) };
+}
+
+/** When the name box cannot be offered (see nameQuestion): the project stays under its default label. */
+export const LINE_OTHER_NAME = (label: string): string => `OnePeek Owl: this project is included as ${label}. To give it another name, run /onepeek-projects.`;
 
 /** As the choices page does, and without the file lock: what waits of this project goes before anything is sent. */
 function deleteLater(box: Box, ref: string): void {

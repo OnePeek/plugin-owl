@@ -24,7 +24,7 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "node scripts/lint.mjs",
-    "test": "node scripts/build.mjs --quiet && node scripts/test-env.mjs --test-concurrency=1 --test-force-exit --test-timeout=120000 \"dist/tests/unit/*.test.js\" \"dist/tests/privacy/*.test.js\" \"dist/tests/injection/*.test.js\" \"dist/tests/latency/*.test.js\"",
+    "test": "node scripts/build.mjs --quiet && node scripts/test-env.mjs --test-concurrency=1 --test-force-exit --test-timeout=120000 \"dist/tests/unit/**/*.test.js\" \"dist/tests/privacy/*.test.js\" \"dist/tests/injection/*.test.js\" \"dist/tests/latency/*.test.js\" \"dist/tests/faults/*.test.js\"",
     "test:privacy": "node scripts/build.mjs --quiet && node scripts/test-env.mjs --test-force-exit --test-timeout=120000 \"dist/tests/privacy/*.test.js\" \"dist/tests/injection/*.test.js\"",
     "check:version": "node scripts/check-version.mjs --target origin/dev",
     "check": "npm run typecheck && npm run lint && npm test",

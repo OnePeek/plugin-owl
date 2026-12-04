@@ -3,7 +3,8 @@
 // in its address works for one page view's answer, once.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { projectOf, reposInside, type Project } from "./key.js";
-import { allChoices, choiceOf, endYes, setChoice, yesMayStand } from "./choices.js";
+import { allChoices, choiceOf, endYes, renameChoice, setChoice, shownLabel, yesMayStand } from "./choices.js";
+import { checkLabel } from "./label.js";
 import { Box, stopAll, type Binding } from "../state/store.js";
 import { plainName } from "./key.js";
 import type { Paths } from "../paths.js";
@@ -14,6 +15,9 @@ const same = (a: string, b: string): boolean => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 const doc = (body: string): string => `<!doctype html><meta charset="utf-8"><meta name="referrer" content="same-origin"><title>OnePeek Owl projects</title><main><h1>Projects</h1>${body}</main>`;
+
+/** A typed project name that fails the label rules (LLD 4c): the old name stays. */
+export const BAD_NAME = "A name was not changed: a name has 1 to 60 characters, no control characters, no / or \\, and is not only dots.";
 
 /** The page after the answer. */
 export const done = (text: string): string => doc(`<p>${esc(text)}</p>`);
@@ -47,7 +51,9 @@ export class ChoicesPage {
     if (req.method === "GET") {
       const now = this.rows.map((r) => choiceOf(box, r.key));
       const view = this.views.push(now.map((c) => c?.rev)) - 1;
-      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${now[i]?.included ? " checked" : ""}> ${esc(plainName(r.name))}</label><br><small>${esc(r.path)}</small></p>`;
+      // an included project can be renamed here (LLD 4c "Project label"); the new name goes in the next heartbeat
+      const name = (c: (typeof now)[number], i: number): string => (c?.included ? `<br><label>Name <input type="text" name="n${i}" maxlength="60" value="${esc(shownLabel(c))}"></label>` : "");
+      const row = (r: Project, i: number): string => `<p><label><input type="checkbox" name="p${i}"${now[i]?.included ? " checked" : ""}> ${esc(plainName(r.name))}</label>${name(now[i], i)}<br><small>${esc(r.path)}</small></p>`;
       return { status: 200, html: doc(`<p>Owl asks and sends only in the projects ticked here.</p><form method="post"><input type="hidden" name="view" value="${view}">${this.rows.map(row).join("")}<button>Save</button></form>`), done: false };
     }
     if (req.method !== "POST") return gone(405);
@@ -55,7 +61,21 @@ export class ChoicesPage {
     const form = new URLSearchParams(req.body ?? "");
     const view = this.views[Number(form.get("view") ?? NaN)];
     let failed: unknown;
+    let badName = false;
     this.rows.forEach((r, i) => {
+      const typed = form.get(`n${i}`);
+      if (typed !== null) {
+        const c = choiceOf(box, r.key);
+        const label = checkLabel(typed);
+        if (!label) badName = true; // the name stays as it was
+        else if (c?.included && view?.[i] === c.rev && label !== shownLabel(c)) {
+          try {
+            renameChoice(box, r.key, label, this.now());
+          } catch (e) {
+            failed = e;
+          }
+        }
+      }
       const want = form.get(`p${i}`) === "on";
       const was = choiceOf(box, r.key);
       if (want && (!view || view[i] !== was?.rev)) return; // chosen since this tab was opened: a No stays
@@ -69,6 +89,6 @@ export class ChoicesPage {
       }
     });
     if (failed) throw failed;
-    return { status: 200, html: done("Saved. You can close this page."), done: true };
+    return { status: 200, html: done(badName ? `Saved. ${BAD_NAME}` : "Saved. You can close this page."), done: true };
   }
 }

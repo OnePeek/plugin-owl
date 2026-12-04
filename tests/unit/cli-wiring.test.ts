@@ -116,6 +116,31 @@ test("another account connects: the first one's work, choices and questions go",
   assert.equal(existsSync(join(env.ctx.paths.root, "ask", "choices")), false);
 });
 
+test("account switch: the job ledger and the daily and past items waiting for review go; the same account keeps them", async () => {
+  const seed = (root: string): void => {
+    for (const d of ["jobs", "review-waiting"]) {
+      mkdirSync(join(root, d), { recursive: true });
+      writeFileSync(join(root, d, `${"a".repeat(64)}.json`), JSON.stringify({ kind: "daily", state: "due" }));
+    }
+  };
+  const left = (root: string): boolean[] => ["jobs", "review-waiting"].map((d) => existsSync(join(root, d)));
+  const env = await waiting();
+  const { root } = env.ctx.paths;
+  seed(root);
+  const port = await freePort();
+  // without --reset the second connect refuses ("already connected"): that is why a plain second connect returns false
+  assert.equal((await connect(env.ctx, say(env), { port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open })).ok, false);
+  assert.deepEqual(left(root), [true, true]);
+  const same = await freePort();
+  assert.ok((await connect(env.ctx, say(env), { reset: true, port: same, timeoutMs: 8000, openUrl: fakeBrowser(same, (st) => `code=CODE&state=${st}`).open })).ok);
+  assert.deepEqual(left(root), [true, true], "the same account keeps its jobs");
+  env.server.accountEmail = "other@example.test";
+  env.server.accountRef = "acct-2";
+  const other = await freePort();
+  assert.ok((await connect(env.ctx, say(env), { reset: true, port: other, timeoutMs: 8000, openUrl: fakeBrowser(other, (st) => `code=CODE&state=${st}`).open })).ok);
+  assert.deepEqual(left(root), [false, false]);
+});
+
 test("the same account connects again: no old draft, no question under the old install, the choices stay", async () => {
   const env = await waiting();
   env.server.registerVersion = undefined; // an older server
