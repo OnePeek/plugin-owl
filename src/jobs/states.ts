@@ -26,6 +26,9 @@ const NEXT: Record<JobState, readonly JobState[]> = {
   dropped: [],
 };
 
+export const JOB_WAITS = ["no_git_email"] as const;
+export type JobWait = (typeof JOB_WAITS)[number];
+
 export const canMove = (from: JobState, to: JobState): boolean => NEXT[from].includes(to);
 
 /** What one job reports (RecordV4 outcome). Content exists only for `insights`. */
@@ -48,6 +51,11 @@ export interface Job {
   next_try: string;
   /** A short, content-free cause: a run ending (`timeout`, `crash`, `unparsed`) or a server reason code. */
   last_error?: string;
+  /**
+   * A due daily or past job that may not run yet (LLD 4d): `no_git_email` while the project has no git user.email. It is
+   * never ended for it and starts no run; each pass looks again, and the mark goes once the job runs.
+   */
+  wait?: JobWait;
   /** Set once the job is written; `gave_up` carries its GaveUpReason. */
   outcome?: Report["outcome"];
   reason?: GaveUpReason;
@@ -68,6 +76,7 @@ export function isJob(v: unknown): v is Job {
     typeof j.window?.from === "string" && typeof j.window?.to === "string" &&
     JOB_STATES.includes(j.state as JobState) &&
     Number.isInteger(j.attempts) &&
-    typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string"
+    typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string" &&
+    (j.wait === undefined || JOB_WAITS.includes(j.wait))
   );
 }

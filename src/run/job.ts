@@ -27,6 +27,7 @@ export type JobRun = RunResult | { kind: "empty" };
 export async function runJob(job: Pick<Job, "kind" | "project_ref" | "window">, projectRoot: string, p: RunPorts): Promise<JobRun> {
   const { from, to } = job.window;
   const commits = await ownCommits(p.git, projectRoot, from, to);
+  if (!Array.isArray(commits)) return { kind: "wait", reason: "no_git_email" }; // never filled from other authors, never empty
   const reported = job.kind === "daily" ? p.reported(projectRoot, from, to) : [];
   const input = buildInput(p.template, { window: job.window, commits, reported });
   if (input === undefined) return { kind: "empty" };

@@ -2,6 +2,7 @@
 // read-only command: own commits (by user.email), date, title and files-changed count, last 200, never a diff, a body or
 // another ref. The other read is the local `remote get-url origin` for the project ref (decision 679); it never leaves the
 // laptop. Every command is an argument list, never a shell line. A folder that is gone or not git gives an empty list.
+// A project with no git user.email gives "no email" (LLD 4d), never an empty list: its job waits, it never ends empty.
 import { execFile } from "node:child_process";
 import { pickEnv } from "../state/env.js";
 
@@ -34,6 +35,8 @@ export function logArgs(project: string, email: string, since: string, until: st
 
 export const emailArgs = (project: string): string[] => ["-C", project, "config", "--get", "user.email"];
 export const originArgs = (project: string): string[] => ["-C", project, "remote", "get-url", "origin"];
+/** Read only when no email is set: is this folder a git work tree at all (a gone folder fails it too)? */
+export const repoArgs = (project: string): string[] => ["-C", project, "rev-parse", "--is-inside-work-tree"];
 
 const SHORTSTAT = /^\s*(\d+) files? changed/;
 
@@ -53,10 +56,19 @@ export function parseLog(out: string): GitCommit[] {
   return list.slice(0, MAX_COMMITS);
 }
 
-/** The person's own commits in [since, until). No email set: an empty list (never another author's work). */
-export async function ownCommits(git: GitExec, project: string, since: string, until: string): Promise<GitCommit[]> {
+/** The project has no usable git user.email: whose commits are whose is unknown, so nothing is read (LLD 4d). */
+export interface NoEmail {
+  kind: "no_email";
+}
+
+/**
+ * The person's own commits in [since, until). No email set (or not one address): `no_email`, never another author's work
+ * and never an empty list. Only a real git work tree waits: a folder that is not git (or is gone) ends empty as before,
+ * checked with one `rev-parse --is-inside-work-tree` read, made only when no email is set.
+ */
+export async function ownCommits(git: GitExec, project: string, since: string, until: string): Promise<GitCommit[] | NoEmail> {
   const email = (await git(emailArgs(project)))?.trim();
-  if (!email || /[\r\n]/.test(email)) return [];
+  if (!email || /[\r\n]/.test(email)) return (await git(repoArgs(project)))?.trim() === "true" ? { kind: "no_email" } : [];
   const out = await git(logArgs(project, email, since, until));
   return out === undefined ? [] : parseLog(out);
 }
