@@ -10,7 +10,8 @@ import { withLock } from "./lock.js";
 import { drain } from "./engine.js";
 import { resumeDisconnect } from "./commands.js";
 import { toolAdapter } from "../hook/enqueue.js";
-import { openHelper, productionWiring } from "../helper/ctx.js";
+import { openHelper, productionWiring, type HelperWiring } from "../helper/ctx.js";
+import type { Ctx } from "./ctx.js";
 import { DEFAULT_TOOL } from "../adapters/types.js";
 
 async function main(): Promise<void> {
@@ -33,10 +34,17 @@ async function main(): Promise<void> {
     return ctx;
   }, 120_000);
   if (!r.ok || !r.value || process.argv.includes("--wipe-only")) return;
-  // the helper's pass first (heartbeat, coverage, due daily and past runs, their sends; LLD 4c), then the hourly sends and retries
-  const wiring = adapter.id === DEFAULT_TOOL ? productionWiring(r.value) : undefined;
-  if (wiring) await openHelper(r.value, wiring).pass({ sessionStart: process.argv.includes("--session-start") }).catch(() => undefined);
-  await drain(r.value);
+  await drainWithHelper(r.value, { helper: adapter.id === DEFAULT_TOOL, sessionStart: process.argv.includes("--session-start") });
+}
+
+/**
+ * The helper's pass first (heartbeat, coverage, due daily and past runs, their sends; LLD 4c), then the hourly sends and
+ * retries. Only Claude Code has the helper; a pass that fails never stops the hourly sends.
+ */
+export async function drainWithHelper(ctx: Ctx, o: { helper: boolean; sessionStart: boolean }, wiring: (ctx: Ctx) => HelperWiring | undefined = productionWiring, sleep?: (ms: number) => Promise<void>): Promise<void> {
+  const w = o.helper ? wiring(ctx) : undefined;
+  if (w) await openHelper(ctx, w).pass({ sessionStart: o.sessionStart }).catch(() => undefined);
+  await drain(ctx, sleep);
 }
 
 if (isMain(import.meta.url)) {

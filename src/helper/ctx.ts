@@ -79,7 +79,7 @@ export class CtxLocal implements Local {
     const box = this.box();
     if (!box || isOff(this.ctx.paths) || this.paused()) return undefined;
     const { state } = loadState(this.ctx.paths.stateFile);
-    const now = Date.now();
+    const now = this.ctx.now(); // the device clock, as the hooks' claims
     const next = box
       .readAll<Choice>("choices")
       .all.filter((c) => c.included && c.answered && !stopsFolder(state, c.path))
@@ -125,7 +125,7 @@ export function helperDeps(ctx: Ctx, w: HelperWiring): HelperDeps {
   const git = w.git ?? realGit;
   const local = new CtxLocal(ctx);
   const outbox = new SpoolOutbox({ ctx, refs: () => projectRefs(local, git), listFile: join(ctx.paths.helperDir, "outbox.json") });
-  return { paths: ctx.paths, local, server: new HttpServer(ctx), outbox, git, run: w.run, ...(w.waiting ? { waiting: w.waiting } : {}) };
+  return { paths: ctx.paths, local, server: new HttpServer(ctx), outbox, git, run: w.run, localNow: () => ctx.now(), ...(w.waiting ? { waiting: w.waiting } : {}) };
 }
 
 export const openHelper = (ctx: Ctx, w: HelperWiring): Helper => new Helper(helperDeps(ctx, w));
