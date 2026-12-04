@@ -48,8 +48,8 @@ export async function saveInsight(d, args) {
             if (c.ready.length + 3 > MAX_READY)
                 return { ok: false, why: "full" };
             const left_out = blocked + form.skills.length - skills.length;
-            const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts } = ticket;
-            const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }), ...(yes === undefined ? {} : { yes }) };
+            const { projectId, sessionId, source, periodStart, periodEnd, sessionRef, consentVersion, facts, window } = ticket;
+            const about = { projectId, sessionId, source, periodStart, periodEnd, installId: owner.installId, accountId: owner.accountId, createdAt: now, ...(sessionRef === undefined ? {} : { sessionRef }), ...(consentVersion === undefined ? {} : { consentVersion }), ...(yes === undefined ? {} : { yes }), ...(window === undefined ? {} : { window }) };
             if (sure.length > 0)
                 c.ready.push({ id: randomUUID(), ...about, items: sure.map(({ topic, text }) => ({ topic, text, asked: false })), skills, commitIds: form.commit_ids, ...(facts === undefined ? {} : { facts }) });
             c.ready.push(...withheld(about, "filter", blocked, now), ...withheld(about, "review", unshown, now));
@@ -60,8 +60,11 @@ export async function saveInsight(d, args) {
             flagged = waiting.map((w) => w.id);
             return { ok: true, saved: sure.length, waiting: shown.length, left_out };
         });
-        if (saved?.ok)
+        if (saved?.ok) {
             d.kick?.();
+            if (answered)
+                d.noteSaved?.(answered);
+        }
         return saved?.ok && answered ? await withOffer(d, saved, answered, flagged) : (saved ?? NO_TOKEN);
     }
     catch {

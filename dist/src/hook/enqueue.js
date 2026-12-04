@@ -17,7 +17,7 @@ import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
 import { readJson, readState, savedState, takeConnected } from "../state/store.js";
-import { reportDue } from "../status/report.js";
+import { HeartbeatTimer } from "../helper/heartbeat.js";
 const CLOSING = new Set(["start", "compact", "end"]);
 const BOX_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
 /** A person sits at this chat: the same signs as for opening the browser, without the need for a desktop. */
@@ -61,10 +61,10 @@ function connectOnce(home, adapter, cliJs, canOpen) {
     return true;
 }
 /**
- * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the status
- * changed or is 15 minutes old. Local files only; never fails the hook.
+ * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the
+ * heartbeat is due (Claude Code only). Local files only; never fails the hook.
  */
-function helperDue(home, retry) {
+function helperDue(home, retry, heartbeat = true) {
     if (!existsSync(home.vaultFile))
         return false;
     try {
@@ -72,7 +72,7 @@ function helperDue(home, retry) {
         const now = Date.now();
         if (retry && (c.failures ?? 0) > 0 && !c.blocked && (c.next_attempt_at ?? 0) <= now)
             return true;
-        return reportDue(home, c, now);
+        return heartbeat && !c.blocked && !existsSync(home.removingFile) && !existsSync(home.disconnectedFile) && HeartbeatTimer.in(home.helperDir).due(now, false); // the helper's heartbeat, every 15 minutes while hooks fire
     }
     catch {
         return false;
@@ -108,7 +108,7 @@ export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new 
         return undefined;
     if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
         const said = adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome) ? onAsk(ev, home, canAsk) : undefined;
-        if (said?.helper || helperDue(home, false))
+        if (said?.helper || helperDue(home, false, adapter.id === DEFAULT_TOOL))
             detach(helperJs, adapter, DRAIN_ENV);
         const { helper: _, ...out } = said ?? {};
         return Object.keys(out).length > 0 ? JSON.stringify(out) : undefined;
@@ -117,13 +117,18 @@ export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new 
     if (!hook)
         return undefined;
     const { event: name, cwd } = hook;
+    // F15: a disconnect that could not reach the server finishes at the next start; the hook itself touches no key store
+    if (name === "start" && existsSync(home.removingFile)) {
+        detach(helperJs, adapter, DRAIN_ENV, ["--finish-disconnect"]);
+        return undefined;
+    }
     const { global } = (existsSync(home.vaultFile) ? readState : savedState)(home.stateFile); // before sign-in there is nothing that could run
     if (isOff(home) || global !== "on" || placesOf(cwd).some((p) => folderOff(home.stateFile, p))) {
         if (adapter.id === DEFAULT_TOOL && existsSync(home.vaultFile))
             onAsk(ev, home, false); // off or paused, everywhere or here: only notes that keep this chat silent
         if (CLOSING.has(name) && hasOldFiles(home))
             detach(helperJs, adapter, DRAIN_ENV, ["--wipe-only"]); // records and sends nothing
-        else if (!disconnected(home, adapter, toolHome) && helperDue(home, false))
+        else if (!disconnected(home, adapter, toolHome) && helperDue(home, false, adapter.id === DEFAULT_TOOL))
             detach(helperJs, adapter, DRAIN_ENV); // signs nothing: only says "paused"
         return undefined;
     }
@@ -131,8 +136,8 @@ export function handle(raw, home = defaultPaths(), helperJs = fileURLToPath(new 
         return undefined;
     const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
     // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
-    if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true)))
-        detach(helperJs, adapter, DRAIN_ENV);
+    if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true, adapter.id === DEFAULT_TOOL)))
+        detach(helperJs, adapter, DRAIN_ENV, name === "start" ? ["--session-start"] : []);
     const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
     // after Connect, the next message shows the one line (decision 621)
     const line = name === "prompt" && existsSync(home.vaultFile) ? takeConnected(home.root) : undefined;

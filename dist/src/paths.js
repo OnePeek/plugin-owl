@@ -20,6 +20,8 @@ export function pathsFor(root, sharedOffFile = join(root, "off")) {
         disconnectedFile: join(root, "disconnected"),
         removingFile: join(root, "removing"),
         sharedOffFile,
+        jobsDir: join(root, "jobs"),
+        helperDir: join(root, "helper"),
     };
 }
 /**

@@ -62,6 +62,25 @@ export function chatRef(box, sessionId) {
     box.create(rel, randomUUID());
     return box.read(rel) ?? randomUUID();
 }
+/** The chat's noted times, `turn`: a finished turn (Stop). None when nothing was noted. */
+function times(box, sessionId) {
+    try {
+        return readFileSync(box.path(`${sessionDir(box, sessionId)}/times`), "utf8")
+            .split("\n")
+            .map((l) => ({ turn: l.startsWith("t "), ms: Number(l.slice(2)) }))
+            .filter((x) => x.ms > 0);
+    }
+    catch {
+        return [];
+    }
+}
+/** The first event this chat noted in an included project. */
+export function chatStart(box, sessionId) {
+    const all = times(box, sessionId);
+    return all.length > 0 ? Math.min(...all.map((x) => x.ms)) : undefined;
+}
+/** The times of the chat's finished turns. */
+export const turnsOf = (box, sessionId) => times(box, sessionId).filter((x) => x.turn).map((x) => x.ms);
 export function facts(box, sessionId, from, to) {
     const dir = sessionDir(box, sessionId);
     let lines;

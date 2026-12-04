@@ -9,3 +9,24 @@ export function buildInfo() {
         return DEFAULT;
     }
 }
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+/**
+ * Owl v3 helper limits (LLD section 4c; decision 688), in one place. Times are milliseconds. The server enforces the same
+ * caps on stored reports (HeartbeatResponse.jobs_today); these are the device's own.
+ */
+export const HELPER = {
+    /** Background runs started per machine per server day, by kind (R6). */
+    runsPerDay: { daily: 5, past: 1 },
+    /** Waits after a failed run: first run + 3 retries (1 h, 6 h, next server day), then gave_up attempts_exhausted. */
+    retryAfterMs: [HOUR, 6 * HOUR],
+    maxRuns: 4,
+    /** A helper lock untouched this long, or whose pid is dead, is stale (F7). */
+    lockStaleMs: 30 * MINUTE,
+    /** Heartbeats while hooks fire. */
+    heartbeatEveryMs: 15 * MINUTE,
+    /** Background run input cap (bytes, UTF-8). */
+    inputCapBytes: 20 * 1024,
+    /** Ended jobs and review-waiting items are kept this long. */
+    keepMs: 7 * 24 * HOUR,
+};

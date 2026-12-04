@@ -2,6 +2,8 @@ import { buildInfo } from "../config.js";
 import { TOOL } from "./tool.js";
 export const MAX_LINE = 256 * 1024;
 const VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+/** A bare handler is the save tool alone. */
+const toolsOf = (t) => (typeof t === "function" ? [{ def: TOOL, call: t }] : t);
 class RpcError extends Error {
     code;
     constructor(code, message) {
@@ -12,7 +14,8 @@ class RpcError extends Error {
 const object = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isId = (v) => (typeof v === "string" && v.length <= 200) || Number.isSafeInteger(v);
 /** Reads until the input ends. One message at a time, so a flood waits in the pipe and not in memory. */
-export async function serve(input, output, call) {
+export async function serve(input, output, tools) {
+    const call = toolsOf(tools);
     const send = async (m) => {
         if (!m || output.destroyed)
             return;
@@ -75,7 +78,7 @@ async function answer(line, call) {
         return { id, error: e instanceof RpcError ? { code: e.code, message: e.message } : { code: -32603, message: "Internal error" } };
     }
 }
-async function handle(method, params, call) {
+async function handle(method, params, tools) {
     if (method === "initialize") {
         const want = object(params) ? params["protocolVersion"] : undefined;
         return { protocolVersion: VERSIONS.find((v) => v === want) ?? VERSIONS[0], capabilities: { tools: {} }, serverInfo: { name: "onepeek-owl", version: buildInfo().pluginVersion } };
@@ -83,14 +86,15 @@ async function handle(method, params, call) {
     if (method === "ping")
         return {};
     if (method === "tools/list")
-        return { tools: [TOOL] };
+        return { tools: tools.map((t) => t.def) };
     if (method !== "tools/call")
         throw new RpcError(-32601, "Method not found");
-    if (!object(params) || params["name"] !== TOOL.name || !object(params["arguments"]))
+    const tool = object(params) ? tools.find((t) => t.def.name === params["name"]) : undefined;
+    if (!object(params) || !tool || !object(params["arguments"]))
         throw new RpcError(-32602, "Invalid params");
     let r;
     try {
-        r = await call(params["arguments"]);
+        r = await tool.call(params["arguments"]);
     }
     catch {
         r = { text: "Nothing was saved: Owl cannot take an answer right now. Do not try again.", isError: true };

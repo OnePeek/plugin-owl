@@ -8,7 +8,10 @@ export const PATHS = {
     installs: "/api/v1/connectors/ai-plugin/installs",
     records: "/api/v1/connectors/ai-plugin/records",
     rotate: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/rotate`,
-    status: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/status`,
+    /** Schema 4: replaces `status` (LLD section 4c "Heartbeat"). */
+    heartbeat: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/heartbeat`,
+    /** DPoP-signed, empty body; 204, also when repeated. */
+    disconnect: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/disconnect`,
     root: (date) => `/api/v1/connectors/ai-plugin/roots/${date}`,
     proof: (hash) => `/api/v1/connectors/ai-plugin/receipts/${hash}/proof`,
 };

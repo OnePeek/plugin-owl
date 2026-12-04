@@ -8,7 +8,8 @@ const runs = (h, cmd) => {
     return o["command"] === cmd.sh || o["command"] === cmd.ps || o["bash"] === cmd.sh || o["powershell"] === cmd.ps;
 };
 /**
- * `{hooks: {<Event>: [{hooks: [{type: "command", command, timeout}]}]}}`: one matcher group per event (Codex). A group
+ * `{hooks: {<Event>: [{matcher?, hooks: [{type: "command", command, timeout}]}]}}`: matcher groups per event (Codex, Claude
+ * Code). A number is one group without a matcher; a function is read only when entries are added. A group
  * left with no handler is dropped; an event left with no group is dropped.
  */
 export function matcherGroups(events) {
@@ -36,8 +37,10 @@ export function matcherGroups(events) {
         add(doc, cmd) {
             const out = remove(doc, cmd);
             const hooks = obj(out["hooks"]);
-            for (const [ev, timeout] of Object.entries(events))
-                hooks[ev] = [...arr(hooks[ev]), { hooks: [{ type: "command", command: cmd.sh, timeout }] }];
+            for (const [ev, spec] of Object.entries(typeof events === "function" ? events() : events)) {
+                const groups = typeof spec === "number" ? [{ timeouts: [spec] }] : spec;
+                hooks[ev] = [...arr(hooks[ev]), ...groups.map((g) => ({ ...(g.matcher === undefined ? {} : { matcher: g.matcher }), hooks: g.timeouts.map((timeout) => ({ type: "command", command: cmd.sh, timeout })) }))];
+            }
             return { ...out, hooks };
         },
         empty: (doc) => Object.values(obj(doc["hooks"])).every((v) => arr(v).length === 0) && Object.keys(doc).every((k) => k === "hooks"),

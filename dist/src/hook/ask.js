@@ -1,19 +1,23 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
 import { itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items.js";
-import { reportDue } from "../ask/claim.js";
 import { askNow } from "../ask/stop.js";
+import { internalRun, quickSkip } from "../ask/hourly.js";
+import { takeSaved } from "../ask/line.js";
+import { reviewAtPrompt } from "../ask/review.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
 import { choiceOf, folderOff, projectAllowed, setChoice, endYes, yesMayStand } from "../project/choices.js";
 import { placesOf, projectOf, treeOf } from "../project/key.js";
-import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, YES } from "../project/question.js";
+import { answersOf, boxAnswered, boxShown, callId, HEADER, inputQuestions, sameQuestion, startNote, isYes } from "../project/question.js";
 import { envOff, flagOff } from "../state/off.js";
 import { Box, dropOpen, endIfDisconnected, saveOrder, stopAll, wipeAsk } from "../state/store.js";
 const CHANGED = "This is not the box OnePeek Owl offered. Call AskUserQuestion with exactly the input from the save_insight reply and no answers in it, or leave it.";
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const str = (v) => (typeof v === "string" ? v : "");
 export function onAsk(ev, paths, canAsk, now = Date.now()) {
+    if (internalRun())
+        return undefined; // Owl's own background run (F6): not even a note
     const box = Box.open(paths);
     const sid = str(ev["session_id"]);
     if (!ID.test(sid))
@@ -50,7 +54,7 @@ function owlNo(ev) {
     for (const q of inputQuestions(ev["tool_input"])) {
         const { header, question } = (q ?? {});
         const said = answers[str(question)];
-        if (header !== HEADER || typeof said !== "string" || said === YES)
+        if (header !== HEADER || typeof said !== "string" || isYes(said))
             continue;
         for (const k of ["project", "item"])
             if (str(question).startsWith(starts[k]))
@@ -77,7 +81,7 @@ function lostWhileQuiet(box, sid, ev, what) {
 /** A No in a box that does not count: the project this chat was asked about, unless it is off by a choice already. */
 function unheard(box, sid) {
     const q = box.read(`${sessionDir(box, sid)}/question`);
-    if (q?.kind !== "project")
+    if (q?.kind !== "project" && q?.kind !== "name")
         return told("project", UNKNOWN_YES);
     if (choiceOf(box, q.project.key)?.included === false)
         return undefined;
@@ -93,7 +97,7 @@ function noOverYes(box, sid, ev) {
         return undefined;
     const shown = box.read(`${dir}/shown`)?.call ?? callId(ev);
     const said = Object.keys(answers).length === 1 ? answers[q.ask.question] : undefined;
-    if (shown !== callId(ev) || said === YES || !yesMayStand(box, q.project.key))
+    if (shown !== callId(ev) || isYes(said) || !yesMayStand(box, q.project.key))
         return undefined;
     return { project: q.project, word: said === "No" };
 }
@@ -111,8 +115,9 @@ function answered(box, sid, ev, now) {
     const no = noOverYes(box, sid, ev);
     const old = no && choiceOf(box, no.project.key);
     let failed = false;
+    let note;
     try {
-        boxAnswered(box, sid, ev, now);
+        note = boxAnswered(box, sid, ev, now);
     }
     catch (e) {
         if (!no)
@@ -120,7 +125,7 @@ function answered(box, sid, ev, now) {
         failed = true;
     }
     if (!no)
-        return undefined;
+        return note?.context ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: note.context } } : note?.line ? { systemMessage: note.line } : undefined;
     const { project } = no;
     const stands = () => yesMayStand(box, project.key) && choiceOf(box, project.key)?.rev === old?.rev; // a newer choice is not this Yes
     if (!failed && !stands())
@@ -170,13 +175,12 @@ function act(box, ev, sid, canAsk, now) {
     const p = projectOf(cwd);
     const places = placesOf(cwd);
     (name === "UserPromptSubmit" ? notePassing : noteVisit)(box, sid, p, places);
-    if (p && projectAllowed(box, p) && chatAllowed(box, sid))
+    const counted = p !== undefined && projectAllowed(box, p) && chatAllowed(box, sid);
+    if (counted)
         noteTime(box, sid, now, name === "Stop", name === "UserPromptSubmit" ? undefined : ev["model"]);
     if (name === "SessionEnd") {
-        // nothing can be asked in a chat that is gone: the next session start of the project asks (decision 624)
+        // a box left open in a chat that is gone counts as No; daily reports cover what the chat did (LLD 4c)
         box.create(`${sessionDir(box, sid)}/ended`, { at: now });
-        if (p && projectAllowed(box, p) && chatAllowed(box, sid))
-            reportDue(box, p.key, now);
         return undefined;
     }
     if (!canAsk || places.some((x) => folderOff(box.paths.stateFile, x)))
@@ -184,17 +188,23 @@ function act(box, ev, sid, canAsk, now) {
     if (name === "SessionStart" || name === "UserPromptSubmit") {
         if (name === "SessionStart")
             sweepChats(box, now);
-        // the project question first; a chat that was open when Owl connected gets it at its next message
+        // the first prompt of a chat: waiting daily or past items get their box (before the project question, which then wins)
+        const review = name === "UserPromptSubmit" && counted ? reviewAtPrompt(box, sid, p.key, now) : undefined;
         const n = startNote(box, sid, p, now);
         if (n?.context)
             return { hookSpecificOutput: { hookEventName: name, additionalContext: n.context } };
-        if (n?.line)
-            return { systemMessage: n.line };
-        const text = name === "SessionStart" ? askNow(box, sid, p, now, p && treeOf(cwd, p), true) : undefined;
-        return text ? { hookSpecificOutput: { hookEventName: name, additionalContext: text } } : undefined;
+        const line = name === "UserPromptSubmit" ? takeSaved(box, sid) : undefined;
+        const said = [n?.line, line].filter((x) => x !== undefined).join(" ");
+        if (!review && !said)
+            return undefined;
+        return { ...(said ? { systemMessage: said } : {}), ...(review ? { hookSpecificOutput: { hookEventName: name, additionalContext: review } } : {}) };
     }
-    if (name !== "Stop" || ev["stop_hook_active"] !== false)
-        return undefined; // unclear counts as active: never a loop
-    const text = askNow(box, sid, p, now, p && treeOf(cwd, p));
-    return text ? { decision: "block", reason: text } : undefined;
+    if (name !== "Stop")
+        return undefined;
+    // the Owl line: the save tool kept this chat's hourly answer during the turn Owl blocked
+    const line = takeSaved(box, sid);
+    const text = quickSkip(ev, canAsk) ? undefined : askNow(box, sid, p, now, p && treeOf(cwd, p));
+    if (!text && !line)
+        return undefined;
+    return { ...(line ? { systemMessage: line } : {}), ...(text ? { decision: "block", reason: text } : {}) };
 }

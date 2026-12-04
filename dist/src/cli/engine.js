@@ -1,11 +1,13 @@
 // The helper's pipeline: checked draft or choice -> spool -> sign under the lock -> send. A draft of another install or account,
 // without consent, or of a project that is off now is deleted, never sent.
 import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { buildContent, buildGap, choiceContent, insightContent } from "../record/build.js";
+import { buildContent, buildGap, choiceContent, insightContent, isJobContent } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord } from "../sign/chain.js";
 import { Api, NotNow } from "../send/http.js";
+import { keepReported } from "../jobs/reported.js";
+import { ReviewWaitingStore } from "../helper/review.js";
 import { PATHS } from "../send/contract.js";
 import { BUILD_REASONS, refusedText } from "../send/contract.js";
 import { wipeSpool } from "../state/migrate.js";
@@ -21,7 +23,6 @@ import { NO_V3_NAMES } from "../clean/v3.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { removeDir } from "../state/remove.js";
 import { noteFailure, STEP_CODES } from "../status/history.js";
-import { computeStatus, noteReported, noteReportFailed, reportDue } from "../status/report.js";
 const BUSY_WAIT_MS = 5_000;
 const BUSY_TRIES = 3;
 const UPDATE_WAIT_MS = 3_600_000;
@@ -72,7 +73,7 @@ function deleteBound(ctx, reason) {
  * May this content still be sent by the connected install? The project's own choice decides, as it is right now. The choices
  * and the modes are read once for all that is asked of one judge, so what is sent and what is deleted rest on the same read.
  */
-function judge(ctx, box) {
+function judge(ctx, box, refs) {
     let seen;
     return (it) => {
         if (!it.draft)
@@ -80,8 +81,15 @@ function judge(ctx, box) {
         const { content, choice, account_id, yes } = it.draft;
         if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion)
             return "gone";
+        const job = isJobContent(content);
+        // a job report names its project by the keyed ref: without the helper's refs it is not known which folder that is
+        if (job && !refs)
+            return "hold";
+        const root = job ? refs.get(content.project_ref) : undefined;
+        if (job && root === undefined)
+            return "gone"; // no included project has this ref now
         const { all, sure, state, bad } = (seen ??= { ...readChoices(box), ...loadState(ctx.paths.stateFile) });
-        const c = all.find((x) => (choice ? x.key === choice.key : x.ref === content.project_ref));
+        const c = all.find((x) => (choice ? x.key === choice.key : job ? x.path === root : x.ref === content.project_ref));
         if (!c)
             return sure ? "gone" : "hold";
         if (choice)
@@ -97,14 +105,14 @@ const isGap = (i) => i.signed?.record.kind === "held" || i.signed?.record.kind =
 /** Signed in with a yes, but the key to the choices cannot be read now: nothing is sent, and nothing of this person is lost. */
 const keyUnreadable = (ctx) => !Box.open(ctx.paths) && binding(ctx.paths) !== undefined;
 /** Deletes what may not be sent any more, also bytes a network error left signed. Unknown who is connected: nothing is touched. */
-function dropStale(ctx) {
+function dropStale(ctx, refs) {
     const who = boundTo(ctx.paths);
     const install = ctx.vault().install?.install_id;
     if (!who || !install || who.installId !== install)
         return;
     const box = Box.open(ctx.paths);
     const blind = !box && who.consent; // one read of the binding said yes, so a read that failed deletes nothing
-    const verdict = judge(ctx, box);
+    const verdict = judge(ctx, box, refs);
     const waits = (i) => ctx.now() - i.created <= ageOf(ctx); // a damaged choice does not hold up the rest for ever
     const stale = (i) => {
         const v = verdict(i);
@@ -167,6 +175,13 @@ async function intake(ctx) {
     try {
         for (const d of await ctx.drafts.list(owner)) {
             put(d.id, d.createdAt, insightContent(d, consentVersion), d.yes === undefined ? {} : { yes: d.yes });
+            // Owl's own copy for the daily run's "already reported" (LLD 4c); a copy that cannot be written only makes the daily repeat
+            try {
+                keepReported(box, d.id, d.projectId, Date.parse(d.window?.from ?? d.periodStart) || d.createdAt, d.items.map((i) => i.text), ctx.now());
+            }
+            catch {
+                // the report itself goes on
+            }
             await ctx.drafts.remove(owner, d.id);
         }
         return true;
@@ -180,7 +195,8 @@ async function intake(ctx) {
  * time, and a helper that comes later reuses the stored token instead of presenting the (already rotated) refresh token.
  * `force` refreshes even when the stored token looks valid (after a 401 `invalid_token` or `dpop_invalid`).
  */
-export async function accessToken(ctx, api, force = false) {
+/** `transient: "throw"`: a refresh the server cannot answer now (5xx, 429) throws NotNow and changes nothing, instead of asking for a new sign-in. */
+export async function accessToken(ctx, api, force = false, transient) {
     const v = ctx.vault();
     if (!force && v.access_token && (v.access_expires_at ?? 0) - TOKEN_SLACK_MS > ctx.now())
         return v.access_token;
@@ -188,6 +204,8 @@ export async function accessToken(ctx, api, force = false) {
         return undefined;
     const r = await api.call("POST", PATHS.token, { form: { grant_type: "refresh_token", refresh_token: v.refresh_token, client_id: "onepeek-worklog-plugin" } });
     const b = r.body;
+    if (transient && (r.status >= 500 || r.status === 429))
+        throw new NotNow();
     if (r.status !== 200 || !b?.access_token || !b.refresh_token) {
         const c = ctx.controls();
         c.blocked = "reconnect";
@@ -231,7 +249,7 @@ function gate(ctx) {
  * one install per request. No signed record outlives the send unsent, except after a network error, when the next send
  * retries the SAME bytes first (the server answers an already stored record_hash with its original receipt).
  */
-export async function send(ctx) {
+export async function send(ctx, opts = {}) {
     const v = ctx.vault();
     if (!v.install || !ctx.signer())
         return "idle";
@@ -242,18 +260,18 @@ export async function send(ctx) {
             if (ordersWait(ctx.paths))
                 await purge(ctx);
             await sweepDrafts(ctx);
-            dropStale(ctx);
+            dropStale(ctx, opts.refs);
         }, 0);
         return early;
     }
-    const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx), 120_000);
+    const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx, opts.refs), 120_000);
     return r.ok ? r.value : "wait";
 }
 const headOf = (e) => ({ seq: e.record.seq, record_hash: e.record_hash });
 function byteFit(sz, bytes, n) {
     return n === 0 || bytes + sz <= BATCH_BYTES;
 }
-async function sendLocked(ctx) {
+async function sendLocked(ctx, refs) {
     const early = gate(ctx); // re-read under the lock: a pause typed while this helper waited wins
     if (early)
         return early;
@@ -309,7 +327,7 @@ async function sendLocked(ctx) {
             unsignAll();
             return any ? "sent" : (now ?? "wait");
         }
-        dropStale(ctx);
+        dropStale(ctx, refs);
         if (keyUnreadable(ctx)) {
             unsignAll();
             return any ? "sent" : "wait";
@@ -325,7 +343,7 @@ async function sendLocked(ctx) {
         // 1. signed bytes still unsent after a network error: retried first, unchanged, one unbroken run of them
         const signed = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((x, y) => x.signed.record.seq - y.signed.record.seq);
         // the first that may not go now and may not be deleted: nothing at its place or behind it is sent
-        const verdict = judge(ctx, box);
+        const verdict = judge(ctx, box, refs);
         const stuck = signed.find((i) => !isGap(i) && verdict(i) !== "go")?.signed.record.seq ?? Infinity;
         // a question goes alone: what was signed behind it may extend another record at its place
         const run = signed.findIndex((i, n) => i.signed.record.seq >= stuck || (n > 0 && (i.lost || signed[n - 1].lost || i.signed.record.seq !== signed[n - 1].signed.record.seq + 1)));
@@ -398,7 +416,7 @@ async function sendLocked(ctx) {
         const c = ctx.controls();
         let reply;
         const may = () => {
-            const now = judge(ctx, Box.open(ctx.paths));
+            const now = judge(ctx, Box.open(ctx.paths), refs);
             return gate(ctx) === undefined && !ordersWait(ctx.paths) && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || now(i) === "go");
         };
         const post = () => api.call("POST", PATHS.records, { token: token, json: { records: picked.map((i) => i.signed) }, may });
@@ -483,7 +501,8 @@ async function sendLocked(ctx) {
                 ctx.saveControls(c);
                 continue;
             }
-            if (rec.kind !== "insights" && rec.kind !== "project_choice" && rec.kind !== "withheld") {
+            const report = rec.kind === "hourly" || rec.kind === "daily" || rec.kind === "past";
+            if (rec.kind !== "insights" && rec.kind !== "project_choice" && rec.kind !== "withheld" && !report) {
                 for (const it of picked)
                     unsign(it);
                 // Owl is too old or too new for the server: it tries again later, at the latest after an update
@@ -498,14 +517,14 @@ async function sendLocked(ctx) {
                 unsign(later, false); // re-chained on the next round
             notStoredFrom(rec.seq + 1);
             const named = refusedText(reply.body);
-            if ((why === "content_held" || why === "injection_screen") && !target.trimmed && rec.kind === "insights" && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
+            if ((why === "content_held" || why === "injection_screen") && !target.trimmed && (rec.kind === "insights" || (report && rec.outcome === "insights")) && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
                 ctx.spool.append({ t: "trimmed", id: target.id, at: ctx.now(), ...named }); // the rest is signed at the same seq, once (AIP-E4)
                 ctx.saveControls(c);
                 continue;
             }
             ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
             // asked again first: after a No or a pause nothing more is signed
-            if (gate(ctx) === undefined && !ordersWait(ctx.paths) && judge(ctx, Box.open(ctx.paths))(target) === "go") {
+            if (gate(ctx) === undefined && !ordersWait(ctx.paths) && judge(ctx, Box.open(ctx.paths), refs)(target) === "go") {
                 const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
                 signedItem(target, signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer), true);
             }
@@ -513,6 +532,24 @@ async function sendLocked(ctx) {
             if (why === "no_insights_consent")
                 setConsent(ctx, false, ""); // the next `controls` say it anew
             continue;
+        }
+        if (reply.status === 409 && why === "job_already_recorded") {
+            // schema 4: the server holds another report of this job (or a daily window that overlaps it). Nothing of this request is
+            // stored and the duplicate takes no seq: the job counts as acked, its draft goes, and what was behind it is signed again
+            const idx = reply.body?.failed_index;
+            const target = typeof idx === "number" && idx >= 0 && idx < picked.length ? picked[idx] : undefined;
+            const k = target?.signed?.record.kind;
+            if (target && !target.lost && (k === "hourly" || k === "daily" || k === "past")) {
+                for (const it of picked)
+                    unsign(it, it === target ? false : undefined);
+                ctx.spool.append({ t: "dropped", id: target.id, at: ctx.now(), why: "job_already_recorded" });
+                const expected = reply.body?.expected_seq;
+                if (typeof expected === "number")
+                    notStoredFrom(expected);
+                ctx.saveControls(c);
+                any = true;
+                continue;
+            }
         }
         if (reply.status === 409 && (why === "seq_gap" || why === "seq_conflict" || why === "prev_hash_mismatch")) {
             // UC-PLG-004: read expected_seq; when it is the seq after our last receipt, re-derive from there once; else the chain is lost
@@ -555,16 +592,12 @@ async function sendLocked(ctx) {
         }
         // every other server answer makes the records again at the next send (AIP-D12); a 5xx may come from in between
         unsignAll(reply.status >= 500 ? true : undefined);
-        if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) {
-            c.blocked = why === "key_revoked" ? "revoked" : "expired";
-            if (why === "key_revoked") {
-                dropOpen(ctx.paths.root);
-                deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
-                ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
-                ctx.saveControls(c);
-                await purge(ctx);
-                Object.assign(c, { purge: ctx.controls().purge ?? [] });
-            }
+        if (reply.status === 403 && (why === "key_revoked" || why === "install_disconnected" || why === "install_expired")) {
+            // schema 4: a disconnected install deletes its unsent work as for a revoked key (LLD section 4c, delivery table)
+            if (why === "install_expired")
+                c.blocked = "expired";
+            else
+                await endInstall(ctx, c, why);
         }
         else if (reply.status === 403 && why === "install_paused") {
             dropOpen(ctx.paths.root);
@@ -590,6 +623,20 @@ async function sendLocked(ctx) {
     }
     return any ? "sent" : "idle";
 }
+/**
+ * The server says this install is gone (403 `key_revoked` or `install_disconnected`, from a send or a heartbeat): unsent
+ * work is deleted as for a revoked key (LLD section 4c, delivery table) and nothing is sent again. Under the file lock.
+ * `c` is saved here and may be saved again by the caller.
+ */
+export async function endInstall(ctx, c, why) {
+    c.blocked = why === "install_disconnected" ? "disconnected" : "revoked";
+    dropOpen(ctx.paths.root);
+    deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
+    ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
+    ctx.saveControls(c);
+    await purge(ctx);
+    Object.assign(c, { purge: ctx.controls().purge ?? [] });
+}
 function offline(ctx, any) {
     const c = ctx.controls();
     c.failures = (c.failures ?? 0) + 1;
@@ -613,45 +660,6 @@ function stepsWorked(ctx) {
         return;
     c.steps_ok_at = ctx.now();
     ctx.saveControls(c);
-}
-/**
- * The device status report (status/report.ts), under the file lock: the token may be refreshed. Posted when the state
- * changed and otherwise at most every 15 minutes. True when it was stored. Silent on any failure.
- */
-export async function reportStatus(ctx) {
-    const now = ctx.now();
-    const c = ctx.controls();
-    const report = computeStatus(ctx.paths, c, now);
-    if (!reportDue(ctx.paths, c, now, report))
-        return false;
-    const v = ctx.vault();
-    const signer = ctx.signer();
-    if (!v.install || !signer)
-        return false;
-    const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl, v.dpop_nonce);
-    try {
-        let token = await accessToken(ctx, api);
-        if (!token)
-            return false;
-        const post = () => api.call("POST", PATHS.status(v.install.install_id), { token: token, json: report });
-        let r = await post();
-        if (r.status === 401 && (r.reason === "invalid_token" || r.reason === "dpop_invalid")) {
-            token = await accessToken(ctx, api, true);
-            if (!token)
-                return false;
-            r = await post();
-        }
-        ctx.saveVault({ ...ctx.vault(), ...(api.nonce ? { dpop_nonce: api.nonce } : {}) });
-        if (r.status === 204 || r.status === 200) {
-            noteReported(ctx.paths.root, report, now);
-            return true;
-        }
-        noteReportFailed(ctx.paths.root, now, r.status === 429 ? (r.retryAfter ?? 60) * 1000 : r.status === 403 || r.status === 404 ? 15 * 60_000 : 0);
-    }
-    catch {
-        noteReportFailed(ctx.paths.root, now, 0);
-    }
-    return false;
 }
 /** A chat is open: a hook event within the last hour and no SessionEnd. */
 export function chatOpen(ctx) {
@@ -696,7 +704,7 @@ function holdRetrier(file, now) {
     return false;
 }
 /**
- * One background run. Busy drafts are tried a few times; then the status is reported. While a chat is open and a send
+ * One background run. Busy drafts are tried a few times. While a chat is open and a send
  * failed, this run stays and tries again on the backoff (1, 2, 4, 8, then every 15 minutes); every hook also tries.
  */
 export async function drain(ctx, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
@@ -711,12 +719,6 @@ export async function drain(ctx, sleep = (ms) => new Promise((r) => setTimeout(r
                 break; // never in the way: stay silent
             }
             await sleep(BUSY_WAIT_MS);
-        }
-        try {
-            await withLock(ctx.paths.lockFile, () => reportStatus(ctx), 0);
-        }
-        catch {
-            // the next hook tries again
         }
     };
     await once();
@@ -811,11 +813,14 @@ async function carryOut(ctx, o) {
 /** The owner's unsent work in the spool, not a project choice (a No must be told). */
 function forgetWork(ctx, o) {
     const work = ctx.spool.items().filter((i) => {
-        if ((i.state !== "pending" && i.state !== "held" && i.state !== "signed") || i.lost || (i.draft?.content?.kind !== "insights" && i.draft?.content?.kind !== "withheld"))
+        const k = i.draft?.content?.kind;
+        if ((i.state !== "pending" && i.state !== "held" && i.state !== "signed") || i.lost || !i.draft || (k !== "insights" && k !== "withheld" && !isJobContent(i.draft.content)))
             return false;
         if (o.reason === "consent_off" && i.state === "signed" && i.signed?.record.kind === "held")
             return false; // content-free: it tells the server of the refused one
-        return i.boundTo === o.installId && i.draft.account_id === o.accountId && (!o.projects || o.projects.includes(i.draft.content.project_ref));
+        // a job report names its project by the keyed ref; the order names it by the choice's own ref, kept with the draft
+        const project = isJobContent(i.draft.content) ? i.draft.project_id : i.draft.content.project_ref;
+        return i.boundTo === o.installId && i.draft.account_id === o.accountId && (!o.projects || (project !== undefined && o.projects.includes(project)));
     });
     ctx.spool.forget(new Set(work.map((i) => i.id)));
 }
@@ -882,7 +887,9 @@ export async function applyAnswers(ctx) {
         try {
             const names = valid ? { ...(await learnNames(c.path, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off } : undefined;
             const said = names && good() ? answers : answers.map((a) => ({ ...a, yes: false }));
-            if ((await ctx.drafts.settle(box.who, said, ctx.now(), names ?? NO_V3_NAMES)) === "full")
+            if (ground.origin === "background")
+                await new ReviewWaitingStore(box, ctx.paths).settle(said, ctx.now()); // daily or past items: the helper writes the report
+            else if ((await ctx.drafts.settle(box.who, said, ctx.now(), names ?? NO_V3_NAMES)) === "full")
                 return;
         }
         catch {
@@ -892,6 +899,12 @@ export async function applyAnswers(ctx) {
     }
     const now = ctx.now();
     const open = openItems(box, now);
+    try {
+        await new ReviewWaitingStore(box, ctx.paths).closeOffered(open, now); // daily and past items whose box is over: No at once
+    }
+    catch {
+        // the next run
+    }
     try {
         await ctx.drafts.expire(box.who, (w) => !open.includes(w.id) && now - w.createdAt >= BOX_EXPIRY_MS, now);
     }

@@ -89,8 +89,8 @@ export class Spool {
                 continue;
             if (e.t === "trimmed") {
                 it.trimmed = true;
-                if (it.draft?.content?.kind === "insights") {
-                    const c = it.draft.content;
+                const c = it.draft?.content;
+                if (it.draft && (c?.kind === "insights" || (c && "outcome" in c && c.outcome === "insights"))) {
                     const left = (c.skills ?? []).filter((_, i) => !e.skills.includes(i));
                     it.draft = { ...it.draft, content: { ...c, items: c.items.filter((_, i) => !e.items.includes(i)), skills: left } };
                 }

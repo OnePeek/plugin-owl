@@ -1,6 +1,8 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { writeJsonPrivate } from "../state/store.js";
 import { open, seal } from "./crypto.js";
+/** Contract ProjectKey: 32 bytes, base64url without padding. */
+export const isProjectKey = (v) => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
 export function readVault(file, master) {
     if (!existsSync(file))
         return {};

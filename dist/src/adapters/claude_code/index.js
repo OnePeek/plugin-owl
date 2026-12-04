@@ -23,10 +23,18 @@ export const claudeCode = {
     hookFile: {
         path: (toolHome) => join(toolHome, "settings.json"),
         installed: (toolHome) => existsSync(toolHome),
-        ...matcherGroups({ SessionStart: 5, Stop: 5, PreCompact: 5, SessionEnd: 5 }),
+        ...matcherGroups(pluginHooks), // the plug-in's own hooks/hooks.json is the one list of events, matchers and timeouts
         ownPlugin: (toolHome) => pluginEnabled(join(toolHome, "settings.json")),
     },
 };
+/**
+ * The events, matchers and timeouts of the plug-in's hooks/hooks.json (shipped in the package beside dist/), so hooks the
+ * installer writes into settings.json are exactly the plug-in's. Read only when the installer writes, never in a hook.
+ */
+export function pluginHooks(file = new URL("../../../../hooks/hooks.json", import.meta.url)) {
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    return Object.fromEntries(Object.entries(doc.hooks).map(([ev, groups]) => [ev, groups.map((g) => ({ ...(g.matcher === undefined ? {} : { matcher: g.matcher }), timeouts: g.hooks.map((h) => h.timeout) }))]));
+}
 /** The plug-in's name in `.claude-plugin/plugin.json`; Claude Code keys enabled plug-ins as `<name>@<marketplace>`. */
 const PLUGIN = "onepeek-owl";
 /** True when the user-level settings enable the onepeek-owl plug-in from any marketplace. */

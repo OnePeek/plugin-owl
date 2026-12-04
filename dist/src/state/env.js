@@ -3,6 +3,8 @@
 /** The background helper started by the hook: its folders, the key store's session bus (Linux secret-tool needs
  * DBUS_SESSION_BUS_ADDRESS and XDG_RUNTIME_DIR to reach the login keyring), and the off switches. */
 export const DRAIN_ENV = ["PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "APPDATA", "LOCALAPPDATA", "CLAUDE_CONFIG_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "DO_NOT_TRACK", "ONEPEEK_WORKLOG"];
+/** Decision 688: the background run gets the person's Anthropic API key only when it is set (then Owl caps the run's spend). */
+export const RUN_KEY_ENV = ["ANTHROPIC_API_KEY"];
 /** The sign-in started by the hook (AIP-C3): the drain's needs, and on Linux the desktop session that shows the browser. */
 export const CONNECT_ENV = [...DRAIN_ENV, "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"];
 /** What an adapter reads to find its tool's own folder (Claude Code honours CLAUDE_CONFIG_DIR). */

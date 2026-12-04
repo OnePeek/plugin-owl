@@ -14,15 +14,36 @@ import { placesOf } from "../project/key.js";
 import { beginStart, boundTo, changeState, dropConnected, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
+import { HttpServer } from "../helper/server.js";
 import { withLock } from "./lock.js";
 import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount } from "./ctx.js";
 import { readStored } from "../keystore/os.js";
+import { isProjectKey } from "../keystore/vault.js";
 import { dropUnsent } from "../state/migrate.js";
-import { removeDir } from "../state/remove.js";
+import { dropJobs, removeDir } from "../state/remove.js";
 import { platform as osPlatform } from "node:os";
 import { DEFAULT_TOOL, TOOL_NAMES } from "../adapters/types.js";
 import { computeStatus } from "../status/report.js";
+import { readJobs, reportLines } from "../status/jobs.js";
+import { allChoices, shownLabel } from "../project/choices.js";
+import { Box } from "../state/store.js";
+/** The label of a job's project for /onepeek-status; "a project" when this device does not know it (never a path). */
+function reportLabel(paths) {
+    let choices = [];
+    try {
+        const box = Box.open(paths);
+        if (box)
+            choices = allChoices(box);
+    }
+    catch {
+        // only the names are lost
+    }
+    return (ref) => {
+        const c = choices.find((x) => x.ref === ref || x.project_ref === ref);
+        return c ? shownLabel(c) : "a project";
+    };
+}
 /** A generic label from the OS and the tool only, `<OS> - <Tool>` (AIP-J1); the machine host name is never sent (rule E1). */
 export function deviceLabel(os = osPlatform(), tool = DEFAULT_TOOL) {
     return `${os === "darwin" ? "macOS" : os === "win32" ? "Windows" : "Linux"} - ${TOOL_NAMES[tool]}`;
@@ -324,8 +345,10 @@ async function signIn(ctx, out, o, { attempt, signer, software, pkce, port, url,
             ctx.spool.forget(new Set(["damaged"])); // a new chain starts: what was damaged before is no longer told
         const start = paused ? undefined : beginStart(ctx.paths); // before anything is saved; a stop from here on wins
         // quiet while the new install is saved; the same account keeps its choices
-        if (other)
+        if (other) {
             wipeAsk(ctx.paths);
+            dropJobs(ctx.paths.root); // account switch: jobs and waiting items go, as for a disconnect
+        }
         else if (old)
             writeBinding(ctx.paths, { ...old, consent: false });
         ctx.saveVault({
@@ -335,6 +358,8 @@ async function signIn(ctx, out, o, { attempt, signer, software, pkce, port, url,
             access_expires_at: ctx.now() + (typeof tb.expires_in === "number" && tb.expires_in > 0 ? tb.expires_in * 1000 : 600_000),
             ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
             ...(email ? { account_email: email } : {}),
+            // the person's project key (decision 679): kept only here, never logged, never sent back; a heartbeat may bring a new one
+            ...(isProjectKey(rb.project_key) ? { project_key: rb.project_key } : {}),
         });
         ctx.saveControls(left.length > 0 ? { purge: left } : {});
         if (!(await purge(ctx)))
@@ -462,6 +487,8 @@ export function status(ctx, out) {
         out.line("Not sending: insights are off.");
     else if (now.state === "waiting_review")
         out.line("Waiting for your review: a review box is open.");
+    for (const l of reportLines(readJobs(ctx.paths.root), reportLabel(ctx.paths)))
+        out.line(l);
     const history = c.history ?? [];
     if (history.length > 0) {
         out.line(`Failures (last ${history.length}, newest first):`);
@@ -658,11 +685,24 @@ async function wipe(paths, now) {
     dropModes(paths.stateFile);
     for (const d of [paths.queueDir, paths.policyDir, paths.workDir, paths.connectingDir, dirname(paths.spoolFile)])
         removeDir(d);
+    dropJobs(paths.root);
     dropOrders(paths); // all work is gone
     rmSync(join(paths.root, "master.key"), { force: true }); // an unused key file, when the OS store held the key
     rmSync(paths.keyStoreFile, { force: true });
     rmSync(paths.removingFile, { force: true });
     return true;
+}
+/** F15: the server could not be told; Owl stays quiet and the next start of Claude Code finishes the disconnect. */
+export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, run /onepeek-disconnect again.";
+/**
+ * Tells the server first, so the web shows Disconnected at once (LLD 4c), through the helper's sender (PATHS.disconnect in
+ * send/contract.ts). "done": 204, a 401 or any other refusal after the call was sent (403 `key_revoked` or
+ * `install_disconnected` included), or a sign-in the server refuses to refresh (its family is revoked already; the token
+ * revoke and the Hub finish the rest). "later": offline, 5xx or 429, also at the refresh (F15). The caller holds the lock.
+ */
+async function tellServer(ctx) {
+    const end = await new HttpServer(ctx).disconnectHeld().catch(() => ({ kind: "offline" }));
+    return end.kind === "offline" || end.kind === "wait" ? "later" : "done";
 }
 /** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
 export async function uninstall(ctx, out) {
@@ -673,9 +713,12 @@ export async function uninstall(ctx, out) {
             return BUSY; // a disconnect and a new connect came in between
         if (stored.kind === "error" || (stored.kind === "missing" && existsSync(paths.vaultFile)))
             return keyStoreMessage(ctx.masterStore.name);
-        const { refresh_token } = ctx.vault();
         const signer = ctx.signer();
         writeFileSync(paths.removingFile, "", { mode: 0o600 });
+        const install = ctx.vault().install;
+        if (signer && install && (await tellServer(ctx)) === "later")
+            return OFFLINE; // F15: the marker stays
+        const { refresh_token } = ctx.vault(); // after the call: a refresh in it rotated the token
         const key = await ctx.masterStore.remove();
         if (key === "unknown")
             return UNKNOWN; // the marker stays, so the next disconnect or connect can tell
@@ -747,3 +790,19 @@ export async function disconnectUnconnected(o, out) {
     return said === GONE;
 }
 export { accessToken };
+/**
+ * F15: the next start of Claude Code finishes a disconnect that could not reach the server (the hook starts the drain with
+ * `--finish-disconnect` while the `removing` marker stands). Silent: nobody is in the terminal. True when Owl is disconnected.
+ */
+export async function resumeDisconnect(o, open) {
+    const { paths } = o;
+    if (!existsSync(paths.removingFile))
+        return false;
+    const quiet = { line: () => undefined };
+    if (await cleanupPending(o))
+        return finishCleanup(o, quiet);
+    // the key is still here: the call never reached the server. Opened under the lock, so a disconnect that ends meanwhile
+    // cannot make openCtx mint a new key
+    const r = await withLock(paths.lockFile, async () => (existsSync(paths.removingFile) && existsSync(paths.vaultFile) && (await readStored(paths.root, o.platform, o.exec, keyAccount(o.tool))).kind === "found" ? open() : undefined), 20_000);
+    return r.ok && r.value !== undefined ? uninstall(r.value, quiet) : false;
+}

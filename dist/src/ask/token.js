@@ -29,8 +29,8 @@ export function openToken(input) {
     const dir = `tokens/${box.name(c.key)}`;
     for (const n of box.list(dir))
         rmSync(box.path(`${dir}/${n}`), { force: true });
-    const { sessionId, sessionRef, source, periodStart, periodEnd, facts } = input;
-    const s = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts ? { facts } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
+    const { sessionId, sessionRef, source, periodStart, periodEnd, facts, window } = input;
+    const s = { projectId: c.ref, sessionId, sessionRef, source, periodStart, periodEnd, ...(facts ? { facts } : {}), ...(window ? { window } : {}), installId: box.who.installId, accountId: box.who.accountId, consentVersion: box.who.consentVersion, key: c.key, rev: c.rev, epoch: at, off: input.off ?? [] };
     box.write(`${dir}/${hash(token)}`, s);
     return token;
 }
