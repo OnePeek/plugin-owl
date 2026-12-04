@@ -11,9 +11,9 @@ How code in this repo is structured and written. It applies `onepeek-docs/standa
 
 ## 2. Folders
 ```
-.claude-plugin/plugin.json   manifest; marketplace.json lists the plug-in (hooks auto-discovered, skills only, no MCP server)
+.claude-plugin/plugin.json   manifest; marketplace.json lists the plug-in (hooks auto-discovered; .mcp.json starts the local MCP server: save_insight, review_waiting, owl_status)
 hooks/hooks.json             SessionStart, UserPromptSubmit, Stop, PreCompact, SessionEnd -> dist/src/hook/enqueue.js
-skills/onepeek-*/SKILL.md    the person-only commands (disable-model-invocation)
+skills/<verb>/SKILL.md       the person-only commands /onepeek-owl:<verb> (disable-model-invocation); words in src/words/
 src/hook  src/adapters  src/clean  src/record  src/sign  src/keystore  src/spool  src/auth  src/send  src/cli  src/state
 tests/    unit, privacy, injection, latency
 scripts/  build.mjs (tsc + build-info), lint.mjs (CI rules), assemble.mjs (the plug-in folder a release branch holds),
