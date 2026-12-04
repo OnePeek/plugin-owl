@@ -1,5 +1,6 @@
 // The one git history command (LLD 4c): argv asserted exactly; own email only, no diff, no body, no other refs.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ test("git: the history command is exactly the LLD's, with the person's own email
   const list = await ownCommits(git, P, FROM, TO);
   assert.deepEqual(calls, [
     ["-C", P, "config", "--get", "user.email"],
-    ["-C", P, "log", "--author=me@example.test", "--no-merges", "-n", "200", `--since=${FROM}`, `--until=${TO}`, "--format=%aI%x1f%s", "--shortstat"],
+    ["-C", P, "log", "--fixed-strings", "--author=<me@example.test>", "--no-merges", "-n", "200", `--since=${FROM}`, `--until=${TO}`, "--format=%aI%x1f%s", "--shortstat"],
   ]);
   assert.deepEqual(list, [{ date: "2026-11-19T10:00:00+05:30", title: "Fix cache", files: 3 }, { date: "2026-11-19T09:00:00+05:30", title: "Docs only", files: 0 }]);
   const flat = calls.flat().join(" ");
@@ -49,4 +50,26 @@ test("git: the parser caps at 200 and reads files-changed counts", () => {
   assert.equal(list.length, 200);
   assert.equal(list[0]!.files, 1);
   assert.deepEqual(logArgs("/p", "e", "a", "b").slice(-2), ["--format=%aI%x1f%s", "--shortstat"]);
+});
+
+test("git: only the person's own commits come back, never a look-alike address (real git, regex patternType set)", async () => {
+  const repo = mkdtempSync(join(tmpdir(), "owl-authors-"));
+  const at = "2026-11-19T10:00:00Z";
+  const env = { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+  const g = (...a: string[]) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env });
+  g("init", "-q");
+  g("config", "user.email", "john@co.com");
+  g("config", "user.name", "John");
+  g("config", "commit.gpgsign", "false");
+  g("config", "grep.patternType", "perl");
+  const commit = (who: string, title: string) =>
+    g("-c", `user.email=${who}`, "commit", "-q", "--allow-empty", "-m", title);
+  commit("john@co.com", "Mine one");
+  commit("bigjohn@co.com", "Not mine big");
+  commit("john@co.com.au", "Not mine suffix");
+  commit("johnXco.com", "Not mine X");
+  commit("john@coXcom", "Not mine dot");
+  commit("john@co.com", "Mine two");
+  const list = await ownCommits(realGit, repo, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z");
+  assert.deepEqual(list.map((c) => c.title), ["Mine two", "Mine one"]);
 });
