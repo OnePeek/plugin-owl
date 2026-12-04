@@ -115,9 +115,9 @@ test("past job by the helper's project-ref note: running, waiting to retry, done
   // a second included project's job on the same day: the note decides
   job(w, "b", { kind: "past", project_ref: "ref-other", window: { from: "2026-10-21", to: DAY }, state: "gave_up", reason: "max_tries" });
   mkdirSync(projectRefsDir(w.env.ctx.paths.root), { recursive: true });
-  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ ref: "ref-other" }));
+  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-other" }));
   assert.equal(pastLine(), "Past work (last 30 days): not done: Owl gave up (max_tries).");
-  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ ref: "ref-mine" }));
+  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-mine" }));
   assert.equal(pastLine(), "Past work (last 30 days): running now.");
   job(w, "a", { kind: "past", project_ref: "ref-mine", window: { from: "2026-10-21", to: DAY }, state: "due", next_try: "2026-11-20T11:30:00.000Z" });
   assert.equal(pastLine(), "Past work (last 30 days): waiting until 2026-11-20 11:30 UTC to try again.");
@@ -125,7 +125,7 @@ test("past job by the helper's project-ref note: running, waiting to retry, done
   assert.equal(pastLine(), "Past work (last 30 days): done.");
   assert.equal(w.status().split("\n").at(-1), sent(0, 1));
   // a note naming a ref with no job: not started yet (the job is not made yet)
-  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ ref: "ref-none" }));
+  writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-none" }));
   assert.equal(pastLine(), "Past work (last 30 days): not started yet; Owl starts it at its next pass.");
   clean(w.status(), w);
 });

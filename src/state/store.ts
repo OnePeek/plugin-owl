@@ -543,14 +543,13 @@ export function noEmailNotes(root: string): NoEmailNote[] {
 }
 
 /**
- * The helper's project-ref note (S3, T107 partial-2 decision 2): `notes/project-refs/<choice key>` `{ref}`, the keyed ref
+ * The helper's project-ref note (S3, T107 partial-2 decision 2): `notes/project-refs/<choice key>` `{project_ref}`, the keyed ref
  * the job ledger names this project by. No label, no path. Absent or unreadable: undefined (callers fall back).
  */
 export const projectRefsDir = (root: string): string => join(root, "notes", "project-refs");
 export function projectRefOf(root: string, key: string): string | undefined {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) return undefined;
-  const v = readJson<unknown>(join(projectRefsDir(root), key), undefined);
-  const ref = typeof v === "string" ? v : v && typeof v === "object" ? (v as { ref?: unknown }).ref : undefined;
+  const ref = readJson<{ project_ref?: unknown }>(join(projectRefsDir(root), key), {}).project_ref;
   return typeof ref === "string" && ref.length > 0 ? ref : undefined;
 }
 
