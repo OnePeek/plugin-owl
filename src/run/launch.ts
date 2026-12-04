@@ -43,6 +43,9 @@ export function claudeArgs(apiKey: boolean, settings: string): string[] {
   return ["-p", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", ...ALLOWED_TOOLS, "--settings", settings, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
 }
 
+/** The whole argument list of one run in `root` with environment `env` (its chat folder and the run guard's settings). */
+export const runArgs = (root: string, env: Record<string, string>): string[] => claudeArgs(usesApiKey(env), runSettings(root, chatFolder(root, env)));
+
 /**
  * The run's environment: only what it needs, the person's API key when set (decision 688), the internal flag, and git's
  * (LLD 4e): no pager, no system config. GIT_EXTERNAL_DIFF, GIT_CONFIG_PARAMETERS and GIT_DIR are never passed through.

@@ -4,7 +4,7 @@ import { ownCommits, type GitExec } from "../git/log.js";
 import type { Job } from "../jobs/states.js";
 import { readAnswer, type RunResult } from "./answer.js";
 import { buildInput, type RunTemplate } from "./input.js";
-import { claudeArgs, RUN_TIMEOUT_MS, usesApiKey, type Runner } from "./launch.js";
+import { RUN_TIMEOUT_MS, runArgs, type Runner } from "./launch.js";
 
 export interface RunPorts {
   git: GitExec;
@@ -34,6 +34,6 @@ export async function runJob(job: Pick<Job, "kind" | "project_ref" | "window">, 
   const bin = p.claude();
   if (!bin) return { kind: "stop", problem: "claude_not_found" };
   await p.beforeRun?.();
-  const end = await p.runner({ bin, args: claudeArgs(usesApiKey(p.env)), cwd: projectRoot, env: p.env }, input, p.timeoutMs ?? RUN_TIMEOUT_MS);
+  const end = await p.runner({ bin, args: runArgs(projectRoot, p.env), cwd: projectRoot, env: p.env }, input, p.timeoutMs ?? RUN_TIMEOUT_MS);
   return readAnswer(end);
 }

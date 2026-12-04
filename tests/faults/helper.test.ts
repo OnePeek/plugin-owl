@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { statusFile } from "../../src/helper/heartbeat.js";
 import { HelperLock } from "../../src/helper/lock.js";
 import { jobId, pastWindow, projectRef } from "../../src/jobs/id.js";
-import { claudeArgs } from "../../src/run/launch.js";
+import { runArgs } from "../../src/run/launch.js";
 import { answer, DAY, KEY, world, type World } from "../helpers/owl-world.js";
 
 const MIN = 60_000;
@@ -23,7 +23,7 @@ test("first pass: coverage none makes past and daily jobs, runs them with the ex
   assert.equal(await w.helper().pass({ sessionStart: true }), "done");
   const daily = idOf("daily", { from: "2026-12-01T00:00:00Z", to: "2026-12-04T00:00:00Z" });
   assert.deepEqual(w.outbox.put_.map((p) => p.id), [PAST, daily], "past first, then daily");
-  assert.deepEqual(w.runner.calls.map((c) => [c.bin, c.args, c.cwd]), [["/usr/local/bin/claude", claudeArgs(false), "/work/app"], ["/usr/local/bin/claude", claudeArgs(false), "/work/app"]]);
+  assert.deepEqual(w.runner.calls.map((c) => [c.bin, c.args, c.cwd]), [["/usr/local/bin/claude", runArgs("/work/app", { PATH: "/bin", ONEPEEK_WORKLOG_INTERNAL: "1" }), "/work/app"], ["/usr/local/bin/claude", runArgs("/work/app", { PATH: "/bin", ONEPEEK_WORKLOG_INTERNAL: "1" }), "/work/app"]]);
   for (const c of w.git.calls.filter((a) => a.includes("log"))) {
     assert.ok(c.includes("--fixed-strings") && c.includes("--author=<me@example.test>") && c.includes("--no-merges"));
     for (const bad of ["-p", "--patch", "--all", "--stat", "--format=%B", "--branches"]) assert.ok(!c.includes(bad), bad);

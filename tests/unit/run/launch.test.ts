@@ -1,30 +1,41 @@
-// The background run (LLD 4c, M1): argv asserted exactly (no Bash, web or Write), clean env with the internal flag (F6),
+// The background run (LLD 4e): argv asserted exactly (read-only git behind the run guard, no web or Write), clean env with the internal flag (F6),
 // and every way a run can end (F5 timeout, F9 known stops, flag error -> update_needed).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readAnswer } from "../../../src/run/answer.js";
-import { claudeArgs, findClaude, realRunner, runEnv, usesApiKey } from "../../../src/run/launch.js";
+import { chatFolder, claudeArgs, findClaude, realRunner, runArgs, runEnv, runSettings, usesApiKey } from "../../../src/run/launch.js";
 import { INSIGHTS_SCHEMA } from "../../../src/run/schema.js";
 
-test("run: argv is exactly the LLD's command", () => {
+test("run: argv is exactly the LLD 4e command; the run guard is the only setting", () => {
   const s = JSON.stringify(INSIGHTS_SCHEMA);
-  assert.deepEqual(claudeArgs(false), ["-p", "--restricted", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", s, "--output-format", "json"]);
-  assert.deepEqual(claudeArgs(true).slice(-2), ["--max-budget-usd", "0.05"]);
-  const flat = claudeArgs(true).join(" ");
-  for (const bad of ["Bash", "WebFetch", "WebSearch", "Write", "Edit", "--mcp-config", "--dangerously", "--allowedTools", "--max-turns", "--resume"]) assert.ok(!flat.includes(bad), bad);
+  const set = runSettings("/p", "/h/.claude/projects/-p", "/bin/node", "/owl/guard.js");
+  assert.deepEqual(claudeArgs(false, set), ["-p", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git blame:*)", "--settings", set, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", s, "--output-format", "json"]);
+  assert.deepEqual(claudeArgs(true, set).slice(-2), ["--max-budget-usd", "0.05"]);
+  const flat = claudeArgs(true, set).join(" ");
+  for (const bad of ["WebFetch", "WebSearch", "Write", "Edit", "--mcp-config", "--dangerously", "--max-turns", "--resume", "Bash(*", "Bash(git:*"]) assert.ok(!flat.includes(bad), bad);
+  const hook = JSON.parse(set) as { hooks: { PreToolUse: { matcher: string; hooks: { command: string; timeout: number }[] }[] } };
+  assert.equal(hook.hooks.PreToolUse[0]!.matcher, "Bash|Read|Grep|Glob");
+  assert.equal(hook.hooks.PreToolUse[0]!.hooks[0]!.command, "'/bin/node' '/owl/guard.js' '/p' '/h/.claude/projects/-p'");
+  assert.equal(hook.hooks.PreToolUse[0]!.hooks[0]!.timeout, 10);
 });
 
-test("F6: the run's environment is clean and carries ONEPEEK_WORKLOG_INTERNAL=1", () => {
-  const env = runEnv({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "" });
-  assert.deepEqual(env, { PATH: "/bin", HOME: "/h", ONEPEEK_WORKLOG_INTERNAL: "1" });
+test("run: the chat folder is CLAUDE_CONFIG_DIR's, else ~/.claude's, with the path's other characters as '-'", () => {
+  assert.equal(chatFolder("/Users/a/my app.x", {}, "/Users/a"), "/Users/a/.claude/projects/-Users-a-my-app-x");
+  assert.equal(chatFolder("/w/p", { CLAUDE_CONFIG_DIR: "/c" }, "/h"), "/c/projects/-w-p");
+  assert.deepEqual(runArgs("/w/p", { HOME: "/h" }), claudeArgs(false, runSettings("/w/p", "/h/.claude/projects/-w-p")));
+});
+
+test("F6: the run's environment is clean, carries ONEPEEK_WORKLOG_INTERNAL=1 and git's safe settings", () => {
+  const env = runEnv({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "", GIT_EXTERNAL_DIFF: "sh", GIT_CONFIG_PARAMETERS: "x", GIT_DIR: "/x" });
+  assert.deepEqual(env, { PATH: "/bin", HOME: "/h", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
   assert.equal(usesApiKey(env), false);
 });
 
 test("decision 688: the API key joins the run env only when set, and then the spend cap is passed", () => {
   const env = runEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "test-key" });
-  assert.deepEqual(env, { PATH: "/bin", ANTHROPIC_API_KEY: "test-key", ONEPEEK_WORKLOG_INTERNAL: "1" });
+  assert.deepEqual(env, { PATH: "/bin", ANTHROPIC_API_KEY: "test-key", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
   assert.equal(usesApiKey(env), true);
-  assert.deepEqual(claudeArgs(usesApiKey(env)).slice(-2), ["--max-budget-usd", "0.05"]);
+  assert.deepEqual(runArgs("/p", env).slice(-2), ["--max-budget-usd", "0.05"]);
 });
 
 test("F9: claude found in known folders, else on PATH, else not found", () => {

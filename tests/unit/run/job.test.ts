@@ -5,7 +5,7 @@ import { test } from "node:test";
 import type { GitExec } from "../../../src/git/log.js";
 import { buildInput } from "../../../src/run/input.js";
 import { runJob } from "../../../src/run/job.js";
-import { claudeArgs, type Runner, type Spawned } from "../../../src/run/launch.js";
+import { runArgs, type Runner, type Spawned } from "../../../src/run/launch.js";
 
 const T = "Period {{PERIOD}}\nCommits:\n{{COMMITS}}\nAlready reported:\n{{REPORTED}}\n";
 const W = { from: "2026-12-03T00:00:00Z", to: "2026-12-04T00:00:00Z" };
@@ -40,7 +40,7 @@ test("run: argv, env and folder are exactly the LLD's; beforeRun is called just 
   const env = { PATH: "/bin", ONEPEEK_WORKLOG_INTERNAL: "1" };
   const r = await runJob({ kind: "past", project_ref: "r", window: W }, "/p", { git, runner, claude: () => "/bin/claude", env, template: T, reported: () => [], beforeRun: () => void counted++ });
   assert.deepEqual(r, { kind: "items", items: [], skills: [] });
-  assert.deepEqual(seen, [{ bin: "/bin/claude", args: claudeArgs(false), cwd: "/p", env }]);
+  assert.deepEqual(seen, [{ bin: "/bin/claude", args: runArgs("/p", env), cwd: "/p", env }]);
 });
 
 test("run: no input gives empty without looking for claude; F9 not found stops before any run", async () => {
