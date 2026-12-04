@@ -21,7 +21,15 @@ export interface Vault {
   access_expires_at?: number;
   dpop_nonce?: string;
   account_email?: string;
+  /**
+   * The person's project key (contract ProjectKey, decision 679): makes the keyed `project_ref` of each project, the same on
+   * every device of the person. From the connect answer and every heartbeat answer. Never logged, never sent back.
+   */
+  project_key?: string;
 }
+
+/** Contract ProjectKey: 32 bytes, base64url without padding. */
+export const isProjectKey = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_-]{43}$/.test(v);
 
 export function readVault(file: string, master: Buffer): Vault {
   if (!existsSync(file)) return {};

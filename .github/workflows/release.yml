@@ -1,5 +1,7 @@
 # Runs when a release pull request is merged into release (branching-and-delivery standard §5).
-# Deploy jobs are added here in Phase E; until then a merge only tags the version.
+# `plugin` assembles the plug-in for each environment (build, test, hash, allow-list) and pushes it to that environment's
+# release branch. It publishes only the environments named in the repository variable OWL_PUBLISH_ENVS (empty: none), and
+# only a build already in OWL_ALLOWED_BUILDS_<ENV>, the copy of that server's allow-list.
 name: release
 
 on:
@@ -20,3 +22,45 @@ jobs:
     uses: OnePeek/.github/.github/workflows/release-tag.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
     with:
       runner: public-hosted
+  plugin:
+    needs: tag
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [local, preprod, prod]
+    permissions:
+      contents: write # push to plugin-<env>
+    runs-on: ubuntu-latest # this repo is public: GitHub-hosted (F694)
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.env }}
+      PUBLISH: ${{ contains(fromJSON(vars.OWL_PUBLISH_ENVS || '[]'), matrix.env) }}
+      ALLOWED: ${{ matrix.env == 'prod' && vars.OWL_ALLOWED_BUILDS_PROD || matrix.env == 'preprod' && vars.OWL_ALLOWED_BUILDS_PREPROD || matrix.env == 'local' && vars.OWL_ALLOWED_BUILDS_LOCAL || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run check
+      - name: assemble, and compare with the tested build and the allow-list
+        run: |
+          tested=$(node scripts/assemble.mjs --hash)
+          args=(--env "$TARGET" --out "$RUNNER_TEMP/plugin" --tested "$tested")
+          if [ "$PUBLISH" = "true" ]; then args+=(--allowed "$ALLOWED"); fi
+          node scripts/assemble.mjs "${args[@]}"
+      - name: publish to the release branch
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git clone --no-checkout "https://github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/branch"
+          cd "$RUNNER_TEMP/branch"
+          git switch "plugin-$TARGET" 2>/dev/null || git switch --orphan "plugin-$TARGET"
+          git rm -rfq --ignore-unmatch .
+          cp -R "$RUNNER_TEMP/plugin/." .
+          git add -A -f
+          if git diff --cached --quiet; then exit 0; fi # nothing changed; any other failure fails the job
+          git -c user.name=onepeek-release -c user.email=release@users.noreply.github.com commit -m "plugin: $TARGET from $GITHUB_SHA"
+          git push origin "HEAD:plugin-$TARGET"

@@ -22,6 +22,8 @@ export interface HookFile {
   remove(doc: Json, cmd: HookCommand): Json;
   /** True when the document holds no hook entry at all (so a file the installer created may be deleted). */
   empty(doc: Json): boolean;
+  /** True when the tool's own OnePeek Owl plug-in is enabled: its hooks come from there, so none are written (no double counting). */
+  ownPlugin?(toolHome: string): boolean;
   /** What the person does so the tool runs new hooks, when the tool asks for it. */
   trustHint?: string;
 }
@@ -33,11 +35,18 @@ const runs = (h: unknown, cmd: HookCommand): boolean => {
   return o["command"] === cmd.sh || o["command"] === cmd.ps || o["bash"] === cmd.sh || o["powershell"] === cmd.ps;
 };
 
+/** One matcher group of an event: its optional matcher and the timeout of each of its handlers. */
+export interface HookGroup {
+  matcher?: string;
+  timeouts: readonly number[];
+}
+
 /**
- * `{hooks: {<Event>: [{hooks: [{type: "command", command, timeout}]}]}}`: one matcher group per event (Codex). A group
+ * `{hooks: {<Event>: [{matcher?, hooks: [{type: "command", command, timeout}]}]}}`: matcher groups per event (Codex, Claude
+ * Code). A number is one group without a matcher; a function is read only when entries are added. A group
  * left with no handler is dropped; an event left with no group is dropped.
  */
-export function matcherGroups(events: Readonly<Record<string, number>>): Pick<HookFile, "add" | "remove" | "empty"> {
+export function matcherGroups(events: Readonly<Record<string, number | readonly HookGroup[]>> | (() => Readonly<Record<string, readonly HookGroup[]>>)): Pick<HookFile, "add" | "remove" | "empty"> {
   const remove = (doc: Json, cmd: HookCommand): Json => {
     const hooks = { ...obj(doc["hooks"]) };
     for (const ev of Object.keys(hooks)) {
@@ -58,7 +67,10 @@ export function matcherGroups(events: Readonly<Record<string, number>>): Pick<Ho
     add(doc, cmd) {
       const out = remove(doc, cmd);
       const hooks = obj(out["hooks"]);
-      for (const [ev, timeout] of Object.entries(events)) hooks[ev] = [...arr(hooks[ev]), { hooks: [{ type: "command", command: cmd.sh, timeout }] }];
+      for (const [ev, spec] of Object.entries(typeof events === "function" ? events() : events)) {
+        const groups = typeof spec === "number" ? [{ timeouts: [spec] }] : spec;
+        hooks[ev] = [...arr(hooks[ev]), ...groups.map((g) => ({ ...(g.matcher === undefined ? {} : { matcher: g.matcher }), hooks: g.timeouts.map((timeout) => ({ type: "command", command: cmd.sh, timeout })) }))];
+      }
       return { ...out, hooks };
     },
     empty: (doc) => Object.values(obj(doc["hooks"])).every((v) => arr(v).length === 0) && Object.keys(doc).every((k) => k === "hooks"),

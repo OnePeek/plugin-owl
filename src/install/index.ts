@@ -4,7 +4,7 @@
 // project-level or managed hook file, and never a file it cannot read as JSON. It names no tool: the adapters do.
 import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { adapterFor, shippedTools } from "../adapters/index.js";
+import { adapterFor, toolsOn } from "../adapters/index.js";
 import type { HookCommand, Json } from "../adapters/hookfiles.js";
 import { TOOL_NAMES, type ToolId } from "../adapters/types.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
@@ -28,6 +28,8 @@ export interface InstallOpts {
   /** Only this tool, when given. */
   only?: ToolId;
   out: (line: string) => void;
+  /** Told of a found tool whose hooks come from its own OnePeek Owl plug-in (setup still connects it). */
+  viaPlugin?: (tool: ToolId) => void;
 }
 
 function readList(file: string): Written[] {
@@ -58,7 +60,7 @@ function writeDoc(file: string, doc: Json): void {
 export function install(o: InstallOpts): Written[] {
   let list = readList(o.listFile);
   const done: Written[] = [];
-  for (const tool of shippedTools()) {
+  for (const tool of toolsOn()) {
     if (o.only !== undefined && tool !== o.only) continue;
     const a = adapterFor(tool);
     const hf = a?.hookFile;
@@ -69,6 +71,11 @@ export function install(o: InstallOpts): Written[] {
     const home = a.defaultHome(o.env);
     if (!hf.installed(home)) {
       o.out(`${TOOL_NAMES[tool]}: not found on this computer, skipped.`);
+      continue;
+    }
+    if (hf.ownPlugin?.(home)) {
+      o.out(`${TOOL_NAMES[tool]}: the OnePeek Owl plug-in is enabled, so its hooks come from there; nothing was written.`);
+      o.viaPlugin?.(tool);
       continue;
     }
     const file = hf.path(home);
@@ -92,13 +99,12 @@ export function install(o: InstallOpts): Written[] {
     done.push(w);
     o.out(`${TOOL_NAMES[tool]}: wrote ${file}`);
     if (hf.trustHint) o.out(`  ${hf.trustHint}`);
-    if (!a.testedOnRealLogs) o.out(`  Not yet tested on real ${TOOL_NAMES[tool]} sessions: a session OnePeek Owl cannot read is sent as a held gap, with no numbers.`);
   }
   if (done.length === 0) o.out("No hook file was written.");
   return done;
 }
 
-export function uninstall(o: Omit<InstallOpts, "command">): Written[] {
+export function uninstall(o: Omit<InstallOpts, "command" | "viaPlugin">): Written[] {
   const list = readList(o.listFile);
   const removed: Written[] = [];
   const kept: Written[] = [];

@@ -8,23 +8,34 @@ export const PATHS = {
   installs: "/api/v1/connectors/ai-plugin/installs",
   records: "/api/v1/connectors/ai-plugin/records",
   rotate: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/rotate`,
+  /** Schema 4: replaces `status` (LLD section 4c "Heartbeat"). */
+  heartbeat: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/heartbeat`,
+  /** DPoP-signed, empty body; 204, also when repeated. */
+  disconnect: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/disconnect`,
   root: (date: string): string => `/api/v1/connectors/ai-plugin/roots/${date}`,
   proof: (hash: string): string => `/api/v1/connectors/ai-plugin/receipts/${hash}/proof`,
 } as const;
 
 export const CLIENT_ID = "onepeek-worklog-plugin";
 export const SCOPE = "worklog.capture";
-export const CONSENT_QUESTION = "Share short summaries of my AI work with OnePeek?";
-export const CONSENT_VERSION = "2026-11-26.1";
 
-export const REASONS = [
-  "oauth_bad_request", "invalid_cursor", "invalid_token", "dpop_invalid", "dpop_nonce_required", "token_scope", "stepup_required", "not_signed_in",
-  "key_revoked", "install_expired", "install_paused", "key_mismatch", "csrf_rejected", "not_found", "seq_gap", "seq_conflict", "prev_hash_mismatch",
-  "install_limit", "reset_limit", "body_too_large", "unsupported_media_type", "duplicate_key", "int_range", "schema_invalid",
-  "batch_too_large", "mixed_install", "wrong_env", "hash_mismatch", "bad_signature", "unknown_build", "unknown_prompt", "clock_ahead",
-  "record_too_old", "no_text_consent", "content_held", "injection_screen", "scan_timeout", "rate_limited", "daily_cap", "gap_limit", "unavailable",
-] as const;
-export type Reason = (typeof REASONS)[number];
+// the ReasonCode list lives in ../reasons.ts, so the hooks can read it without loading the sender
+import { REASONS, type Reason } from "../reasons.js";
+export { REASONS, type Reason } from "../reasons.js";
+
+/** Refusals of the whole build: no record of it is taken until Owl is updated. */
+export const BUILD_REASONS: readonly (Reason | undefined)[] = ["unknown_rules", "schema_retired", "unknown_build", "unknown_prompt"];
+
+/** Which items and skills a 422 `refused_text` names (paths such as `/records/0/record/items/2`). Places only, never text. */
+export function refusedText(body: unknown): { items: number[]; skills: number[] } {
+  const codes = (body as { field_codes?: unknown } | undefined)?.field_codes;
+  const out = { items: [] as number[], skills: [] as number[] };
+  for (const f of Array.isArray(codes) ? (codes as ({ path?: unknown; code?: unknown } | null)[]) : []) {
+    const m = f?.code === "refused_text" && typeof f.path === "string" ? /\brecord[./](items|skills)[./[](\d{1,3})(?!\d)/.exec(f.path) : null;
+    if (m) out[m[1] as "items" | "skills"].push(Number(m[2]));
+  }
+  return out;
+}
 
 /** Read the reason out of an error body: `reason_code` (RFC 9457 extension), tolerating the older `reason` key and any case. Unknown text becomes undefined; a value from the request is never echoed. */
 export function reasonOf(body: unknown): Reason | undefined {

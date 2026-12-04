@@ -2,11 +2,14 @@
 // tool's own user-level hook file. It takes no content: only the verb and an optional known tool id.
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMain } from "../entry.js";
 import type { HookCommand } from "../adapters/hookfiles.js";
 import { isToolId, type ToolId } from "../adapters/types.js";
 import { defaultPaths } from "../paths.js";
 import { pickEnv, TOOL_HOME_ENV } from "../state/env.js";
 import { install, uninstall } from "./index.js";
+import { owlBase, pruneCopies } from "./home.js";
+import { readJson } from "../state/store.js";
 
 export const USAGE = "Usage: onepeek-owl-setup <install|uninstall> [--tool=<id>]";
 
@@ -39,6 +42,7 @@ function main(): number {
   const opts = { env: pickEnv(TOOL_HOME_ENV), listFile: join(defaultPaths().root, "installed-hooks.json"), out, ...(a.only ? { only: a.only } : {}) };
   if (a.verb === "uninstall") {
     uninstall(opts);
+    pruneCopies(owlBase(), readJson<{ written?: { cmd?: HookCommand }[] }>(opts.listFile, {}).written?.map((w) => w.cmd?.sh ?? "") ?? []);
     return 0;
   }
   const script = fileURLToPath(new URL("../hook/enqueue.js", import.meta.url));
@@ -50,7 +54,7 @@ function main(): number {
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (isMain(import.meta.url)) {
   try {
     process.exitCode = main();
   } catch {

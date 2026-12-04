@@ -1,28 +1,31 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "../../src/cli/commands.js";
 import { openCtx, type Ctx } from "../../src/cli/ctx.js";
 import { pathsFor } from "../../src/paths.js";
-import type { Summariser } from "../../src/summarise/run.js";
+import { writeBinding } from "../../src/state/store.js";
+import { addDrafts, includeShop } from "./draft.js";
 import { FakeServer } from "./fake.js";
 
 export interface Env {
   ctx: Ctx;
   server: FakeServer;
   clock: { now: number };
-  /** Write a transcript under the fake Claude config dir and a queue with a SessionEnd for it; returns its session id. */
-  addSession(sid: string, transcript: string, cwd?: string): string;
+  /** An invented draft, bound to the connected install. */
+  add(...ids: string[]): Promise<void>;
   lines: string[];
 }
 
 /** No OS key store answers (a Linux box without a Secret Service): the user-only file store is chosen at first use. */
 export const NO_OS_STORE = { platform: "linux" as const, exec: async () => ({ ok: false, out: "", err: "secret-tool: not found", code: 127 }) };
 
+export const WEB = "https://web.test.onepeek";
+
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 
-export async function makeEnv(o: { summariser?: Summariser; connected?: boolean; summaries?: boolean } = {}): Promise<Env> {
+export async function makeEnv(o: { connected?: boolean; summaries?: boolean } = {}): Promise<Env> {
   const dir = mkdtempSync(join(tmpdir(), "owl-"));
   const clock = { now: T0 };
   const server = new FakeServer();
@@ -35,8 +38,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
     fetchImpl: server.fetch,
     toolHome: cfg,
     ...NO_OS_STORE,
-    ...(o.summariser ? { summariser: o.summariser } : { summariser: async () => undefined }),
-    info: { env: "prod", apiBase: server.base, pluginVersion: "0.1.0" },
+    info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" },
   });
   const lines: string[] = [];
   const env: Env = {
@@ -44,13 +46,7 @@ export async function makeEnv(o: { summariser?: Summariser; connected?: boolean;
     server,
     clock,
     lines,
-    addSession(sid, transcript, cwd = "/work/shop") {
-      const tp = join(cfg, "projects", "p", `${sid}.jsonl`);
-      writeFileSync(tp, transcript);
-      mkdirSync(ctx.paths.queueDir, { recursive: true });
-      writeFileSync(join(ctx.paths.queueDir, `${sid}.jsonl`), [{ e: "Stop", ts: clock.now, cwd, tp }, { e: "SessionEnd", ts: clock.now, cwd, tp }].map((l) => JSON.stringify(l)).join("\n") + "\n");
-      return sid;
-    },
+    add: (...ids) => addDrafts(ctx, ids),
   };
   if (o.connected !== false) {
     const ok = await connectViaLoopback(env, o.summaries ?? true);
@@ -72,23 +68,42 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
-export async function connectViaLoopback(env: Env, summaries: boolean, reset = false): Promise<boolean> {
-  const port = await freePort();
-  return connect(env.ctx, { line: (s) => env.lines.push(s) }, {
-    summaries,
-    reset,
-    port,
-    timeoutMs: 8000,
-    openUrl: (u) => {
-      const q = new URL(u).searchParams;
+/**
+ * A fake browser on the loopback: answers the callback with `query(state)` and records where the plug-in sent it next (the
+ * 302 Location), without following it.
+ */
+export function fakeBrowser(port: number, query: (state: string) => string, seen: { urls: string[]; locations: string[] } = { urls: [], locations: [] }): { open: (u: string) => void; seen: typeof seen } {
+  return {
+    seen,
+    open: (u) => {
+      seen.urls.push(u);
+      const st = new URL(u).searchParams.get("state") as string;
       const hit = async (n: number): Promise<void> => {
         try {
-          await fetch(`http://127.0.0.1:${port}/callback?code=CODE&state=${q.get("state")}`);
+          const res = await fetch(`http://127.0.0.1:${port}/callback?${query(st)}`, { redirect: "manual" });
+          seen.locations.push(res.headers.get("location") ?? `status ${res.status}`);
         } catch {
           if (n > 0) setTimeout(() => void hit(n - 1), 50);
         }
       };
       void hit(60);
     },
-  });
+  };
+}
+
+/** Connects with the person's stored answer on the fake server set to `summaries` (the web page's yes or no). */
+export async function connectViaLoopback(env: Env, summaries: boolean, reset = false): Promise<boolean> {
+  env.server.consent = summaries;
+  const port = await freePort();
+  const r = await connect(env.ctx, { line: (s) => env.lines.push(s) }, { reset, port, timeoutMs: 8000, openUrl: fakeBrowser(port, (st) => `code=CODE&state=${st}`).open });
+  if (r.ok) bind(env);
+  return r.ok;
+}
+
+export const ACCOUNT_ID = "account-1";
+
+/** What connect will write (p2c-cli): who is signed in and the stored answer; with a yes, also the person's yes to one project. */
+export function bind(env: Env): void {
+  writeBinding(env.ctx.paths, { installId: env.ctx.vault().install!.install_id, accountId: ACCOUNT_ID, consent: env.server.consent, consentVersion: env.server.consentVersion });
+  if (env.server.consent) includeShop(env.ctx);
 }

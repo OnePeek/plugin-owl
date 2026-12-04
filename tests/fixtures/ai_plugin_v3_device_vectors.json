@@ -1,0 +1,27 @@
+{
+  "about": "Device-only text examples: names that only this computer knows. Every example is invented. The server never sees these names.",
+  "held": [
+    { "text": "Moved the nimbus-harbor queue to one worker.", "learned": ["nimbus_harbor"], "off": [] },
+    { "text": "Moved the NimbusHarbor queue to one worker.", "learned": ["nimbus-harbor"], "off": [] },
+    { "text": "Moved nimbusharbor to one worker.", "learned": ["NimbusHarbor"], "off": [] },
+    { "text": "Copied the check from quiet lantern here.", "learned": [], "off": ["quiet-lantern"] },
+    { "text": "Copied the check from Quiet_Lantern's queue here.", "learned": [], "off": ["quiet-lantern"] },
+    { "text": "Quiet.Lantern was slow.", "learned": [], "off": ["quiet lantern"] },
+    { "text": "Copied the check from ｑｕｉｅｔlantern here.", "learned": [], "off": ["quietlantern"] },
+    { "text": "Copied the check from quiet­lantern here.", "learned": [], "off": ["quietlantern"] },
+    { "text": "Copied the check from cafénord here.", "learned": [], "off": ["cafénord"] },
+    { "text": "Fixed the owl9 job.", "learned": [], "off": ["owl9"] },
+    { "text": "Worked for Amber Kettle today.", "learned": [], "off": [], "blocklist": ["Amber Kettle"] },
+    { "text": "Set a limit‟ for the job.", "learned": [], "off": [] }
+  ],
+  "clean": [
+    { "text": "Fixed the retry loop in one service today.", "learned": ["nimbus-harbor"], "off": ["quiet-lantern"] },
+    { "text": "Kept the harbor model quiet and simple.", "learned": ["nimbus-harbor"], "off": ["quiet-lantern"] },
+    { "text": "Tested the rapid path in the capital case.", "learned": [], "off": ["api"] },
+    { "text": "Made one step simpler.", "learned": ["", " "], "off": ["", "-"] }
+  ],
+  "skills_held": [
+    { "skill": "QuietLantern", "learned": [], "off": ["quiet-lantern"] },
+    { "skill": "Nimbus Harbor", "learned": ["nimbus-harbor"], "off": [] }
+  ]
+}

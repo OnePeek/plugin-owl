@@ -1,4 +1,4 @@
-// The adapters this build ships. A tool without one here cannot be installed or captured.
+// The adapters this build knows. Only the ones that are on can be connected (AIP-J7).
 import { antigravity } from "./antigravity/index.js";
 import { claudeCode } from "./claude_code/index.js";
 import { codex } from "./codex/index.js";
@@ -10,6 +10,11 @@ const ADAPTERS: Partial<Record<ToolId, Adapter>> = { claude_code: claudeCode, co
 
 export function adapterFor(tool: ToolId): Adapter | undefined {
   return ADAPTERS[tool];
+}
+
+/** The tools that can be connected. */
+export function toolsOn(): ToolId[] {
+  return shippedTools().filter((t) => ADAPTERS[t]?.on);
 }
 
 export function shippedTools(): ToolId[] {
