@@ -194,3 +194,24 @@ test("review box for daily and past items: a newer box ends the old one; its una
   assert.deepEqual([...answeredYes(store.get(J1)!)!], [], "the replaced box's item is a No");
   assert.equal(answeredYes(store.get(J2)!), undefined, "the new box may still be answered");
 });
+
+test("not_sent: the heartbeat counts the server's refusals per project, with the newest reason", async () => {
+  const env = await makeEnv();
+  const c = includeShop(env.ctx);
+  await saveReady(env.ctx, ready("h1", env.clock.now, boxOf(env.ctx).who, c.ref));
+  env.server.failNext = { status: 422, reason: "usage_implausible", index: 0 };
+  await send(env.ctx);
+  env.clock.now += 60_000;
+  await send(env.ctx);
+  const refused = env.ctx.spool.items().filter((i) => i.state === "sent" && (i.held || i.signed?.record.kind === "held"));
+  assert.equal(refused.length, 1, "the refusal ended as a held entry");
+  const runner = new FakeRunner();
+  await drainWithHelper(env.ctx, { helper: true, sessionStart: true }, () => wiringWith(runner), noSleep);
+  await drainWithHelper(env.ctx, { helper: true, sessionStart: true }, () => wiringWith(runner), noSleep); // the first answer brings the key
+  const hb = env.server.heartbeats.at(-1) as { projects?: { not_sent: number; not_sent_reason?: string }[] };
+  assert.deepEqual(hb.projects?.map((p) => [p.not_sent, p.not_sent_reason]), [[1, "usage_implausible"]]);
+  env.clock.now += 8 * DAY;
+  await drainWithHelper(env.ctx, { helper: true, sessionStart: true }, () => wiringWith(runner), noSleep);
+  const last = env.server.heartbeats.at(-1) as { projects?: { not_sent: number }[] };
+  assert.equal(last.projects?.[0]?.not_sent, 0, "older than 7 days: no longer counted");
+});

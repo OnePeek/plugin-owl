@@ -15,7 +15,7 @@ import { jobContent, type Content } from "../record/build.js";
 import { REASONS, type Reason } from "../reasons.js";
 import type { Item } from "../spool/index.js";
 import { Box, readJson, writeJsonPrivate } from "../state/store.js";
-import type { Delivery, Outbox } from "./ports.js";
+import type { Delivery, NotSent, Outbox } from "./ports.js";
 
 export interface OutboxDeps {
   ctx: Ctx;
@@ -104,6 +104,21 @@ export class SpoolOutbox implements Outbox {
     }, LOCK_WAIT_MS);
     if (!done.ok) throw new Error("busy");
     this.remember(job.id);
+  }
+
+  /** Refused items in the spool (held or gap entries), each named by its project choice's ref, mapped to the folder. */
+  notSent(since: number): NotSent[] {
+    const box = Box.open(this.d.ctx.paths);
+    if (!box) return [];
+    const choices = box.readAll<Choice>("choices").all;
+    return this.d.ctx.spool.items().flatMap((it): NotSent[] => {
+      const d = deliveryOf(it.id, it);
+      if (d.kind !== "refused" || it.created < since) return [];
+      const content = it.draft?.content as { project_ref?: unknown } | undefined;
+      const ref = it.draft?.project_id ?? (typeof content?.project_ref === "string" ? content.project_ref : undefined);
+      const root = ref === undefined ? undefined : choices.find((c) => c.ref === ref)?.path;
+      return root === undefined ? [] : [{ root, reason: d.code, at: it.created }];
+    });
   }
 
   async drain(): Promise<{ deliveries: Delivery[]; problem?: "needs_signin" | "disconnected" }> {

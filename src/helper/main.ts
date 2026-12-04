@@ -271,13 +271,16 @@ export class Helper {
     });
     if (!refs || refs.length === 0) return base;
     const waiting = this.d.waiting?.all() ?? [];
+    const refused = this.d.outbox.notSent?.(this.localNow() - HELPER.keepMs) ?? [];
     const projects = refs.slice(0, 200).map((p): HeartbeatProject => {
       const l = labels.find((x) => x.root === p.root);
+      const mine = refused.filter((r) => r.root === p.root).sort((a, b) => b.at - a.at);
       return {
         project_ref: p.ref,
         due: jobs.filter((j) => j.project_ref === p.ref && OPEN.has(j.state)).length,
         waiting_review: waiting.filter((w) => w.project_ref === p.ref).length,
-        not_sent: 0,
+        not_sent: mine.length,
+        ...(mine[0] ? { not_sent_reason: mine[0].reason } : {}),
         ...(l ? { label: l.label, label_set_at: l.set_at } : {}),
       };
     });

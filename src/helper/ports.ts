@@ -74,6 +74,15 @@ export interface Outbox {
   has(jobId: string): boolean;
   /** Sends what waits, in order; one entry per job it tried. */
   drain(): Promise<{ deliveries: Delivery[]; problem?: "needs_signin" | "disconnected" }>;
+  /** What the server refused since `since` (ms), hourly, daily and past alike, by project folder: the heartbeat's `not_sent`. */
+  notSent?(since: number): NotSent[];
+}
+
+/** One report the server refused: its project's folder (stays on the device), the reason and when it was made. */
+export interface NotSent {
+  root: string;
+  reason: Reason;
+  at: number;
 }
 
 /** An included project on this device: its folder and the server date it was included. */
