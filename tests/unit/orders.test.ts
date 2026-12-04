@@ -21,7 +21,7 @@ import { boxOf, idOf, ready, saveReady, SHOP } from "../helpers/draft.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE, type Env } from "../helpers/env.js";
 import { projectOf } from "../../src/project/key.js";
 import { projectQuestion } from "../../src/project/question.js";
-import { repoRoot } from "../helpers/paths.js";
+import { repoRoot, SYS_PATH } from "../helpers/paths.js";
 import { writeState } from "../helpers/state.js";
 
 const SOON = 250;
@@ -82,7 +82,7 @@ for (const way of Object.keys(ways) as Way[]) {
       import { NO_OS_STORE } from ${at("tests/helpers/env.js")};
       const ctx = await openCtx({ paths: ${JSON.stringify(env.ctx.paths)}, ...NO_OS_STORE });
       await changeMode(ctx, { line() {} }, ${JSON.stringify(ways[way])}, ${JSON.stringify(cwdOf(w, way))});
-    `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: "ignore" });
+    `], { env: { PATH: SYS_PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: "ignore" });
     const gone = new Promise((r) => child.once("exit", r));
     for (let n = 0; n < 100 && !existsSync(env.ctx.paths.stateFile); n++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 300)); // it waits for the lock now
@@ -376,7 +376,7 @@ function modeProc(w: World, go: string, calls: [string, string | undefined][]): 
     process.stdout.write("up ");
     while (!existsSync(${JSON.stringify(go)})) {}
     for (const [mode, cwd] of ${JSON.stringify(calls.map(([m, c]) => [m, c ?? null]))}) process.stdout.write(orderMode(${JSON.stringify(w.env.ctx.paths)}, { line() {} }, mode, cwd ?? undefined) ? "ok " : "failed ");
-  `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "ignore"] });
+  `], { env: { PATH: SYS_PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "ignore"] });
   let o = "";
   let ready: () => void;
   const up = new Promise<void>((r) => (ready = r));
@@ -820,7 +820,7 @@ for (const by of ["box", "page"] as const) for (const then of ["No stands", "new
       syncBuiltinESMExports();
       const paths = ${JSON.stringify(paths)};
       ${act}
-    `], { env: { PATH: "/usr/bin:/bin", HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_ENTRYPOINT: "cli" }, stdio: "ignore" });
+    `], { env: { PATH: SYS_PATH, HOME: home, CLAUDE_CONFIG_DIR: home, CLAUDE_CODE_ENTRYPOINT: "cli" }, stdio: "ignore" });
     assert.equal(await new Promise((r) => child.once("exit", (_c, sig) => r(sig))), "SIGKILL");
     assert.equal(choiceOf(boxOf(env.ctx), p.key)?.included, false);
     assert.deepEqual(orders(env), []);

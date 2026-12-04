@@ -14,7 +14,7 @@ import { withLock } from "../../src/cli/lock.js";
 import { pathsFor, type Paths } from "../../src/paths.js";
 import { fakeBrowser, freePort, NO_OS_STORE, WEB } from "../helpers/env.js";
 import { FakeServer } from "../helpers/fake.js";
-import { repoRoot } from "../helpers/paths.js";
+import { repoRoot, SYS_PATH } from "../helpers/paths.js";
 
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const newPaths = (): Paths => pathsFor(join(mkdtempSync(join(tmpdir(), "owl-onepage-")), "worklog"));
@@ -156,7 +156,7 @@ test("a killed run is replaced, even when another program took its port", async 
     const s = new FakeServer();
     const ctx = await openCtx({ paths: pathsFor(${JSON.stringify(paths.root)}), fetchImpl: s.fetch, info: { env: "prod", apiBase: s.base, webBase: WEB, pluginVersion: "0.2.0" }, ...NO_OS_STORE });
     await connect(ctx, { line: () => undefined }, { port: ${port}, timeoutMs: 60000, openUrl: () => void process.stdout.write("open") });
-  `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "inherit"] });
+  `], { env: { PATH: SYS_PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "inherit"] });
   let said = "";
   child.stdout.on("data", (b) => (said += String(b)));
   await until("the child opened its page", () => said === "open");
@@ -193,7 +193,7 @@ if (process.platform !== "win32") test("Ctrl-C removes the file and still ends t
     import { NO_OS_STORE } from ${at("tests/helpers/env.js")};
     const ctx = await openCtx({ paths: pathsFor(${JSON.stringify(paths.root)}), ...NO_OS_STORE });
     await connect(ctx, { line: () => undefined }, { port: ${await freePort()}, timeoutMs: 60000, openUrl: () => void process.stdout.write("open") });
-  `], { env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "inherit"] });
+  `], { env: { PATH: SYS_PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home }, stdio: ["ignore", "pipe", "inherit"] });
   let said = "";
   child.stdout.on("data", (b) => (said += String(b)));
   await until("the child opened its page", () => said === "open");
