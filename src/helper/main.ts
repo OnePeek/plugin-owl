@@ -12,7 +12,7 @@ import type { GitExec } from "../git/log.js";
 import { nextTry, RunCaps, type RunKind } from "../jobs/caps.js";
 import { Ledger, type LedgerIo } from "../jobs/ledger.js";
 import { OPEN, type Job, type JobState, type Report } from "../jobs/states.js";
-import { afterReview, splitForReview, type WaitingStore } from "../jobs/waiting.js";
+import { afterReview, answeredYes, splitForReview, type WaitingStore } from "../jobs/waiting.js";
 import type { Paths } from "../paths.js";
 import type { ProblemReason } from "../reasons.js";
 import { runJob, type JobRun, type RunPorts } from "../run/job.js";
@@ -119,7 +119,15 @@ export class Helper {
     }
     for (const w of this.d.waiting?.expired(this.clock.now(), HELPER.keepMs) ?? []) {
       const job = this.ledger.get(w.job_id);
-      if (job?.state === "written") await this.write(job, afterReview(w));
+      if (job?.state === "written") await this.write(job, afterReview(w, answeredYes(w))); // what was answered counts; the rest is No
+      this.d.waiting?.remove(w.job_id);
+    }
+    // the review box answered every flagged item of a job: its one report is written now
+    for (const w of this.d.waiting?.all() ?? []) {
+      const yes = answeredYes(w);
+      if (!yes) continue;
+      const job = this.ledger.get(w.job_id);
+      if (job?.state === "written") await this.write(job, afterReview(w, yes));
       this.d.waiting?.remove(w.job_id);
     }
   }
@@ -136,6 +144,7 @@ export class Helper {
     switch (end.kind) {
       case "ok": {
         this.timer.sent(now);
+        this.d.local.noteServerClock?.(Date.parse(end.answer.server_time), now);
         const synced = await syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock });
         // a label sent under a key the server has replaced went with an old ref: it waits for the next heartbeat
         const sent = key === end.answer.project_key ? labels.map((l) => ({ root: l.root, set_at: l.set_at })) : [];
@@ -184,12 +193,12 @@ export class Helper {
           await this.ledger.move(j.id, "running", { attempts: j.attempts + 1 }, this.at()).catch(() => undefined);
         },
       });
-      await this.settle(running, result);
+      await this.settle(running, result, root);
     }
   }
 
   /** Records how one run ended (LLD section 4c). */
-  private async settle(j: Job, r: JobRun): Promise<void> {
+  private async settle(j: Job, r: JobRun, root: string): Promise<void> {
     const at = this.at();
     const runs = this.ledger.get(j.id)?.attempts ?? j.attempts;
     switch (r.kind) {
@@ -198,7 +207,7 @@ export class Helper {
       case "items": {
         const { kept, flagged } = splitForReview(r.items);
         if (flagged.length > 0 && this.d.waiting && j.kind !== "hourly") {
-          this.d.waiting.put({ job_id: j.id, kind: j.kind, project_ref: j.project_ref, state: "waiting_review", kept, flagged, skills: r.skills, made_at: at });
+          this.d.waiting.put({ job_id: j.id, kind: j.kind, project_ref: j.project_ref, state: "waiting_review", kept, flagged, skills: r.skills, made_at: at, root });
           await this.ledger.move(j.id, "written", { outcome: "insights" }, at);
           return;
         }

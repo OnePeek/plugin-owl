@@ -18,6 +18,17 @@ export interface Waiting {
   flagged: RunItem[];
   skills: string[];
   made_at: string;
+  /** The project's folder (stays on this computer): the review box finds the project's items by it. */
+  root?: string;
+  /** The person's answers so far, by index in `flagged`; when every flagged item has one, the helper writes the report. */
+  answers?: Record<string, boolean>;
+}
+
+/** Every flagged item has an answer: the indexes said Yes to, else undefined. */
+export function answeredYes(w: Waiting): Set<number> | undefined {
+  const a = w.answers ?? {};
+  if (!w.flagged.every((_, i) => typeof a[String(i)] === "boolean")) return undefined;
+  return new Set(w.flagged.flatMap((_, i) => (a[String(i)] ? [i] : [])));
 }
 
 const DIR = "waiting";
@@ -34,7 +45,7 @@ export function splitForReview(items: RunItem[]): { kept: RunItem[]; flagged: Ru
 }
 
 export class WaitingStore {
-  constructor(private readonly box: Box) {}
+  constructor(protected readonly box: Box) {}
 
   private rel(jobId: string): string {
     return `${DIR}/${this.box.name(jobId)}`;

@@ -14,8 +14,8 @@ export interface RunPorts {
   /** The run's clean environment (launch.ts `runEnv`). */
   env: Record<string, string>;
   template: RunTemplate;
-  /** Owl's own copy of the window's hourly items for this project (daily only; "already reported"). */
-  reported: (projectRef: string, from: string, to: string) => string[];
+  /** Owl's own copy of the window's hourly items for this project folder (daily only; "already reported"). */
+  reported: (projectRoot: string, from: string, to: string) => string[];
   timeoutMs?: number;
   /** Called once input exists and `claude` was found, just before the run starts (the caps count it here, R6). */
   beforeRun?: () => Promise<void> | void;
@@ -27,7 +27,7 @@ export type JobRun = RunResult | { kind: "empty" };
 export async function runJob(job: Pick<Job, "kind" | "project_ref" | "window">, projectRoot: string, p: RunPorts): Promise<JobRun> {
   const { from, to } = job.window;
   const commits = await ownCommits(p.git, projectRoot, from, to);
-  const reported = job.kind === "daily" ? p.reported(job.project_ref, from, to) : [];
+  const reported = job.kind === "daily" ? p.reported(projectRoot, from, to) : [];
   const input = buildInput(p.template, { window: job.window, commits, reported });
   if (input === undefined) return { kind: "empty" };
   const bin = p.claude();

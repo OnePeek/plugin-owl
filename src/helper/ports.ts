@@ -93,6 +93,8 @@ export interface Local {
   paused(): boolean;
   /** The next eligible hourly ask among open projects (from the hooks' plain files), if any. */
   nextHourlyAt(): string | undefined;
+  /** After an answered heartbeat: the server clock for the hooks (ask/clock.ts, F20). */
+  noteServerClock?(serverTimeMs: number, deviceNow: number): void;
   /** Project labels the person set on this device since the last answered heartbeat (folder, label, device time). */
   pendingLabels(): { root: string; label: string; set_at: string }[];
   /** After an answered heartbeat: what it carried is sent; each answered label is adopted unless a newer change waits. */

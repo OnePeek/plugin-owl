@@ -1,5 +1,5 @@
 // The background drain, started detached by the hook when a session starts, compacts or ends. Its only arguments
-// are `--tool=<id>` (which install), `--finish-disconnect` (F15) and `--wipe-only` (paused or off: only wipe what 0.1.0 left, send nothing); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
+// are `--tool=<id>` (which install), `--finish-disconnect` (F15), `--session-start` (the helper heartbeats at once) and `--wipe-only` (paused or off: only wipe what 0.1.0 left, send nothing); it reads no input: it processes whatever the queue and the spool already hold (AIP-B1, AIP-H2.8). Silent on any failure.
 import { isMain } from "../entry.js";
 import { existsSync } from "node:fs";
 import { defaultPaths } from "../paths.js";
@@ -10,6 +10,8 @@ import { withLock } from "./lock.js";
 import { drain } from "./engine.js";
 import { resumeDisconnect } from "./commands.js";
 import { toolAdapter } from "../hook/enqueue.js";
+import { openHelper, productionWiring } from "../helper/ctx.js";
+import { DEFAULT_TOOL } from "../adapters/types.js";
 
 async function main(): Promise<void> {
   if (process.env["ONEPEEK_WORKLOG_INTERNAL"] === "1") return;
@@ -30,7 +32,11 @@ async function main(): Promise<void> {
     if (ctx) migrate(paths, ctx.spool);
     return ctx;
   }, 120_000);
-  if (r.ok && r.value && !process.argv.includes("--wipe-only")) await drain(r.value);
+  if (!r.ok || !r.value || process.argv.includes("--wipe-only")) return;
+  // the helper's pass first (heartbeat, coverage, due daily and past runs, their sends; LLD 4c), then the hourly sends and retries
+  const wiring = adapter.id === DEFAULT_TOOL ? productionWiring(r.value) : undefined;
+  if (wiring) await openHelper(r.value, wiring).pass({ sessionStart: process.argv.includes("--session-start") }).catch(() => undefined);
+  await drain(r.value);
 }
 
 if (isMain(import.meta.url)) {

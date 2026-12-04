@@ -1,7 +1,12 @@
 // The helper's wiring (LLD section 4c "The helper"): the real Local on the Owl data folder, the HTTP Server, the spool
 // Outbox and git, put together from the CLI context. The engine's project map is keyed by the choice's path: the keyed
 // ref of each included project to its folder (paths stay on the device).
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { reportedFor } from "../jobs/reported.js";
+import { allChoices } from "../project/choices.js";
+import { findClaude, realRunner, runEnv } from "../run/launch.js";
+import { ReviewWaitingStore } from "./review.js";
 import type { Ctx } from "../cli/ctx.js";
 import type { ProjectRefs } from "../cli/engine.js";
 import { realGit, type GitExec } from "../git/log.js";
@@ -16,6 +21,8 @@ import { Helper, type HelperDeps, type RunSetup } from "./main.js";
 import { SpoolOutbox } from "./outbox.js";
 import type { IncludedProject, Local } from "./ports.js";
 import { HttpServer } from "./server.js";
+import { HOUR_MS, lastClaimAt } from "../ask/claim.js";
+import { noteServerClock, serverOffset } from "../ask/clock.js";
 
 /** The real Local: the vault, the sealed choices and labels, and the plain mode files. Reads fresh on every call. */
 export class CtxLocal implements Local {
@@ -64,9 +71,28 @@ export class CtxLocal implements Local {
     return readState(this.ctx.paths.stateFile).global !== "on";
   }
 
-  /** The hourly claim lives in the hooks' files (src/ask); until it is joined here, no hourly time is given. */
+  /**
+   * The next eligible hourly ask among included projects (LLD 4c heartbeat `next_insight_at`): an hour after each project's
+   * last claim (the hooks' claim files), on the server clock; a time already past is now. None claimed yet: none given.
+   */
   nextHourlyAt(): string | undefined {
-    return undefined;
+    const box = this.box();
+    if (!box || isOff(this.ctx.paths) || this.paused()) return undefined;
+    const { state } = loadState(this.ctx.paths.stateFile);
+    const now = Date.now();
+    const next = box
+      .readAll<Choice>("choices")
+      .all.filter((c) => c.included && c.answered && !stopsFolder(state, c.path))
+      .flatMap((c) => {
+        const at = lastClaimAt(box, c.key);
+        return at === undefined ? [] : [Math.max(at + HOUR_MS, now)];
+      });
+    if (next.length === 0) return undefined;
+    return new Date(Math.min(...next) + serverOffset(this.ctx.paths)).toISOString();
+  }
+
+  noteServerClock(serverTimeMs: number, deviceNow: number): void {
+    if (Number.isFinite(serverTimeMs)) noteServerClock(this.ctx.paths, serverTimeMs, deviceNow);
   }
 
   pendingLabels(): { root: string; label: string; set_at: string }[] {
@@ -103,3 +129,35 @@ export function helperDeps(ctx: Ctx, w: HelperWiring): HelperDeps {
 }
 
 export const openHelper = (ctx: Ctx, w: HelperWiring): Helper => new Helper(helperDeps(ctx, w));
+
+/** The run template (prompt/background.v1.txt, part of the rules hash); undefined when the install is broken. */
+export function backgroundTemplate(): string | undefined {
+  try {
+    return readFileSync(new URL("../../../prompt/background.v1.txt", import.meta.url), "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** The review box's store on the real folder, or undefined while the sealed store cannot be opened for this install. */
+export function reviewStore(ctx: Ctx): ReviewWaitingStore | undefined {
+  const box = Box.open(ctx.paths);
+  return box && box.who.installId === ctx.vault().install?.install_id ? new ReviewWaitingStore(box, ctx.paths) : undefined;
+}
+
+/**
+ * The helper as the drain runs it: the real `claude` run, the run template, Owl's own copy of the hourly items and the
+ * review box's store. Undefined when the template is missing (a broken install runs nothing rather than a wrong prompt).
+ */
+export function productionWiring(ctx: Ctx): HelperWiring | undefined {
+  const template = backgroundTemplate();
+  if (template === undefined) return undefined;
+  const env = runEnv();
+  const waiting = reviewStore(ctx);
+  const reported = (root: string, from: string, to: string): string[] => {
+    const box = Box.open(ctx.paths);
+    const ref = box && allChoices(box).find((c) => c.path === root)?.ref;
+    return box && ref ? reportedFor(box, ref, from, to) : [];
+  };
+  return { run: { runner: realRunner, claude: () => findClaude(env), env, template, reported }, ...(waiting ? { waiting } : {}) };
+}

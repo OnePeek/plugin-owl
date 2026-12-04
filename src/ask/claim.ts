@@ -47,3 +47,8 @@ export function claim(box: Box, key: string, sessionId: string, now: number, ser
 export function reported(box: Box, key: string, now: number): void {
   box.write(`${dirOf(box, key)}/reported`, { at: now });
 }
+
+/** When the project's last hourly claim was made (device clock), or undefined: never. For the helper's next_insight_at. */
+export function lastClaimAt(box: Box, key: string): number | undefined {
+  return latest(box, dirOf(box, key)).at;
+}

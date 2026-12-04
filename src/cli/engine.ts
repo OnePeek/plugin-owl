@@ -6,6 +6,8 @@ import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
 import { Api, NotNow, type Reply } from "../send/http.js";
+import { keepReported } from "../jobs/reported.js";
+import { ReviewWaitingStore } from "../helper/review.js";
 import { PATHS } from "../send/contract.js";
 import { BUILD_REASONS, refusedText, type Reason } from "../send/contract.js";
 import type { Head, Item, Receipt } from "../spool/index.js";
@@ -184,6 +186,12 @@ async function intake(ctx: Ctx): Promise<boolean> {
   try {
     for (const d of await ctx.drafts.list(owner)) {
       put(d.id, d.createdAt, insightContent(d, consentVersion), d.yes === undefined ? {} : { yes: d.yes });
+      // Owl's own copy for the daily run's "already reported" (LLD 4c); a copy that cannot be written only makes the daily repeat
+      try {
+        keepReported(box, d.id, d.projectId, Date.parse(d.window?.from ?? d.periodStart) || d.createdAt, d.items.map((i) => i.text), ctx.now());
+      } catch {
+        // the report itself goes on
+      }
       await ctx.drafts.remove(owner, d.id);
     }
     return true;
@@ -866,7 +874,8 @@ export async function applyAnswers(ctx: Ctx): Promise<void> {
     try {
       const names = valid ? { ...(await learnNames(c.path, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off } : undefined;
       const said = names && good() ? answers : answers.map((a) => ({ ...a, yes: false }));
-      if ((await ctx.drafts.settle(box.who, said, ctx.now(), names ?? NO_V3_NAMES)) === "full") return;
+      if (ground.origin === "background") await new ReviewWaitingStore(box, ctx.paths).settle(said, ctx.now()); // daily or past items: the helper writes the report
+      else if ((await ctx.drafts.settle(box.who, said, ctx.now(), names ?? NO_V3_NAMES)) === "full") return;
     } catch {
       return;
     }
