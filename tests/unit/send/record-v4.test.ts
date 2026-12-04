@@ -1,6 +1,7 @@
 // Schema 4 validator (contract RecordV4): job reports by outcome, content only for insights, hourly-only facts. Invented data.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { buildGap } from "../../../src/record/build.js";
 import { validateRecord } from "../../../src/record/schema.js";
 
 const H = "a".repeat(64);
@@ -37,4 +38,16 @@ test("v4: withheld, project choice and gaps keep their v3 shape without a job id
   assert.deepEqual(codes({ ...head, kind: "withheld", source: "filter", project_ref: "c".repeat(64), count: 2, consent_version: "insights-1" }), []);
   assert.deepEqual(codes({ ...head, kind: "held", reason_code: "cleaner_hit" }), []);
   assert.ok(codes({ ...head, kind: "held", reason_code: "cleaner_hit", job_id: "b".repeat(64) }).includes("job_id:forbidden_field"));
+});
+
+test("v4: buildGap signs a schema 4 held or expired entry with the reason code and nothing else", () => {
+  const meta = { tool: "claude_code" as const, env: "local" as const, install_id: head.install_id, seq: 7, prev_hash: "d".repeat(64), created_at_device: "2026-12-04T10:00:00.000Z", key_store: "software" as const, plugin_version: "0.4.0", plugin_build_sha256: H, rules_sha256: H, tool_version: "2.0.0" };
+  for (const [kind, reason] of [["held", "content_held"], ["expired", "record_too_old"]] as const) {
+    const r = buildGap(meta, kind, reason);
+    assert.equal(r.schema, "worklog_record.v4");
+    assert.deepEqual(codes(r), []);
+    const { schema, kind: k, reason_code, ...rest } = r;
+    assert.deepEqual([schema, k, reason_code], ["worklog_record.v4", kind, reason]);
+    assert.deepEqual(Object.keys(rest).sort(), ["audience", "created_at_device", "env", "install_id", "key_store", "plugin_build_sha256", "plugin_version", "prev_hash", "rules_sha256", "seq", "tool", "tool_version"]);
+  }
 });

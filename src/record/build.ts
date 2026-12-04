@@ -117,9 +117,8 @@ function buildJob(m: BuildMeta, c: JobContent): RecordV4 {
   return r;
 }
 
-/** The content-free entry that stands in for a record that will not be sent (held by the server, or aged out). */
-export function buildGap(m: BuildMeta, kind: "held" | "expired", reason: string): RecordV3 {
-  const r = head(m, kind);
-  r.reason_code = reason;
-  return r;
+/** The content-free entry that stands in for a record that will not be sent (held by the server, or aged out). Schema 4
+ * (contract RecordV4: `held` and `expired` carry `reason_code` and nothing else), so it outlives the v3 retirement. */
+export function buildGap(m: BuildMeta, kind: "held" | "expired", reason: string): RecordV4 {
+  return { schema: "worklog_record.v4", kind, ...fields(m), reason_code: reason };
 }
