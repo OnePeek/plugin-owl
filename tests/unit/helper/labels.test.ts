@@ -64,7 +64,8 @@ test("heartbeat: no projects before the key; then the label goes once with label
   assert.equal(w.server.bodies[2]!.projects![0]!.label, undefined, "not set on this device since: no label");
   assert.deepEqual(w.local.adopted.at(-1), { root: "/work/app", label: "From web" });
   const status = readFileSync(statusFile(w.paths.helperDir), "utf8");
-  assert.ok(!status.includes("projects") && !status.includes("Shop") && !status.includes("From web"), "the plain status file has no projects or labels");
+  // contract "Local files": status.json lists projects by keyed ref and counts (with past_waiting), never a label
+  assert.ok(!status.includes("Shop") && !status.includes("From web") && !status.includes("label"), "the plain status file has no labels");
 });
 
 test("heartbeat: a label sent under a key the answer replaces stays pending", async () => {
