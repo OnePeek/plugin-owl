@@ -27,7 +27,6 @@ import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
 import type { Owner } from "../insight/types.js";
 import { noteFailure, STEP_CODES } from "../status/history.js";
-import { computeStatus, noteReported, noteReportFailed, reportDue } from "../status/report.js";
 
 const BUSY_WAIT_MS = 5_000;
 const BUSY_TRIES = 3;
@@ -622,41 +621,6 @@ function stepsWorked(ctx: Ctx): void {
   ctx.saveControls(c);
 }
 
-/**
- * The device status report (status/report.ts), under the file lock: the token may be refreshed. Posted when the state
- * changed and otherwise at most every 15 minutes. True when it was stored. Silent on any failure.
- */
-export async function reportStatus(ctx: Ctx): Promise<boolean> {
-  const now = ctx.now();
-  const c = ctx.controls();
-  const report = computeStatus(ctx.paths, c, now);
-  if (!reportDue(ctx.paths, c, now, report)) return false;
-  const v = ctx.vault();
-  const signer = ctx.signer();
-  if (!v.install || !signer) return false;
-  const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl, v.dpop_nonce);
-  try {
-    let token = await accessToken(ctx, api);
-    if (!token) return false;
-    const post = (): Promise<Reply> => api.call("POST", PATHS.status(v.install!.install_id), { token: token!, json: report });
-    let r = await post();
-    if (r.status === 401 && (r.reason === "invalid_token" || r.reason === "dpop_invalid")) {
-      token = await accessToken(ctx, api, true);
-      if (!token) return false;
-      r = await post();
-    }
-    ctx.saveVault({ ...ctx.vault(), ...(api.nonce ? { dpop_nonce: api.nonce } : {}) });
-    if (r.status === 204 || r.status === 200) {
-      noteReported(ctx.paths.root, report, now);
-      return true;
-    }
-    noteReportFailed(ctx.paths.root, now, r.status === 429 ? (r.retryAfter ?? 60) * 1000 : r.status === 403 || r.status === 404 ? 15 * 60_000 : 0);
-  } catch {
-    noteReportFailed(ctx.paths.root, now, 0);
-  }
-  return false;
-}
-
 /** A chat is open: a hook event within the last hour and no SessionEnd. */
 export function chatOpen(ctx: Ctx): boolean {
   const box = Box.open(ctx.paths);
@@ -697,7 +661,7 @@ function holdRetrier(file: string, now: number): boolean {
 }
 
 /**
- * One background run. Busy drafts are tried a few times; then the status is reported. While a chat is open and a send
+ * One background run. Busy drafts are tried a few times. While a chat is open and a send
  * failed, this run stays and tries again on the backoff (1, 2, 4, 8, then every 15 minutes); every hook also tries.
  */
 export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
@@ -710,11 +674,6 @@ export async function drain(ctx: Ctx, sleep: (ms: number) => Promise<void> = (ms
         break; // never in the way: stay silent
       }
       await sleep(BUSY_WAIT_MS);
-    }
-    try {
-      await withLock(ctx.paths.lockFile, () => reportStatus(ctx), 0);
-    } catch {
-      // the next hook tries again
     }
   };
   await once();

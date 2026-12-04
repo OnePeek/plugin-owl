@@ -34,10 +34,6 @@ export class FakeServer {
   paused = false;
   /** When set, the next POST /records fails with this status and reason (once); `network` makes fetch throw instead. */
   failNext: { status: number; reason?: string; index?: number; expected_seq?: number; retryAfter?: number; network?: boolean; afterStore?: boolean; field_codes?: { path: string; code: string }[] } | undefined;
-  /** Every device status report body, in order (POST /installs/{id}/status). */
-  statusReports: unknown[] = [];
-  /** When set, every status report is refused with this status (and Retry-After), until cleared. */
-  statusFail: { status: number; reason?: string; retryAfter?: number } | undefined;
   /** Schema 4 dedupe (contract step 5a): job_id -> record_hash of the stored report. */
   jobs = new Map<string, string>();
   /** Every heartbeat body, in order (POST /installs/{id}/heartbeat). */
@@ -95,7 +91,6 @@ export class FakeServer {
     if (u.pathname === "/api/v1/connectors/ai-plugin/installs") return this.register(body, dp.jkt);
     if (this.disconnected) return problem(403, "install_disconnected");
     if (u.pathname === "/api/v1/connectors/ai-plugin/records") return this.records(body);
-    if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/status`) return this.status(body);
     if (init.method === "POST" && u.pathname === `/api/v1/connectors/ai-plugin/installs/${this.installId}/heartbeat`) return this.heartbeat(body);
     return problem(404, "not_found");
   };
@@ -146,13 +141,6 @@ export class FakeServer {
     this.disconnected = false;
     if (this.installLimit) return problem(409, "install_limit");
     return json(201, { install_id: this.installId, project_key: this.projectKey, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, ...(this.registerVersion === undefined ? {} : { insights_consent_version: this.registerVersion }), key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
-  }
-
-  private status(body: string): ReturnType<FetchLike> {
-    const f = this.statusFail;
-    if (f) return problem(f.status, f.reason ?? "unavailable", {}, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
-    this.statusReports.push(JSON.parse(body));
-    return Promise.resolve({ status: 204, headers: { get: () => null }, text: () => Promise.resolve("") });
   }
 
   private heartbeat(body: string): ReturnType<FetchLike> {

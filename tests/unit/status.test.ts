@@ -1,14 +1,14 @@
 // The device status report (T107, decisions 202 and 624): the state the device works out from its own files, the order in
-// which states win, the failure history that a success does not wipe, and how often the report goes. Throwaway folders only.
+// which states win, and the failure history that a success does not wipe. Throwaway folders only.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { sessionDir } from "../../src/ask/session.js";
-import { backoff, reportStatus, send } from "../../src/cli/engine.js";
+import { backoff, send } from "../../src/cli/engine.js";
 import { askDir, Box, readState, writeBinding } from "../../src/state/store.js";
 import { failing, HISTORY_MAX, noteFailure } from "../../src/status/history.js";
-import { computeStatus, REPORT_EVERY_MS } from "../../src/status/report.js";
+import { computeStatus } from "../../src/status/report.js";
 import { boxOf } from "../helpers/draft.js";
 import { makeEnv, type Env } from "../helpers/env.js";
 import { writeState } from "../helpers/state.js";
@@ -89,65 +89,10 @@ test("a store that cannot be opened gives sends_failing, never silence; a store 
   await send(e.ctx);
   assert.deepEqual(status(e), { state: "not_sending", reason: "sends_failing", last_error: "unavailable" });
   assert.equal(e.ctx.controls().history?.at(-1)?.code, "store_unreadable");
-  assert.equal(await reportStatus(e.ctx), true);
-  assert.deepEqual(e.server.statusReports, [{ state: "not_sending", reason: "sends_failing", last_error: "unavailable" }]);
   writeFileSync(keyFile, key);
   e.clock.now += MIN;
   await send(e.ctx);
   assert.deepEqual(status(e), { state: "active" });
-});
-
-test("the report goes on a change at once and otherwise at most every 15 minutes; a 429 waits for Retry-After", async () => {
-  const e = await makeEnv();
-  const sent = (): unknown[] => e.server.statusReports;
-  assert.equal(await reportStatus(e.ctx), true);
-  assert.deepEqual(sent(), [{ state: "active" }], "state only: no reason, no project, no text");
-  assert.equal(await reportStatus(e.ctx), false);
-  e.clock.now += REPORT_EVERY_MS - 1;
-  assert.equal(await reportStatus(e.ctx), false, "same state within 15 minutes: nothing");
-  e.clock.now += 1;
-  assert.equal(await reportStatus(e.ctx), true, "15 minutes: the same state again");
-  writeState(e.ctx.paths.stateFile, { ...readState(e.ctx.paths.stateFile), global: "paused" });
-  assert.equal(await reportStatus(e.ctx), true, "a change goes at once");
-  assert.deepEqual(sent().slice(-1), [{ state: "paused" }]);
-
-  e.server.statusFail = { status: 429, reason: "rate_limited", retryAfter: 300 };
-  writeState(e.ctx.paths.stateFile, { ...readState(e.ctx.paths.stateFile), global: "on" });
-  const before = e.server.seen.length;
-  assert.equal(await reportStatus(e.ctx), false);
-  assert.equal(e.server.seen.length > before, true, "it was tried");
-  e.server.statusFail = undefined;
-  const tried = e.server.seen.length;
-  e.clock.now += 5 * MIN - 1;
-  assert.equal(await reportStatus(e.ctx), false);
-  assert.equal(e.server.seen.length, tried, "nothing is tried before Retry-After");
-  e.clock.now += 1;
-  assert.equal(await reportStatus(e.ctx), true);
-  assert.deepEqual(sent().slice(-1), [{ state: "active" }]);
-
-  // a refusal without Retry-After still waits a minute
-  e.server.statusFail = { status: 503 };
-  setControls(e, (c) => void (c.server_state = "paused"));
-  assert.equal(await reportStatus(e.ctx), false);
-  e.server.statusFail = undefined;
-  e.clock.now += MIN - 1;
-  assert.equal(await reportStatus(e.ctx), false);
-  e.clock.now += 1;
-  assert.equal(await reportStatus(e.ctx), true);
-});
-
-test("a signed-out or disconnected device reports nothing", async () => {
-  const e = await makeEnv();
-  writeFileSync(e.ctx.paths.disconnectedFile, "1");
-  assert.equal(await reportStatus(e.ctx), false);
-  assert.deepEqual(e.server.statusReports, []);
-});
-
-test("a device the server ended (403 install_disconnected) counts as stopped: no report goes", async () => {
-  const e = await makeEnv();
-  setControls(e, (c) => void (c.blocked = "disconnected"));
-  assert.equal(await reportStatus(e.ctx), false);
-  assert.deepEqual(e.server.statusReports, []);
 });
 
 test("sends are tried again after 1, 2, 4, 8, then every 15 minutes", () => {

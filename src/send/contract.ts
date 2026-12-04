@@ -8,7 +8,6 @@ export const PATHS = {
   installs: "/api/v1/connectors/ai-plugin/installs",
   records: "/api/v1/connectors/ai-plugin/records",
   rotate: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/rotate`,
-  status: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/status`,
   /** Schema 4: replaces `status` (LLD section 4c "Heartbeat"). */
   heartbeat: (id: string): string => `/api/v1/connectors/ai-plugin/installs/${id}/heartbeat`,
   /** DPoP-signed, empty body; 204, also when repeated. */

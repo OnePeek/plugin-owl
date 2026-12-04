@@ -24,14 +24,8 @@ test("test_privacy_fixtures_canaries_never_on_wire: a hostile session (prompt, l
     for (const e of ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"]) handle(JSON.stringify({ hook_event_name: e, session_id: "s-1", cwd: "/work/shop", transcript_path: log, prompt: planted.join(" "), user_email: planted[0] }), env.ctx.paths, "/nowhere/drain.js", adapterFor("claude_code"), false);
     const seen = env.server.seen.length;
     await drain(env.ctx, async (ms) => void (env.clock.now += ms));
-    // the only request is the device status report (decision 621): a closed state, never content
-    const sent = env.server.seen.slice(seen);
-    assert.ok(sent.every((r) => r.method === "POST" && r.path.endsWith("/status")), `nothing to send but the status: ${sent.map((r) => r.path).join(", ")}`);
-    for (const r of sent) {
-      const body = JSON.parse(r.body) as Record<string, unknown>;
-      assert.deepEqual(Object.keys(body).filter((k) => !["state", "reason", "last_error"].includes(k)), [], "the status report has no other field");
-      for (const v of Object.values(body)) assert.match(String(v), /^[a-z_]{1,32}$/, "a closed-shape value, no text");
-    }
+    // nothing was ready to send: no request at all (the heartbeat is the helper's, never the drain's)
+    assert.deepEqual(env.server.seen.slice(seen).map((r) => r.path), [], "nothing on the wire");
     const disk = readdirSync(env.ctx.paths.root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => readFileSync(join(e.parentPath, e.name), "utf8")).join("\n");
     for (const v of planted) assert.ok(!env.server.allBodies.includes(v) && !disk.includes(v));
   }

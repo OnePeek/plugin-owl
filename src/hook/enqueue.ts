@@ -17,7 +17,6 @@ import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf } from "../project/key.js";
 import { readJson, readState, savedState, takeConnected } from "../state/store.js";
-import { reportDue } from "../status/report.js";
 import { HeartbeatTimer } from "../helper/heartbeat.js";
 import type { Controls } from "../cli/ctx.js";
 
@@ -66,8 +65,8 @@ function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: bool
 }
 
 /**
- * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the status
- * changed or is 15 minutes old. Local files only; never fails the hook.
+ * The helper is wanted although no chat opens, compacts or ends: a failed send's next try is due (`retry`), or the
+ * heartbeat is due (Claude Code only). Local files only; never fails the hook.
  */
 function helperDue(home: Paths, retry: boolean, heartbeat = true): boolean {
   if (!existsSync(home.vaultFile)) return false;
@@ -75,8 +74,7 @@ function helperDue(home: Paths, retry: boolean, heartbeat = true): boolean {
     const c = readJson<Controls>(home.controlsFile, {});
     const now = Date.now();
     if (retry && (c.failures ?? 0) > 0 && !c.blocked && (c.next_attempt_at ?? 0) <= now) return true;
-    if (heartbeat && !c.blocked && !existsSync(home.removingFile) && !existsSync(home.disconnectedFile) && HeartbeatTimer.in(home.helperDir).due(now, false)) return true; // the helper's heartbeat, every 15 minutes while hooks fire
-    return reportDue(home, c, now);
+    return heartbeat && !c.blocked && !existsSync(home.removingFile) && !existsSync(home.disconnectedFile) && HeartbeatTimer.in(home.helperDir).due(now, false); // the helper's heartbeat, every 15 minutes while hooks fire
   } catch {
     return false;
   }
