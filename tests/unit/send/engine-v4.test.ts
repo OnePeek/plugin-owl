@@ -72,6 +72,6 @@ test("engine v4: 403 install_disconnected stops sending and deletes unsent work"
   const id = putJob(env, 1);
   env.server.disconnected = true;
   assert.equal(await send(env.ctx, { refs }), "stopped");
-  assert.equal(env.ctx.controls().blocked, "revoked");
+  assert.equal(env.ctx.controls().blocked, "disconnected");
   assert.equal(state(env, id), undefined);
 });

@@ -32,6 +32,11 @@ export class FakeServer {
     const n = this.next;
     return n ?? { kind: "ok", answer: this.answer() };
   }
+  disconnects = 0;
+  async disconnect(): Promise<{ kind: "done" }> {
+    this.disconnects += 1;
+    return { kind: "done" };
+  }
 }
 
 export class FakeOutbox implements Outbox {

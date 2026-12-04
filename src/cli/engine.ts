@@ -13,7 +13,7 @@ import { wipeSpool } from "../state/migrate.js";
 import { allChoices, choiceOf, folderOff, markChoiceSent, offNames, stopsFolder, unsentChoices, yesOf, type Choice } from "../project/choices.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { binding, Box, boundTo, dropOpen, loadState, orderFiles, ordersWait, readOrder, readState, saveOrder, wipeAsk, writeBinding, type Mode, type Order } from "../state/store.js";
-import type { Ctx } from "./ctx.js";
+import type { Controls, Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 import { join } from "node:path";
@@ -549,15 +549,8 @@ async function sendLocked(ctx: Ctx, refs?: ProjectRefs): Promise<SendOutcome> {
     unsignAll(reply.status >= 500 ? true : undefined);
     if (reply.status === 403 && (why === "key_revoked" || why === "install_disconnected" || why === "install_expired")) {
       // schema 4: a disconnected install deletes its unsent work as for a revoked key (LLD section 4c, delivery table)
-      c.blocked = why === "install_expired" ? "expired" : "revoked";
-      if (why !== "install_expired") {
-        dropOpen(ctx.paths.root);
-        deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
-        ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
-        ctx.saveControls(c);
-        await purge(ctx);
-        Object.assign(c, { purge: ctx.controls().purge ?? [] });
-      }
+      if (why === "install_expired") c.blocked = "expired";
+      else await endInstall(ctx, c, why);
     } else if (reply.status === 403 && why === "install_paused") {
       dropOpen(ctx.paths.root);
       c.server_state = "paused";
@@ -575,6 +568,21 @@ async function sendLocked(ctx: Ctx, refs?: ProjectRefs): Promise<SendOutcome> {
     return any ? "sent" : "stopped";
   }
   return any ? "sent" : "idle";
+}
+
+/**
+ * The server says this install is gone (403 `key_revoked` or `install_disconnected`, from a send or a heartbeat): unsent
+ * work is deleted as for a revoked key (LLD section 4c, delivery table) and nothing is sent again. Under the file lock.
+ * `c` is saved here and may be saved again by the caller.
+ */
+export async function endInstall(ctx: Ctx, c: Controls, why: "key_revoked" | "install_disconnected"): Promise<void> {
+  c.blocked = why === "install_disconnected" ? "disconnected" : "revoked";
+  dropOpen(ctx.paths.root);
+  deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
+  ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
+  ctx.saveControls(c);
+  await purge(ctx);
+  Object.assign(c, { purge: ctx.controls().purge ?? [] });
 }
 
 function offline(ctx: Ctx, any: boolean): SendOutcome {

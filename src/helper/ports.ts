@@ -13,11 +13,24 @@ export interface HeartbeatBody {
   due_jobs: number;
   gave_up_jobs: number;
   waiting_review: number;
-  projects?: { project_ref: string; due: number; waiting_review: number; not_sent: number; not_sent_reason?: Reason }[];
+  projects?: HeartbeatProject[];
+}
+
+/** HeartbeatProject (contract): counts, and a label only when the person set it on this device since the last answer. */
+export interface HeartbeatProject {
+  project_ref: string;
+  due: number;
+  waiting_review: number;
+  not_sent: number;
+  not_sent_reason?: Reason;
+  label?: string;
+  label_set_at?: string;
 }
 
 export interface ProjectCoverage {
   project_ref: string;
+  /** The project's current label (newest change the server received); the device shows this one. */
+  label?: string;
   past: "none" | "covered" | "gave_up";
   last_daily_date: string | null;
   last_hourly_at: string | null;
@@ -50,6 +63,8 @@ export type Delivery =
 
 export interface Server {
   heartbeat(body: HeartbeatBody): Promise<HeartbeatEnd>;
+  /** The signed disconnect call (empty body): `done` also when the server had it already. */
+  disconnect(): Promise<{ kind: "done" } | { kind: "wait"; retryAfterMs: number } | { kind: "offline" } | { kind: "needs_signin" }>;
 }
 
 /** The written reports, before and after signing. `put` must be idempotent by job id (a crash between put and the move). */

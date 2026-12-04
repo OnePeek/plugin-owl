@@ -115,7 +115,7 @@ export class SpoolOutbox implements Outbox {
     const deliveries = ids.map((id) => deliveryOf(id, items.get(jobItemId(id))));
     writeJsonPrivate(this.d.listFile, deliveries.filter((x) => x.kind === "later").map((x) => x.job_id));
     const blocked = ctx.controls().blocked;
-    const problem = blocked === "revoked" ? "disconnected" : blocked === "reconnect" || blocked === "scope" || blocked === "expired" ? "needs_signin" : undefined;
+    const problem = blocked === "revoked" || blocked === "disconnected" ? "disconnected" : blocked === "reconnect" || blocked === "scope" || blocked === "expired" ? "needs_signin" : undefined;
     return { deliveries, ...(problem ? { problem } : {}) };
   }
 }
