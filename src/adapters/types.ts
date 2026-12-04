@@ -46,8 +46,8 @@ export interface Adapter {
   /** The tool's own user-level folder (its config), from the environment the helper runs in. */
   defaultHome(env: Readonly<Record<string, string>>): string;
   /**
-   * AIP-J6: the tool's user-level hook file, which the installer edits. Undefined for a tool whose hooks come with its own
-   * plug-in package (Claude Code: the plug-in manifest, spec 9.1).
+   * AIP-J6: the tool's user-level hook file, which the installer edits. Claude Code's comes from the plug-in's own
+   * hooks/hooks.json and is skipped while that plug-in is enabled (`ownPlugin`).
    */
   hookFile?: HookFile;
 }

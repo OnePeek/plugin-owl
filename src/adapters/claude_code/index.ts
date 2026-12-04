@@ -1,7 +1,7 @@
 // The Claude Code adapter: its hook input, and where its settings and plug-in list are. It never opens a session log.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { matcherGroups } from "../hookfiles.js";
+import { matcherGroups, type HookGroup } from "../hookfiles.js";
 import type { Adapter, HookInput } from "../types.js";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -25,10 +25,19 @@ export const claudeCode: Adapter = {
   hookFile: {
     path: (toolHome) => join(toolHome, "settings.json"),
     installed: (toolHome) => existsSync(toolHome),
-    ...matcherGroups({ SessionStart: 5, Stop: 5, PreCompact: 5, SessionEnd: 5 }),
+    ...matcherGroups(pluginHooks), // the plug-in's own hooks/hooks.json is the one list of events, matchers and timeouts
     ownPlugin: (toolHome) => pluginEnabled(join(toolHome, "settings.json")),
   },
 };
+
+/**
+ * The events, matchers and timeouts of the plug-in's hooks/hooks.json (shipped in the package beside dist/), so hooks the
+ * installer writes into settings.json are exactly the plug-in's. Read only when the installer writes, never in a hook.
+ */
+export function pluginHooks(file: URL | string = new URL("../../../../hooks/hooks.json", import.meta.url)): Record<string, HookGroup[]> {
+  const doc = JSON.parse(readFileSync(file, "utf8")) as { hooks: Record<string, { matcher?: string; hooks: { timeout: number }[] }[]> };
+  return Object.fromEntries(Object.entries(doc.hooks).map(([ev, groups]) => [ev, groups.map((g) => ({ ...(g.matcher === undefined ? {} : { matcher: g.matcher }), timeouts: g.hooks.map((h) => h.timeout) }))]));
+}
 
 /** The plug-in's name in `.claude-plugin/plugin.json`; Claude Code keys enabled plug-ins as `<name>@<marketplace>`. */
 const PLUGIN = "onepeek-owl";
