@@ -23,9 +23,13 @@ export const realGit: GitExec = (args) =>
     execFile("git", [...args], { env, timeout: 10_000, maxBuffer: 1 << 20, windowsHide: true }, (err, out) => resolve(err ? undefined : String(out)));
   });
 
-/** The one history command, exactly as the LLD writes it. */
+/**
+ * The one history command, exactly as the LLD writes it. git matches --author as a pattern over "Name <email>", so the
+ * address goes in with its angle brackets under --fixed-strings: the whole address, literally, whatever the repo's
+ * grep.patternType says (john@co.com never matches bigjohn@co.com, and '.' is a dot, not any character).
+ */
 export function logArgs(project: string, email: string, since: string, until: string): string[] {
-  return ["-C", project, "log", `--author=${email}`, "--no-merges", "-n", String(MAX_COMMITS), `--since=${since}`, `--until=${until}`, "--format=%aI%x1f%s", "--shortstat"];
+  return ["-C", project, "log", "--fixed-strings", `--author=<${email}>`, "--no-merges", "-n", String(MAX_COMMITS), `--since=${since}`, `--until=${until}`, "--format=%aI%x1f%s", "--shortstat"];
 }
 
 export const emailArgs = (project: string): string[] => ["-C", project, "config", "--get", "user.email"];
