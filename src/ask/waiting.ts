@@ -40,6 +40,8 @@ export interface WaitingReviewStore {
   waiting(projectRef: string, now: number): Promise<WaitingReviewItem[]>;
   /** Yes: filtered again and queued with `asked: true`; No: only a content-free "no" is queued. Clears the marker when none is left. */
   settle(answers: readonly ReviewAnswer[], now: number): Promise<void>;
+  /** The items were put in a review box: they are never offered again (closed or unanswered, they become a No). */
+  offered(ids: readonly string[], now: number): Promise<void>;
 }
 
 /** Written by the store: items of this project wait; `until` is when the oldest one expires. */
@@ -75,4 +77,4 @@ export function waitingProjects(paths: Pick<Paths, "root">, now: number): number
 }
 
 /** Until the helper's store is joined in: nothing waits, nothing is settled. */
-export const NO_WAITING_STORE: WaitingReviewStore = { waiting: async () => [], settle: async () => undefined };
+export const NO_WAITING_STORE: WaitingReviewStore = { waiting: async () => [], settle: async () => undefined, offered: async () => undefined };

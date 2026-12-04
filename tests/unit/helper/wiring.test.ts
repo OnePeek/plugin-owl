@@ -7,7 +7,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { noteServerClock } from "../../../src/ask/clock.js";
 import { waitingFor } from "../../../src/ask/waiting.js";
-import { send } from "../../../src/cli/engine.js";
+import { applyAnswers, send } from "../../../src/cli/engine.js";
+import { BOX_EXPIRY_MS } from "../../../src/ask/items.js";
+import { reviewAtPrompt } from "../../../src/ask/review.js";
+import { NO_V3_NAMES } from "../../../src/clean/v3.js";
+import { reviewWaiting } from "../../../src/mcp/review.js";
 import { drainWithHelper } from "../../../src/cli/drain.js";
 import { CtxLocal, type HelperWiring } from "../../../src/helper/ctx.js";
 import { ReviewWaitingStore } from "../../../src/helper/review.js";
@@ -150,4 +154,43 @@ test("drain: no helper for other tools and none when the install is broken; the 
     assert.equal(runner.calls.length, 0);
     assert.ok(env.server.accepted.length > 0, "the hourly draft went");
   }
+});
+
+test("review box for daily and past items: offered once; closed or left unanswered it is a No at once and never offered again", async () => {
+  const env = await makeEnv();
+  const c = includeShop(env.ctx);
+  const box = boxOf(env.ctx);
+  const store = new ReviewWaitingStore(box, env.ctx.paths);
+  store.put(waitingOf(J1, env.clock.now, ["Led the schema change.", "Mentored a new teammate."]));
+  const deps = { paths: env.ctx.paths, store, now: () => env.clock.now, names: async () => NO_V3_NAMES };
+  const note = reviewAtPrompt(box, "chat-1", c.key, env.clock.now);
+  const token = /token "([A-Za-z0-9_-]{32})"/.exec(note ?? "")?.[1];
+  assert.ok(token, "the first prompt gets the review note");
+  const shown = await reviewWaiting(deps, { token });
+  assert.match(shown.text, /For the person to review: 2\./);
+  assert.deepEqual(await store.waiting(c.ref, env.clock.now), [], "offered once: not offered again");
+  assert.equal(waitingFor(env.ctx.paths, c.ref, env.clock.now), false, "the next chat gets no note for them");
+  await applyAnswers(env.ctx);
+  assert.equal(answeredYes(store.get(J1)!), undefined, "the box may still be answered");
+  env.clock.now += BOX_EXPIRY_MS; // closed with Esc or left unanswered: the box is over
+  await applyAnswers(env.ctx);
+  assert.deepEqual([...answeredYes(store.get(J1)!)!], [], "every offered item is a No");
+  assert.equal(store.count(), 0);
+});
+
+test("review box for daily and past items: a newer box ends the old one; its unanswered items are a No", async () => {
+  const env = await makeEnv();
+  const c = includeShop(env.ctx);
+  const box = boxOf(env.ctx);
+  const store = new ReviewWaitingStore(box, env.ctx.paths);
+  store.put(waitingOf(J1, env.clock.now, ["Led the schema change."]));
+  const deps = { paths: env.ctx.paths, store, now: () => env.clock.now, names: async () => NO_V3_NAMES };
+  const token = /token "([A-Za-z0-9_-]{32})"/.exec(reviewAtPrompt(box, "chat-1", c.key, env.clock.now) ?? "")?.[1];
+  await reviewWaiting(deps, { token });
+  store.put(waitingOf(J2, env.clock.now, ["Ran the release."]));
+  const again = /token "([A-Za-z0-9_-]{32})"/.exec(reviewAtPrompt(box, "chat-2", c.key, env.clock.now) ?? "")?.[1];
+  assert.match((await reviewWaiting(deps, { token: again })).text, /For the person to review: 1\./, "only the new item is offered");
+  await applyAnswers(env.ctx);
+  assert.deepEqual([...answeredYes(store.get(J1)!)!], [], "the replaced box's item is a No");
+  assert.equal(answeredYes(store.get(J2)!), undefined, "the new box may still be answered");
 });

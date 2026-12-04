@@ -843,6 +843,11 @@ export async function applyAnswers(ctx: Ctx): Promise<void> {
   const now = ctx.now();
   const open = openItems(box, now);
   try {
+    await new ReviewWaitingStore(box, ctx.paths).closeOffered(open, now); // daily and past items whose box is over: No at once
+  } catch {
+    // the next run
+  }
+  try {
     await ctx.drafts.expire(box.who, (w) => !open.includes(w.id) && now - w.createdAt >= BOX_EXPIRY_MS, now);
   } catch {
     // the next run

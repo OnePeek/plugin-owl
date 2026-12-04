@@ -54,17 +54,33 @@ export class ReviewWaitingStore extends WaitingStore implements WaitingReviewSto
     if (root === undefined) return [];
     return this.all()
       .filter((w) => w.root === root && now - Date.parse(w.made_at) < WAITING_MAX_MS)
-      .flatMap((w) => w.flagged.flatMap((f, i): WaitingReviewItem[] => (w.answers?.[String(i)] === undefined ? [{ id: itemId(w.job_id, i), kind: w.kind, projectRef, topic: f.topic, text: f.text, at: Date.parse(w.made_at) }] : [])))
+      .flatMap((w) => w.flagged.flatMap((f, i): WaitingReviewItem[] => (unanswered(w, i) && w.offered?.[String(i)] === undefined ? [{ id: itemId(w.job_id, i), kind: w.kind, projectRef, topic: f.topic, text: f.text, at: Date.parse(w.made_at) }] : [])))
       .sort((a, b) => a.at - b.at);
   }
 
-  async settle(answers: readonly ReviewAnswer[], _now: number): Promise<void> {
-    const byJob = new Map<string, ReviewAnswer[]>();
-    for (const a of answers) {
-      const p = parseId(a.id);
-      if (p) byJob.set(p.jobId, [...(byJob.get(p.jobId) ?? []), a]);
+  async offered(ids: readonly string[], now: number): Promise<void> {
+    for (const [jobId, list] of byJob(ids.map((id) => ({ id, yes: false })))) {
+      const w = this.get(jobId);
+      if (!w) continue;
+      const got = { ...(w.offered ?? {}) };
+      for (const i of list.map((a) => parseId(a.id)!.i)) if (i < w.flagged.length) got[String(i)] ??= now;
+      super.put({ ...w, offered: got });
+      this.mark(w.root);
     }
-    for (const [jobId, list] of byJob) {
+  }
+
+  /**
+   * A review box closed with Esc, left unanswered, replaced or whose chat ended (LLD 4c "Review box"): every item it offered
+   * that has no answer is a No at once, for daily and past items as for hourly ones. `open`: the items of the box that may
+   * still be answered (src/ask/items.ts openItems).
+   */
+  async closeOffered(open: readonly string[], now: number): Promise<void> {
+    const no = this.all().flatMap((w) => w.flagged.flatMap((_, i) => (unanswered(w, i) && w.offered?.[String(i)] !== undefined && !open.includes(itemId(w.job_id, i)) ? [{ id: itemId(w.job_id, i), yes: false }] : [])));
+    if (no.length > 0) await this.settle(no, now);
+  }
+
+  async settle(answers: readonly ReviewAnswer[], _now: number): Promise<void> {
+    for (const [jobId, list] of byJob(answers)) {
       const w = this.get(jobId);
       if (!w) continue;
       const got = { ...(w.answers ?? {}) };
@@ -78,4 +94,15 @@ export class ReviewWaitingStore extends WaitingStore implements WaitingReviewSto
   }
 }
 
-const stillOpen = (w: Waiting): boolean => w.flagged.some((_, i) => w.answers?.[String(i)] === undefined);
+const unanswered = (w: Waiting, i: number): boolean => w.answers?.[String(i)] === undefined;
+/** Still to be offered: the hooks' marker stays while one is (an offered item waits only for its box's answer). */
+const stillOpen = (w: Waiting): boolean => w.flagged.some((_, i) => unanswered(w, i) && w.offered?.[String(i)] === undefined);
+
+function byJob(answers: readonly ReviewAnswer[]): Map<string, ReviewAnswer[]> {
+  const m = new Map<string, ReviewAnswer[]>();
+  for (const a of answers) {
+    const p = parseId(a.id);
+    if (p) m.set(p.jobId, [...(m.get(p.jobId) ?? []), a]);
+  }
+  return m;
+}

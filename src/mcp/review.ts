@@ -61,5 +61,6 @@ export async function reviewWaiting(d: ReviewDeps, args: unknown): Promise<{ tex
   if (show.length === 0) return NOTHING;
   const ground: Ground = { installId: t.installId, accountId: t.accountId, consentVersion: t.consentVersion, key: t.key, yes: t.yes, epoch: t.epoch, origin: "background" };
   if (!openBatch(box, t.sessionId, ground, show, now)) return NOTHING;
+  await d.store.offered(show.map((i) => i.id), now); // offered once: closed or unanswered, they are a No (never offered again)
   return { text: `For the person to review: ${show.length}.${ASK(show.map((i) => itemQuestion(i.text)))}`, isError: false };
 }

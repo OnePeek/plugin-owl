@@ -22,6 +22,8 @@ export interface Waiting {
   root?: string;
   /** The person's answers so far, by index in `flagged`; when every flagged item has one, the helper writes the report. */
   answers?: Record<string, boolean>;
+  /** Items put in a review box, by index in `flagged`, with the time: never offered again; unanswered when the box is over, a No. */
+  offered?: Record<string, number>;
 }
 
 /** Every flagged item has an answer: the indexes said Yes to, else undefined. */
