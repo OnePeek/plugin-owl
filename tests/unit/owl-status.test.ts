@@ -10,7 +10,9 @@ import { owlStatus, NOT_CONNECTED_TOOL, OFF_EVERYWHERE, OFF_HERE, INSIGHTS_OFF }
 import { projectOf } from "../../src/project/key.js";
 import { setChoice } from "../../src/project/choices.js";
 import { noEmailDir, projectKey, projectRefsDir, readState, writeBinding } from "../../src/state/store.js";
-import { NEEDS_RESET, PAUSED_EVERYWHERE, PAUSED_HERE, REVOKED, UNFINISHED } from "../../src/words/state.js";
+import { FORMAT_REFUSED, NEEDS_RESET, PAUSED_EVERYWHERE, PAUSED_HERE, REVOKED, UNFINISHED } from "../../src/words/state.js";
+import { status as statusCommand } from "../../src/cli/commands.js";
+import { noteFailure } from "../../src/status/history.js";
 import { boxOf } from "../helpers/draft.js";
 import { connectViaLoopback, makeEnv, type Env } from "../helpers/env.js";
 import { writeState } from "../helpers/state.js";
@@ -175,6 +177,29 @@ test("what stops Owl: one state sentence with its command, last (J17, J18b, J19)
   }
   assert.equal(PAUSED_HERE, "Owl is paused in this project. To start it here, type /onepeek-owl:resume here.");
   assert.equal(OFF_HERE, "Owl is off in this project. To start it here, type /onepeek-owl:resume here.");
+});
+
+test("format refused, waiting (J18a): owl_status and /onepeek-owl:status give the D5 sentence while the 1 h wait holds", async () => {
+  const w = await world();
+  include(w);
+  const c = w.env.ctx.controls();
+  noteFailure(c, "schema_invalid", w.env.clock.now - 1000);
+  c.next_attempt_at = w.env.clock.now + 3_600_000;
+  w.env.ctx.saveControls(c);
+  assert.equal(FORMAT_REFUSED, "OnePeek refused Owl's record format (schema_invalid). Owl tries again every hour. If this stays, update Owl or type /onepeek-owl:reset.");
+  assert.equal(w.status().split("\n").at(-1), FORMAT_REFUSED);
+  const said: string[] = [];
+  statusCommand(w.env.ctx, { line: (l) => void said.push(l) });
+  assert.equal(said.filter((l) => l === FORMAT_REFUSED).length, 1);
+  assert.ok(!said.some((l) => l.startsWith("Not sending: sends failing")), "one sentence, not two");
+  // the wait is over, or a later send worked: no format sentence
+  w.env.clock.now += 3_600_001;
+  assert.notEqual(w.status().split("\n").at(-1), FORMAT_REFUSED);
+  w.env.clock.now -= 3_600_001;
+  const ok = w.env.ctx.controls();
+  ok.last_send_at = w.env.clock.now;
+  w.env.ctx.saveControls(ok);
+  assert.notEqual(w.status().split("\n").at(-1), FORMAT_REFUSED);
 });
 
 test("an unfinished disconnect wins over everything (D5)", async () => {

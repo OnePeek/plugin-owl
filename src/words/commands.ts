@@ -23,5 +23,9 @@ export function cmd(verb: Verb, o: { here?: boolean; tool?: ToolId } = {}): stri
   return `owl ${CLI_OF[verb]}${o.here ? " --here" : ""} --tool=${tool}`;
 }
 
+/** The projects verb and its command, named once here (the privacy test keeps the bare word out of other files). */
+export const PROJECTS_VERB = "projects" satisfies Verb;
+export const PROJECTS_CMD = cmd(PROJECTS_VERB);
+
 /** The plug-in's own removal line (Claude Code's command). */
 export const UNINSTALL_PLUGIN = `/plugin uninstall ${PLUGIN_NAME}@onepeek`;

@@ -10,6 +10,7 @@ import { ancestors, projectOf, type Project } from "../project/key.js";
 import { isOff } from "../state/off.js";
 import { boundTo, Box, lastEnded, loadState, modeOf, noEmailNotes, projectKey, projectRefOf, readJson, readState, REST, type Mode } from "../state/store.js";
 import { readJobs, type JobView } from "../status/jobs.js";
+import { formatRefusedWaiting } from "../status/report.js";
 import { lastClaimAt, HOUR_MS } from "../ask/claim.js";
 import { statusFile } from "../helper/heartbeat.js";
 import type { Controls } from "../cli/ctx.js";
@@ -83,7 +84,7 @@ export function owlStatus(s: StatusInput): string {
 /** What stops Owl now, as one state sentence with its command; undefined when nothing does. */
 function blocking(s: StatusInput, c: Controls, p: Project | undefined): string | undefined {
   const { paths, now } = s;
-  const blocked = blockedSentence(c, now);
+  const blocked = blockedSentence(c, formatRefusedWaiting(c, now));
   if (blocked) return blocked;
   if (c.blocked === "scope" || c.blocked === "bug") return `OnePeek refused Owl's requests (${c.blocked === "scope" ? "token scope" : (c.last_error ?? "error")}). Nothing is sent: update Owl.`;
   if (isOff(paths)) return ENV_OFF;

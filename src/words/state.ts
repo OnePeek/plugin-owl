@@ -1,7 +1,7 @@
 // The state sentences and the lines the person sees in Claude (LLD 4d "Lines the person sees in Claude" and "State
 // sentences"): one module, used by `/onepeek-owl:status`, `owl_status` and the hooks. Each names a command the person can
 // type; none names a flag.
-import { cmd, UNINSTALL_PLUGIN, type TypedVerb } from "./commands.js";
+import { cmd, PROJECTS_CMD, UNINSTALL_PLUGIN, type TypedVerb } from "./commands.js";
 
 export const NOT_CONNECTED = `Not connected to OnePeek. To connect, type ${cmd("connect")}.`;
 export const ALREADY_CONNECTED = `This computer is already connected. To replace its connection (lost key or a fresh start), type ${cmd("reset")}.`;
@@ -24,10 +24,9 @@ export const notTyped = (verb: TypedVerb): string => `Only the person can start 
 export const BLOCKED: Record<string, string> = { revoked: REVOKED, disconnected: REVOKED, expired: KEY_EXPIRED, reconnect: SIGN_IN_ENDED, needs_reset: NEEDS_RESET };
 
 /** The sentence for what stops sending now, or undefined. `schema_invalid` without a block is the 1 h wait (record 929). */
-export function blockedSentence(c: { blocked?: string; last_error?: string; next_attempt_at?: number }, now: number): string | undefined {
+export function blockedSentence(c: { blocked?: string }, formatRefused: boolean): string | undefined {
   if (c.blocked) return BLOCKED[c.blocked];
-  if (c.last_error === "schema_invalid" && (c.next_attempt_at ?? 0) > now) return FORMAT_REFUSED;
-  return undefined;
+  return formatRefused ? FORMAT_REFUSED : undefined; // formatRefusedWaiting (status/report): a 422 schema_invalid, waiting 1 h
 }
 
 // ---- lines shown once in Claude (hook `systemMessage`) ----
@@ -53,9 +52,9 @@ export function connectedLine(email: string | undefined, insights: boolean): str
 export const includedLine = (label: string): string => `OnePeek Owl: ${label} is included. Owl is reading your last 30 days of commits here now; the first hourly note comes after about an hour of work in this project.`;
 /** A daily or past job of this project waits for a git user.email (LLD 4d; Captain's S3 ruling: no word "past"). */
 /** `owl_status`, a project the person did not include. */
-export const NOT_INCLUDED = `not included. To include it, the person types ${cmd("projects")}`;
+export const NOT_INCLUDED = `not included. To include it, the person types ${PROJECTS_CMD}`;
 export const NO_EMAIL_WAITING = "Owl is waiting: this project has no git email";
 export const noEmailLine = (): string => `OnePeek ${NO_EMAIL_WAITING}. Set git's user.email here to the address on your commits (git config user.email <address>); Owl goes on as soon as it is set.`;
-export const projectOffLine = (name: string): string => `OnePeek Owl: logging work in ${name} is off. To choose on a page on this computer, type ${cmd("projects")}.`;
-export const otherNameLine = (label: string): string => `OnePeek Owl: this project is included as ${label}. To give it another name, type ${cmd("projects")}.`;
-export const labelKeptLine = (label: string): string => `OnePeek Owl: that name cannot be used, so this project is called ${label}. To change it, type ${cmd("projects")}.`;
+export const projectOffLine = (name: string): string => `OnePeek Owl: logging work in ${name} is off. To choose on a page on this computer, type ${PROJECTS_CMD}.`;
+export const otherNameLine = (label: string): string => `OnePeek Owl: this project is included as ${label}. To give it another name, type ${PROJECTS_CMD}.`;
+export const labelKeptLine = (label: string): string => `OnePeek Owl: that name cannot be used, so this project is called ${label}. To change it, type ${PROJECTS_CMD}.`;

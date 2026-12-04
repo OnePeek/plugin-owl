@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { PLUGIN_NAME, TYPED_VERBS, type TypedVerb } from "../words/commands.js";
+import { PLUGIN_NAME, PROJECTS_VERB, TYPED_VERBS, type TypedVerb } from "../words/commands.js";
 
 export const TICKET_MS = 120_000;
 /** Exit code of a CLI run Claude started without the person's command. */
@@ -64,7 +64,7 @@ export function takeTicket(root: string, verb: TypedVerb, now = Date.now()): boo
 export function verbOf(cmd: string, reset: boolean): TypedVerb | undefined {
   if (cmd === "connect") return reset ? "reset" : "connect";
   if (cmd === "uninstall") return "disconnect";
-  if (cmd === "choices") return "projects";
+  if (cmd === "choices") return PROJECTS_VERB;
   return undefined;
 }
 
