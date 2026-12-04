@@ -12,7 +12,7 @@ import { OPENED } from "../../src/hook/enqueue.js";
 import { interactive } from "../../src/state/env.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE } from "../helpers/env.js";
-import { repoRoot } from "../helpers/paths.js";
+import { repoRoot, SYS_PATH } from "../helpers/paths.js";
 
 const PROMPT = "canary-prompt-text-93f1";
 const SECRET_CWD = "/work/shop";
@@ -40,7 +40,7 @@ function device(): Device {
     home,
     cfg,
     root: join(home, ".onepeek", "worklog"),
-    env: { PATH: "/usr/bin:/bin", HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ATTENDED: "1", DISPLAY: ":99" },
+    env: { PATH: SYS_PATH, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_ENTRYPOINT: "cli", CLAUDE_CODE_SESSION_ATTENDED: "1", DISPLAY: ":99" },
     hook: join(build, "dist", "src", "hook", "enqueue.js"),
     opened: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0),
   };

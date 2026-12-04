@@ -87,6 +87,7 @@ test("the git check itself: variable arguments, other commands and hidden names 
 test("no source file opens a session log, and the one git call finds the project folder", () => {
   const src = join(repoRoot(), "src");
   for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"/, f);
-  // the one git call finds the project folder (LLD 4a); it reads no commits
-  assert.deepEqual(readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => gitUses(f.replaceAll("\\", "/"), readFileSync(join(src, f), "utf8"))), ['project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
+  // the git call that finds the project folder (LLD 4a), and Owl v3's one git port (LLD 4c: own-commit list and origin URL; its
+  // argument lists are asserted exactly in tests/unit/git/log.test.ts). Nothing else runs git.
+  assert.deepEqual(readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => gitUses(f.replaceAll("\\", "/"), readFileSync(join(src, f), "utf8"))).sort(), ['git/log.ts "git"', 'project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);
 });

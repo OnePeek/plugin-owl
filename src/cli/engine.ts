@@ -1,7 +1,7 @@
 // The helper's pipeline: checked draft or choice -> spool -> sign under the lock -> send. A draft of another install or account,
 // without consent, or of a project that is off now is deleted, never sent.
 import { existsSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { buildContent, buildGap, choiceContent, insightContent, type BuildMeta, type Content } from "../record/build.js";
+import { buildContent, buildGap, choiceContent, insightContent, isJobContent, type BuildMeta, type Content } from "../record/build.js";
 import { validateRecord } from "../record/schema.js";
 import { rulesSha256 } from "../rules.js";
 import { GENESIS, signRecord, type SignedRecord } from "../sign/chain.js";
@@ -13,7 +13,7 @@ import { wipeSpool } from "../state/migrate.js";
 import { allChoices, choiceOf, folderOff, markChoiceSent, offNames, stopsFolder, unsentChoices, yesOf, type Choice } from "../project/choices.js";
 import { Drafts, type DeleteReason } from "../insight/drafts.js";
 import { binding, Box, boundTo, dropOpen, loadState, orderFiles, ordersWait, readOrder, readState, saveOrder, wipeAsk, writeBinding, type Mode, type Order } from "../state/store.js";
-import type { Ctx } from "./ctx.js";
+import type { Controls, Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 import { join } from "node:path";
@@ -76,18 +76,31 @@ function deleteBound(ctx: Ctx, reason: DeleteReason): void {
 /** `hold`: not sent, and not deleted either, because what decides it cannot be read now. */
 type Verdict = "go" | "hold" | "gone";
 
+/** Schema 4: the keyed `project_ref` (hex 64) of each included project, to its folder. Only the helper can make them (it holds the project key and reads the origin). */
+export type ProjectRefs = ReadonlyMap<string, string>;
+
+/** What the helper's send brings that a send from a hook does not. */
+export interface SendOptions {
+  refs?: ProjectRefs;
+}
+
 /**
  * May this content still be sent by the connected install? The project's own choice decides, as it is right now. The choices
  * and the modes are read once for all that is asked of one judge, so what is sent and what is deleted rest on the same read.
  */
-function judge(ctx: Ctx, box: Box | undefined): (it: Item) => Verdict {
+function judge(ctx: Ctx, box: Box | undefined, refs?: ProjectRefs): (it: Item) => Verdict {
   let seen: (ReturnType<typeof readChoices> & ReturnType<typeof loadState>) | undefined;
   return (it) => {
     if (!it.draft) return "go"; // a question about a lost receipt has no content
     const { content, choice, account_id, yes } = it.draft;
     if (!content || !box || it.boundTo !== box.who.installId || account_id !== box.who.accountId || content.consent_version !== box.who.consentVersion) return "gone";
+    const job = isJobContent(content);
+    // a job report names its project by the keyed ref: without the helper's refs it is not known which folder that is
+    if (job && !refs) return "hold";
+    const root = job ? refs!.get(content.project_ref) : undefined;
+    if (job && root === undefined) return "gone"; // no included project has this ref now
     const { all, sure, state, bad } = (seen ??= { ...readChoices(box), ...loadState(ctx.paths.stateFile) });
-    const c = all.find((x) => (choice ? x.key === choice.key : x.ref === content.project_ref));
+    const c = all.find((x) => (choice ? x.key === choice.key : job ? x.path === root : x.ref === content.project_ref));
     if (!c) return sure ? "gone" : "hold";
     if (choice) return c.rev === choice.rev ? "go" : "gone";
     if (!c.included || yes !== yesOf(c)) return "gone";
@@ -104,13 +117,13 @@ const isGap = (i: Item): boolean => i.signed?.record.kind === "held" || i.signed
 const keyUnreadable = (ctx: Ctx): boolean => !Box.open(ctx.paths) && binding(ctx.paths) !== undefined;
 
 /** Deletes what may not be sent any more, also bytes a network error left signed. Unknown who is connected: nothing is touched. */
-function dropStale(ctx: Ctx): void {
+function dropStale(ctx: Ctx, refs?: ProjectRefs): void {
   const who = boundTo(ctx.paths);
   const install = ctx.vault().install?.install_id;
   if (!who || !install || who.installId !== install) return;
   const box = Box.open(ctx.paths);
   const blind = !box && who.consent; // one read of the binding said yes, so a read that failed deletes nothing
-  const verdict = judge(ctx, box);
+  const verdict = judge(ctx, box, refs);
   const waits = (i: Item): boolean => ctx.now() - i.created <= ageOf(ctx); // a damaged choice does not hold up the rest for ever
   const stale = (i: Item): boolean => {
     const v = verdict(i);
@@ -233,7 +246,7 @@ function gate(ctx: Ctx): SendOutcome | undefined {
  * one install per request. No signed record outlives the send unsent, except after a network error, when the next send
  * retries the SAME bytes first (the server answers an already stored record_hash with its original receipt).
  */
-export async function send(ctx: Ctx): Promise<SendOutcome> {
+export async function send(ctx: Ctx, opts: SendOptions = {}): Promise<SendOutcome> {
   const v = ctx.vault();
   if (!v.install || !ctx.signer()) return "idle";
   const early = gate(ctx);
@@ -242,11 +255,11 @@ export async function send(ctx: Ctx): Promise<SendOutcome> {
     await withLock(ctx.paths.lockFile, async () => {
       if (ordersWait(ctx.paths)) await purge(ctx);
       await sweepDrafts(ctx);
-      dropStale(ctx);
+      dropStale(ctx, opts.refs);
     }, 0);
     return early;
   }
-  const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx), 120_000);
+  const r = await withLock(ctx.paths.lockFile, () => sendLocked(ctx, opts.refs), 120_000);
   return r.ok ? r.value : "wait";
 }
 
@@ -256,7 +269,7 @@ function byteFit(sz: number, bytes: number, n: number): boolean {
   return n === 0 || bytes + sz <= BATCH_BYTES;
 }
 
-async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
+async function sendLocked(ctx: Ctx, refs?: ProjectRefs): Promise<SendOutcome> {
   const early = gate(ctx); // re-read under the lock: a pause typed while this helper waited wins
   if (early) return early;
   const v = ctx.vault();
@@ -305,7 +318,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       unsignAll();
       return any ? "sent" : (now ?? "wait");
     }
-    dropStale(ctx);
+    dropStale(ctx, refs);
     if (keyUnreadable(ctx)) {
       unsignAll();
       return any ? "sent" : "wait";
@@ -318,7 +331,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     // 1. signed bytes still unsent after a network error: retried first, unchanged, one unbroken run of them
     const signed = items.filter((i) => i.state === "signed" && i.installId === installId && (i.boundTo === installId || i.lost) && i.signed).sort((x, y) => x.signed!.record.seq - y.signed!.record.seq);
     // the first that may not go now and may not be deleted: nothing at its place or behind it is sent
-    const verdict = judge(ctx, box);
+    const verdict = judge(ctx, box, refs);
     const stuck = signed.find((i) => !isGap(i) && verdict(i) !== "go")?.signed!.record.seq ?? Infinity;
     // a question goes alone: what was signed behind it may extend another record at its place
     const run = signed.findIndex((i, n) => i.signed!.record.seq >= stuck || (n > 0 && (i.lost || signed[n - 1]!.lost || i.signed!.record.seq !== signed[n - 1]!.signed!.record.seq + 1)));
@@ -381,7 +394,7 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     const c = ctx.controls();
     let reply: Reply;
     const may = (): boolean => {
-      const now = judge(ctx, Box.open(ctx.paths));
+      const now = judge(ctx, Box.open(ctx.paths), refs);
       return gate(ctx) === undefined && !ordersWait(ctx.paths) && !keyUnreadable(ctx) && picked.every((i) => isGap(i) || now(i) === "go");
     };
     const post = (): Promise<Reply> => api.call("POST", PATHS.records, { token: token!, json: { records: picked.map((i) => i.signed as SignedRecord) }, may });
@@ -455,7 +468,8 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
         ctx.saveControls(c);
         continue;
       }
-      if (rec.kind !== "insights" && rec.kind !== "project_choice" && rec.kind !== "withheld") {
+      const report = rec.kind === "hourly" || rec.kind === "daily" || rec.kind === "past";
+      if (rec.kind !== "insights" && rec.kind !== "project_choice" && rec.kind !== "withheld" && !report) {
         for (const it of picked) unsign(it);
         // Owl is too old or too new for the server: it tries again later, at the latest after an update
         if (BUILD_REASONS.includes(why)) c.next_attempt_at = ctx.now() + UPDATE_WAIT_MS;
@@ -466,20 +480,36 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
       for (const later of picked.slice(at)) unsign(later, false); // re-chained on the next round
       notStoredFrom(rec.seq + 1);
       const named = refusedText(reply.body);
-      if ((why === "content_held" || why === "injection_screen") && !target.trimmed && rec.kind === "insights" && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
+      if ((why === "content_held" || why === "injection_screen") && !target.trimmed && (rec.kind === "insights" || (report && rec.outcome === "insights")) && named.items.length + named.skills.length > 0 && (rec.items ?? []).some((_, i) => !named.items.includes(i))) {
         ctx.spool.append({ t: "trimmed", id: target.id, at: ctx.now(), ...named }); // the rest is signed at the same seq, once (AIP-E4)
         ctx.saveControls(c);
         continue;
       }
       ctx.spool.append({ t: "held", id: target.id, at: ctx.now(), reason: why ?? "schema_invalid" });
       // asked again first: after a No or a pause nothing more is signed
-      if (gate(ctx) === undefined && !ordersWait(ctx.paths) && judge(ctx, Box.open(ctx.paths))(target) === "go") {
+      if (gate(ctx) === undefined && !ordersWait(ctx.paths) && judge(ctx, Box.open(ctx.paths), refs)(target) === "go") {
         const m = meta(ctx, rec.seq, rec.prev_hash, new Date(ctx.now()).toISOString(), rec.key_store); // dated when signed
         signedItem(target, signRecord(buildGap(m, "held", why ?? "schema_invalid"), signer), true);
       }
       ctx.saveControls(c);
       if (why === "no_insights_consent") setConsent(ctx, false, ""); // the next `controls` say it anew
       continue;
+    }
+    if (reply.status === 409 && why === "job_already_recorded") {
+      // schema 4: the server holds another report of this job (or a daily window that overlaps it). Nothing of this request is
+      // stored and the duplicate takes no seq: the job counts as acked, its draft goes, and what was behind it is signed again
+      const idx = (reply.body as { failed_index?: number } | undefined)?.failed_index;
+      const target = typeof idx === "number" && idx >= 0 && idx < picked.length ? picked[idx]! : undefined;
+      const k = target?.signed?.record.kind;
+      if (target && !target.lost && (k === "hourly" || k === "daily" || k === "past")) {
+        for (const it of picked) unsign(it, it === target ? false : undefined);
+        ctx.spool.append({ t: "dropped", id: target.id, at: ctx.now(), why: "job_already_recorded" });
+        const expected = (reply.body as { expected_seq?: number } | undefined)?.expected_seq;
+        if (typeof expected === "number") notStoredFrom(expected);
+        ctx.saveControls(c);
+        any = true;
+        continue;
+      }
     }
     if (reply.status === 409 && (why === "seq_gap" || why === "seq_conflict" || why === "prev_hash_mismatch")) {
       // UC-PLG-004: read expected_seq; when it is the seq after our last receipt, re-derive from there once; else the chain is lost
@@ -517,16 +547,10 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     }
     // every other server answer makes the records again at the next send (AIP-D12); a 5xx may come from in between
     unsignAll(reply.status >= 500 ? true : undefined);
-    if (reply.status === 403 && (why === "key_revoked" || why === "install_expired")) {
-      c.blocked = why === "key_revoked" ? "revoked" : "expired";
-      if (why === "key_revoked") {
-        dropOpen(ctx.paths.root);
-        deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
-        ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
-        ctx.saveControls(c);
-        await purge(ctx);
-        Object.assign(c, { purge: ctx.controls().purge ?? [] });
-      }
+    if (reply.status === 403 && (why === "key_revoked" || why === "install_disconnected" || why === "install_expired")) {
+      // schema 4: a disconnected install deletes its unsent work as for a revoked key (LLD section 4c, delivery table)
+      if (why === "install_expired") c.blocked = "expired";
+      else await endInstall(ctx, c, why);
     } else if (reply.status === 403 && why === "install_paused") {
       dropOpen(ctx.paths.root);
       c.server_state = "paused";
@@ -544,6 +568,21 @@ async function sendLocked(ctx: Ctx): Promise<SendOutcome> {
     return any ? "sent" : "stopped";
   }
   return any ? "sent" : "idle";
+}
+
+/**
+ * The server says this install is gone (403 `key_revoked` or `install_disconnected`, from a send or a heartbeat): unsent
+ * work is deleted as for a revoked key (LLD section 4c, delivery table) and nothing is sent again. Under the file lock.
+ * `c` is saved here and may be saved again by the caller.
+ */
+export async function endInstall(ctx: Ctx, c: Controls, why: "key_revoked" | "install_disconnected"): Promise<void> {
+  c.blocked = why === "install_disconnected" ? "disconnected" : "revoked";
+  dropOpen(ctx.paths.root);
+  deleteBound(ctx, "revoked"); // before `blocked` is saved: from then on no send comes here again
+  ctx.spool.forget(new Set(ctx.spool.items().filter((i) => i.state === "pending" || i.state === "held" || (i.state === "signed" && !i.lost)).map((i) => i.id)));
+  ctx.saveControls(c);
+  await purge(ctx);
+  Object.assign(c, { purge: ctx.controls().purge ?? [] });
 }
 
 function offline(ctx: Ctx, any: boolean): SendOutcome {
@@ -756,9 +795,12 @@ async function carryOut(ctx: Ctx, o: Order): Promise<void> {
 /** The owner's unsent work in the spool, not a project choice (a No must be told). */
 function forgetWork(ctx: Ctx, o: Order): void {
   const work = ctx.spool.items().filter((i) => {
-    if ((i.state !== "pending" && i.state !== "held" && i.state !== "signed") || i.lost || (i.draft?.content?.kind !== "insights" && i.draft?.content?.kind !== "withheld")) return false;
+    const k = i.draft?.content?.kind;
+    if ((i.state !== "pending" && i.state !== "held" && i.state !== "signed") || i.lost || !i.draft || (k !== "insights" && k !== "withheld" && !isJobContent(i.draft.content))) return false;
     if (o.reason === "consent_off" && i.state === "signed" && i.signed?.record.kind === "held") return false; // content-free: it tells the server of the refused one
-    return i.boundTo === o.installId && i.draft.account_id === o.accountId && (!o.projects || o.projects.includes(i.draft.content.project_ref));
+    // a job report names its project by the keyed ref; the order names it by the choice's own ref, kept with the draft
+    const project = isJobContent(i.draft.content) ? i.draft.project_id : i.draft.content.project_ref;
+    return i.boundTo === o.installId && i.draft.account_id === o.accountId && (!o.projects || (project !== undefined && o.projects.includes(project)));
   });
   ctx.spool.forget(new Set(work.map((i) => i.id)));
 }
