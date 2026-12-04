@@ -3,7 +3,7 @@
 // a content-free No); at most four go into one box, word for word; the rest wait for a later chat. This text is part of the
 // rules hash.
 import { screenV3, type V3Names } from "../clean/v3.js";
-import { itemQuestion, lastBatch, openBatch, showable, type Ground } from "../ask/items.js";
+import { endBatch, itemQuestion, lastBatch, openBatch, showable, type Ground } from "../ask/items.js";
 import { takeReview } from "../ask/review.js";
 import { quiet } from "../ask/token.js";
 import type { ReviewAnswer, WaitingReviewItem, WaitingReviewStore } from "../ask/waiting.js";
@@ -61,6 +61,11 @@ export async function reviewWaiting(d: ReviewDeps, args: unknown): Promise<{ tex
   if (show.length === 0) return NOTHING;
   const ground: Ground = { installId: t.installId, accountId: t.accountId, consentVersion: t.consentVersion, key: t.key, yes: t.yes, epoch: t.epoch, origin: "background" };
   if (!openBatch(box, t.sessionId, ground, show, now)) return NOTHING;
-  await d.store.offered(show.map((i) => i.id), now); // offered once: closed or unanswered, they are a No (never offered again)
+  try {
+    await d.store.offered(show.map((i) => i.id), now); // offered once: closed or unanswered, they are a No (never offered again)
+  } catch {
+    endBatch(box); // not marked, so not shown: the box closes and the items wait for a later chat, never shown twice
+    return NOTHING;
+  }
   return { text: `For the person to review: ${show.length}.${ASK(show.map((i) => itemQuestion(i.text)))}`, isError: false };
 }

@@ -103,14 +103,16 @@ for (const fault of FAULTS) {
           return p99(ms);
         };
         // the hook's own work is a few ms (an in-process test below); one stalled process start on a loaded computer must
-        // not decide the answer, so a missed round is measured again; a hook that is slow itself misses every round
+        // not decide the answer, so a missed round brings all ROUNDS and the hook fails when most of them miss
         const rounds = [round()];
-        while (rounds.at(-1)! >= P99_MS && rounds.length < ROUNDS) rounds.push(round());
-        const p = rounds.at(-1)!;
-        said.push(`${event} ${rounds.map((x) => x.toFixed(0)).join("/")} ms`);
-        assert.ok(p < P99_MS, `${event} (${fault}) p99 ${rounds.map((x) => x.toFixed(0)).join(", ")} ms over ${ROUNDS} rounds (load ${loadavg()[0]!.toFixed(1)})`);
+        if (rounds[0]! >= P99_MS) while (rounds.length < ROUNDS) rounds.push(round());
+        const missed = rounds.filter((x) => x >= P99_MS).length;
+        const all = rounds.map((x) => x.toFixed(0)).join("/");
+        said.push(`${event} ${all} ms`);
+        assert.ok(missed * 2 < ROUNDS, `${event} (${fault}) p99 ${all} ms: ${missed} of ${rounds.length} rounds missed (load ${loadavg()[0]!.toFixed(1)})`);
       }
     } finally {
+      console.log(`R1 p99 (${fault}, load ${loadavg().map((x) => x.toFixed(1)).join(" ")}): ${said.join(", ")}`); // every round, a miss too
       s.undo();
       try {
         rmSync(s.home, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
@@ -118,7 +120,6 @@ for (const fault of FAULTS) {
         // a detached helper may still write there; the OS cleans the temp folder
       }
     }
-    console.log(`R1 p99 (${fault}, load ${loadavg().map((x) => x.toFixed(1)).join(" ")}): ${said.join(", ")}`);
   });
 }
 

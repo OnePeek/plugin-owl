@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { noteServerClock } from "../../../src/ask/clock.js";
 import { waitingFor } from "../../../src/ask/waiting.js";
 import { applyAnswers, send } from "../../../src/cli/engine.js";
-import { BOX_EXPIRY_MS } from "../../../src/ask/items.js";
+import { BOX_EXPIRY_MS, openItems } from "../../../src/ask/items.js";
 import { reviewAtPrompt } from "../../../src/ask/review.js";
 import { NO_V3_NAMES } from "../../../src/clean/v3.js";
 import { reviewWaiting } from "../../../src/mcp/review.js";
@@ -176,6 +176,23 @@ test("review box for daily and past items: offered once; closed or left unanswer
   await applyAnswers(env.ctx);
   assert.deepEqual([...answeredYes(store.get(J1)!)!], [], "every offered item is a No");
   assert.equal(store.count(), 0);
+});
+
+test("review box for daily and past items: when the offered mark fails the box closes unshown and the items wait for a later chat", async () => {
+  const env = await makeEnv();
+  const c = includeShop(env.ctx);
+  const box = boxOf(env.ctx);
+  const store = new ReviewWaitingStore(box, env.ctx.paths);
+  store.put(waitingOf(J1, env.clock.now, ["Led the schema change."]));
+  const failing = Object.assign(Object.create(store) as ReviewWaitingStore, { offered: async (): Promise<void> => Promise.reject(new Error("disk full")) });
+  const tokenFor = (chat: string): string | undefined => /token "([A-Za-z0-9_-]{32})"/.exec(reviewAtPrompt(box, chat, c.key, env.clock.now) ?? "")?.[1];
+  const failed = await reviewWaiting({ paths: env.ctx.paths, store: failing, now: () => env.clock.now, names: async () => NO_V3_NAMES }, { token: tokenFor("chat-1") });
+  assert.doesNotMatch(failed.text, /For the person to review/, "no box is shown");
+  assert.deepEqual(openItems(box, env.clock.now), [], "the box is closed");
+  assert.equal((await store.waiting(c.ref, env.clock.now)).length, 1, "the item still waits");
+  const shown = await reviewWaiting({ paths: env.ctx.paths, store, now: () => env.clock.now, names: async () => NO_V3_NAMES }, { token: tokenFor("chat-2") });
+  assert.match(shown.text, /For the person to review: 1\./, "a later chat shows it, once");
+  assert.deepEqual(await store.waiting(c.ref, env.clock.now), []);
 });
 
 test("review box for daily and past items: a newer box ends the old one; its unanswered items are a No", async () => {

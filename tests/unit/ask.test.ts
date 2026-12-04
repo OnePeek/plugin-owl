@@ -385,16 +385,29 @@ test("parallel takes of one token: one gets it", async () => {
   const cwd = shop(w);
   include(w, cwd);
   const t = opened(w, cwd);
-  const js = `import { takeToken } from ${JSON.stringify(join(repoRoot(), "dist/src/ask/token.js"))}; import { pathsFor } from ${JSON.stringify(join(repoRoot(), "dist/src/paths.js"))}; import { existsSync } from "node:fs"; while (!existsSync(process.argv[2])); process.stdout.write(takeToken(process.argv[1], ${T0}, pathsFor(process.argv[3])) ? "1" : "0");`;
+  // each child says "r" once loaded, then waits for the go file: all eight race the take together, however slow their start
+  const js = `import { takeToken } from ${JSON.stringify(join(repoRoot(), "dist/src/ask/token.js"))}; import { pathsFor } from ${JSON.stringify(join(repoRoot(), "dist/src/paths.js"))}; import { existsSync } from "node:fs"; process.stdout.write("r"); while (!existsSync(process.argv[2])); process.stdout.write(takeToken(process.argv[1], ${T0}, pathsFor(process.argv[3])) ? "1" : "0");`;
   const go = join(w.dir, "go");
+  let ready = 0;
+  let allReady = (): void => undefined;
+  const loaded = new Promise<void>((r) => (allReady = r));
   const runs = Array.from({ length: 8 }, () => new Promise<string>((resolve) => {
-    const c = spawn(process.execPath, ["--input-type=module", "-e", js, t, go, w.paths.root], { stdio: ["ignore", "pipe", "inherit"], env: { PATH: process.env["PATH"] ?? "", HOME: w.dir } });
+    // "--": a token may start with "-", which node would take as its own option
+    const c = spawn(process.execPath, ["--input-type=module", "-e", js, "--", t, go, w.paths.root], { stdio: ["ignore", "pipe", "inherit"], env: { PATH: process.env["PATH"] ?? "", HOME: w.dir } });
     let out = "";
-    c.stdout.on("data", (d) => (out += String(d)));
-    c.on("close", () => resolve(out));
+    c.stdout.on("data", (d) => {
+      out += String(d);
+      if (String(d).includes("r") && ++ready === 8) allReady();
+    });
+    c.on("close", () => {
+      if (!out.includes("r") && ++ready === 8) allReady(); // a child that died before loading must not hang the test; its "" fails below
+      resolve(out.replace("r", ""));
+    });
   }));
-  await new Promise((r) => setTimeout(r, 800));
+  await loaded;
   writeFileSync(go, "");
+  const got = await Promise.all(runs);
+  assert.ok(got.every((o) => o === "0" || o === "1"), `every child answered: ${JSON.stringify(got)}`);
   assert.equal((await Promise.all(runs)).join("").replace(/0/g, ""), "1");
 });
 
