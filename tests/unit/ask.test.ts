@@ -182,7 +182,7 @@ test("test_unanswered_is_no", () => {
   assert.deepEqual(unsentChoices(w.box), []);
   assert.equal(readFileList(w).some((f) => f.includes("times")), false, "no times for a project that is not included");
   const later = onAsk(ev("SessionStart", cwd, "chat-9"), w.paths, true, T0 + 2 * HOUR);
-  assert.match(later?.systemMessage ?? "", /\/onepeek-projects/);
+  assert.match(later?.systemMessage ?? "", /\/onepeek-owl:projects/);
   assert.equal(onAsk(ev("SessionStart", cwd, "chat-10"), w.paths, true, T0 + 4 * HOUR), undefined, "one line, once");
 });
 

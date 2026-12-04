@@ -78,6 +78,18 @@
           }
         ]
       }
+    ],
+    "UserPromptExpansion": [
+      {
+        "matcher": "onepeek-owl:(connect|reset|disconnect|projects)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v node >/dev/null 2>&1 || exec sh \"${CLAUDE_PLUGIN_ROOT}/hooks/need-node.sh\"; exec node \"${CLAUDE_PLUGIN_ROOT}/dist/src/hook/enqueue.js\"",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   }
 }

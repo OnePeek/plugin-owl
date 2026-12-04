@@ -95,7 +95,7 @@ for (const end of ["cancel", "timeout"] as const) {
     const rb = await b.ended;
     assert.deepEqual(b.opened, []);
     assert.equal(rb.ok, false);
-    assert.match(rb.why ?? "", /try \/onepeek-connect again/);
+    assert.match(rb.why ?? "", /to try again, type \/onepeek-owl:connect/);
     assert.ok(existsSync(paths.askedFile), "the hook never opens again");
     assert.deepEqual(left(paths).filter((n) => !n.endsWith(".ended")), []);
     const c = await waiting(paths);

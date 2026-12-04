@@ -628,7 +628,7 @@ const noSpace = (): (() => void) => {
   Box.prototype.create = fail;
   return (): void => void Object.assign(Box.prototype, { write, create });
 };
-const HOW = /\/onepeek-projects/;
+const HOW = /\/onepeek-owl:projects/;
 
 for (const before of [false, true]) {
   const when = before ? "from before the box is shown" : "from after the box is shown";
@@ -686,7 +686,7 @@ for (const before of [false, true]) {
     }
     assert.match(out.systemMessage ?? "", /could not save your No .*paused everywhere/);
     assert.match(out.systemMessage ?? "", HOW);
-    assert.match(out.systemMessage ?? "", /\/onepeek-resume/);
+    assert.match(out.systemMessage ?? "", /\/onepeek-owl:resume/);
     assert.equal(orders(f.env).length, 1, "what waits is still deleted");
     await send(f.env.ctx);
     assert.equal(insights(f.env), 0);
@@ -741,7 +741,7 @@ for (const mode of ["paused", "off"] as const) {
       if (s.startsWith("This project is now")) writeFileSync(`${paths.stateFile}.lock`, `${process.pid}-full`);
     } };
     assert.equal(orderMode(paths, out, mode, w.dir), false);
-    assert.match(w.env.lines.join(), /nothing is sent while Owl is paused everywhere.*then \/onepeek-resume/);
+    assert.match(w.env.lines.join(), /nothing is sent while Owl is paused everywhere.*then type \/onepeek-owl:resume/);
     assert.ok(folderOff(paths.stateFile, w.dir));
     assert.equal(readState(paths.stateFile).global, "paused", "for every later process");
     const said = w.env.lines.join("\n");

@@ -65,7 +65,7 @@ const include = (w: World, cwd: string, yes = true): Project => {
   setChoice(w.box, p, yes, T0 - HOUR);
   return p;
 };
-/** `/onepeek-off --here` and `/onepeek-on --here`, through the command itself. */
+/** `/onepeek-owl:off here` and `/onepeek-owl:resume here`, through the command itself. */
 const here = (w: World, dir: string, mode: "off" | "paused" | "on" = "off"): void => setMode({ paths: w.paths } as Ctx, { line: () => undefined }, mode, dir);
 /** A mark an older build left: a key, no name. */
 const oldMark = (w: World, dir: string): void => writeState(w.paths.stateFile, { ...readState(w.paths.stateFile), projects: { [projectKey(dir)]: "off" } });

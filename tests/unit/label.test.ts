@@ -1,5 +1,5 @@
 // The project label (LLD 4c "Project label"; decisions 700, 704, 721): the rules, the default, the follow-up name box,
-// the rename, and the /onepeek-status report lines. Sample folders and codes only.
+// the rename, and the /onepeek-owl:status report lines. Sample folders and codes only.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
@@ -14,6 +14,7 @@ import { checkLabel, defaultLabel, labelKept, LABEL_MAX } from "../../src/projec
 import { LINE_OTHER_NAME, NAME_QUESTION, nameQuestion, projectQuestion, YES_OTHER_NAME, type BoxQuestion } from "../../src/project/question.js";
 import { reportLines, type JobView } from "../../src/status/jobs.js";
 import { Box, writeBinding, type Binding } from "../../src/state/store.js";
+import { includedLine } from "../../src/words/state.js";
 
 const T0 = Date.parse("2026-11-20T10:00:00.000Z");
 const WHO: Binding = { installId: "install-1", accountId: "account-a", consent: true, consentVersion: "v1" };
@@ -110,7 +111,7 @@ for (const [what, said, label, line] of answers) {
     const out = onAsk(boxEv("PostToolUse", cwd, q, said, "call-2"), w.paths, true, T0 + 1);
     const c = choiceOf(w.box, projectOf(cwd)!.key)!;
     assert.deepEqual([c.included, c.label], [true, label]);
-    assert.equal(out?.systemMessage, line ? labelKept("sample-shop") : undefined);
+    assert.equal(out?.systemMessage, line ? labelKept("sample-shop") : includedLine(label)); // D4: the included line names the chosen label
     // the answer is used once
     onAsk(boxEv("PostToolUse", cwd, q, "Project 1", "call-2"), w.paths, true, T0 + 2);
     assert.equal(choiceOf(w.box, projectOf(cwd)!.key)!.label, label);
@@ -141,9 +142,9 @@ test("name box: the plain Yes opens no name box; two equal names give the line i
   onAsk(ev("SessionStart", cwd), w.paths, true, T0);
   const q = projectQuestion(projectOf(cwd)!);
   onAsk(boxEv("PreToolUse", cwd, q), w.paths, true, T0);
-  assert.equal(onAsk(boxEv("PostToolUse", cwd, q, "Yes"), w.paths, true, T0), undefined);
+  assert.deepEqual(onAsk(boxEv("PostToolUse", cwd, q, "Yes"), w.paths, true, T0), { systemMessage: includedLine("sample-shop"), helper: true }); // no box, the D4 included line
   assert.equal(nameQuestion("Project 2", "Project 2"), undefined);
-  assert.match(LINE_OTHER_NAME("Project 2"), /\/onepeek-projects/);
+  assert.match(LINE_OTHER_NAME("Project 2"), /\/onepeek-owl:projects/);
 });
 
 // ---- rename
@@ -164,11 +165,11 @@ test("rename: only an included project, only a name that passes the rules, trimm
   assert.equal(choiceOf(w.box, p.key)!.label, "Sample tools", "a later choice keeps the name");
 });
 
-// ---- /onepeek-status lines
+// ---- /onepeek-owl:status lines
 
 const job = (o: Partial<JobView>): JobView => ({ kind: "daily", project_ref: "ref-1", window: { from: "2026-11-19", to: "2026-11-19" }, state: "due", ...o });
 
-test("/onepeek-status: due, gave up and not sent, each with its reason, newest first, labels by ref", () => {
+test("/onepeek-owl:status: due, gave up and not sent, each with its reason, newest first, labels by ref", () => {
   const label = (ref: string): string => (ref === "ref-1" ? "sample-shop" : "a project");
   const lines = reportLines(
     [

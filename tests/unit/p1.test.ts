@@ -131,7 +131,7 @@ test("test_no_file_before_sign_in: no event writes a file; only starting Connect
   assert.deepEqual(readdirSync(home), []);
   const p = pathsFor(join(tmp(), "worklog"));
   for (const e of EVENTS) handle(event(e), p, "/nowhere/drain.js", adapterFor("claude_code"), true);
-  assert.deepEqual(existsSync(p.root) ? readdirSync(p.root) : [], ["asked"]);
+  assert.deepEqual(existsSync(p.root) ? readdirSync(p.root) : [], ["asked", "typed"]); // starting Connect also leaves its own one-use connect ticket (D2)
 });
 
 for (const other of [true, false]) {
@@ -166,7 +166,7 @@ test("test_connecting_delete_race: a disconnect while another process keeps writ
 });
 
 test("test_second_connect_real_reason: the connect that waited says why the open page ended", async () => {
-  for (const [answer, why] of [["error=access_denied", /^you cancelled in the browser; try/], ["code=WRONG", /^sign-in did not finish; try/]] as const) {
+  for (const [answer, why] of [["error=access_denied", /^you cancelled in the browser; to try again, type/], ["code=WRONG", /^sign-in did not finish; to try again, type/]] as const) {
     const env = await makeEnv({ connected: false });
     const port = await freePort();
     let url = "";

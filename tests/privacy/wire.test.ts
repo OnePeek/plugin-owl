@@ -83,7 +83,13 @@ test("the git check itself: variable arguments, other commands and hidden names 
 
 test("no source file opens a session log, and the one git call finds the project folder", () => {
   const src = join(repoRoot(), "src");
-  for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) assert.doesNotMatch(readFileSync(join(src, f), "utf8"), /transcript_path|\.claude\/projects|"projects"/, f);
+  // src/words/commands.ts names the command verb "projects" (/onepeek-owl:projects, D1) and opens no file; elsewhere the bare word stays out
+  for (const f of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts"))) {
+    const text = readFileSync(join(src, f), "utf8");
+    const words = f.replaceAll("\\", "/") === "words/commands.ts";
+    if (words) assert.doesNotMatch(text, /node:fs|readFile|readdir/, f);
+    assert.doesNotMatch(words ? text.replace(/"projects"/g, "") : text, /transcript_path|\.claude\/projects|"projects"/, f);
+  }
   // the git call that finds the project folder (LLD 4a), and Owl v3's one git port (LLD 4c: own-commit list and origin URL; its
   // argument lists are asserted exactly in tests/unit/git/log.test.ts). Nothing else runs git.
   assert.deepEqual(readdirSync(src, { recursive: true, encoding: "utf8" }).filter((n) => n.endsWith(".ts")).flatMap((f) => gitUses(f.replaceAll("\\", "/"), readFileSync(join(src, f), "utf8"))).sort(), ['git/log.ts "git"', 'project/key.ts execFileSync("git", ["rev-parse", "--git-common-dir"], {']);

@@ -100,7 +100,7 @@ for (const [name, mode, inFolder] of [["pause", "paused", false], ["off", "off",
       assert.equal(here(paths), "paused");
       const said = env.lines.join("\n");
       assert.match(said, /Owl is paused everywhere, so nothing is sent/);
-      assert.match(said, inFolder ? /run the command again, then \/onepeek-resume/ : /run the command again/);
+      assert.match(said, inFolder ? /run the command again, then type \/onepeek-owl:resume/ : /run the command again/);
       env.lines.length = 0;
       resumed = orderMode(paths, say(env), "on", undefined);
       assert.match(env.lines.join(), /stays paused/);
@@ -224,11 +224,11 @@ test("an install from before this file is paused: status says what to run, and a
   rmSync(runFile(paths));
   status(env.ctx, say(env));
   assert.match(env.lines.join("\n"), /Capture: paused/);
-  assert.match(env.lines.join("\n"), /\/onepeek-resume/);
+  assert.match(env.lines.join("\n"), /\/onepeek-owl:resume/);
   env.lines.length = 0;
   assert.equal(await connectViaLoopback(env, true, true), true);
   assert.equal(here(paths), "paused", "a pause is not lifted by signing in again");
-  assert.match(env.lines.join("\n"), /\/onepeek-resume/);
+  assert.match(env.lines.join("\n"), /\/onepeek-owl:resume/);
   assert.equal(orderMode(paths, say(env), "on", undefined), true);
   env.lines.length = 0;
   status(env.ctx, say(env));
@@ -271,7 +271,7 @@ test("on here, while Owl is paused everywhere, says that it is", async () => {
   rmSync(runFile(w.paths));
   assert.equal(orderMode(w.paths, say(w.env), "on", w.dir), true);
   assert.equal(here(w.paths), "paused");
-  assert.match(w.env.lines.join("\n"), /\/onepeek-resume/);
+  assert.match(w.env.lines.join("\n"), /\/onepeek-owl:resume/);
 });
 
 test("a missing file closes every gate", async () => {
@@ -427,7 +427,7 @@ test("a No in the open box while the choice key cannot be read: told, and it nam
   writeFileSync(key, "short");
   const m = answer(w, "No").systemMessage ?? "";
   assert.match(m, NOT_SAVED);
-  assert.match(m, /\/onepeek-projects/);
+  assert.match(m, /\/onepeek-owl:projects/);
   assert.deepEqual(answer(w, "Yes"), {});
   const other = { tool_input: { questions: [{ question: "Use tabs?", header: "Style", options: [] }] }, tool_response: { answers: { "Use tabs?": "No" } } };
   assert.deepEqual(answer(w, "No", other), {}, "another box is none of Owl's business");
@@ -439,7 +439,7 @@ test("a No in a second box in the same chat: told; it voids no Yes, as before", 
   const m = answer(w, "No", { tool_use_id: "call-2" }).systemMessage ?? "";
   assert.match(m, NOT_SAVED);
   assert.match(m, /still counts/);
-  assert.match(m, /\/onepeek-projects/);
+  assert.match(m, /\/onepeek-owl:projects/);
   assert.equal(choiceOf(boxOf(w.env.ctx), w.mine.key)?.included, true);
   assert.deepEqual(answer(w, "Yes", { tool_use_id: "call-2" }), {});
   assert.deepEqual(answer(w, "No"), {}, "the box that counts is saved, silently");

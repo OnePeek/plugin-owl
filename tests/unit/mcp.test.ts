@@ -112,7 +112,7 @@ test("the program ends when the tool stops reading its answers", async () => {
 
 test(".mcp.json starts the built program and nothing else", () => {
   const j = JSON.parse(readFileSync(join(repoRoot(), ".mcp.json"), "utf8")) as unknown;
-  assert.deepEqual(j, { mcpServers: { owl: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/dist/src/mcp/main.js"] } } });
+  assert.deepEqual(j, { mcpServers: { owl: { command: "node", args: ["${CLAUDE_PLUGIN_ROOT}/dist/src/mcp/main.js"], env: { CLAUDE_PROJECT_DIR: "${CLAUDE_PROJECT_DIR}" } } } }); // D3: owl_status knows this project
   assert.ok(existsSync(MAIN));
 });
 
@@ -140,7 +140,10 @@ test("test_owl_reads_no_chat_or_commits: no transcript, no git, and the program 
   for (const [f, s] of reached()) {
     // the one git call of LLD 4a finds the project folder; any other use still fails
     const one = f.endsWith("project/key.js") ? s.replace('execFileSync("git", ["rev-parse", "--git-common-dir"], {', "").replace('? "folder" : "git" }', "") : s;
-    const code = one.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
+    // the command words (src/words) name the verb "projects" (/onepeek-owl:projects) and open no file
+    if (/src\/words\//.test(f)) assert.ok(!/node:fs|readFile|readdir/.test(s), f);
+    const words = /src\/words\//.test(f) ? one.replace(/["'`]projects["'`]/g, "") : one;
+    const code = words.replace(/^\s*(?:\/\/|\*|\/\*).*$/gm, "");
     assert.ok(!/transcript|["'`](?:projects|git)["'`]|\bgit\s+(?:log|show|diff|rev-)/.test(code), f);
   }
   const home = mkdtempSync(join(tmpdir(), "owl-mcp-"));

@@ -6,6 +6,7 @@ import type { DeleteReason } from "../insight/drafts.js";
 import { open, seal } from "../keystore/crypto.js";
 import type { Paths } from "../paths.js";
 import { removeDir } from "./remove.js";
+import { connectedLine } from "../words/state.js";
 
 export type Mode = "on" | "paused" | "off";
 
@@ -451,11 +452,11 @@ export class Box {
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
-/** The one line after Connect (decision 621): the account email, kept only until the next message shows it. */
+/** The one line after Connect (decision 621; LLD 4d): the account email and the insights answer, kept only until shown. */
 const connectedFile = (root: string): string => join(root, "connected.json");
 
-export function noteConnected(root: string, email: string | undefined): void {
-  writeJsonPrivate(connectedFile(root), email ? { email } : {});
+export function noteConnected(root: string, email: string | undefined, insights = true): void {
+  writeJsonPrivate(connectedFile(root), { ...(email ? { email } : {}), insights });
 }
 
 /** A disconnect leaves no email behind. */
@@ -463,15 +464,113 @@ export function dropConnected(root: string): void {
   rmSync(connectedFile(root), { force: true });
 }
 
-/** The line, once: of many hooks exactly one takes the note (an atomic rename). */
-export function takeConnected(root: string): string | undefined {
-  const mine = `${connectedFile(root)}.${randomBytes(6).toString("hex")}.taken`;
+/** Takes a note once: of many hooks exactly one gets it (an atomic rename). */
+function takeOnce<T>(file: string, keep?: string): T | undefined {
+  const mine = `${file}.${randomBytes(6).toString("hex")}.taken`;
   try {
-    renameSync(connectedFile(root), mine);
+    renameSync(file, mine);
   } catch {
     return undefined;
   }
-  const { email } = readJson<{ email?: unknown }>(mine, {});
+  const v = readJson<T | undefined>(mine, undefined);
+  try {
+    if (keep) renameSync(mine, keep);
+  } catch {
+    // only the later read is lost
+  }
   rmSync(mine, { force: true });
-  return typeof email === "string" && email !== "" ? `OnePeek Owl is connected to ${email}` : "OnePeek Owl is connected";
+  return v;
+}
+
+/** The line, once. */
+export function takeConnected(root: string): string | undefined {
+  const v = takeOnce<{ email?: unknown; insights?: unknown }>(connectedFile(root));
+  if (v === undefined) return undefined;
+  return connectedLine(typeof v.email === "string" && v.email !== "" ? v.email : undefined, v.insights !== false);
+}
+
+/**
+ * A connect that ended without connecting (LLD 4d, J3/J4): `connect/ended-note.json` `{why}`, one of the fixed reasons.
+ * The hook shows it once at the next message (it is renamed to `ended-last.json`, which `owl_status` still reads); a
+ * connect that connects removes both.
+ */
+const endedDir = (root: string): string => join(root, "connect");
+const endedNote = (root: string): string => join(endedDir(root), "ended-note.json");
+const endedLast = (root: string): string => join(endedDir(root), "ended-last.json");
+
+export function noteEnded(root: string, why: string): void {
+  mkdirSync(endedDir(root), { recursive: true, mode: 0o700 });
+  writeJsonPrivate(endedNote(root), { why });
+}
+
+export function dropEnded(root: string): void {
+  rmSync(endedDir(root), { recursive: true, force: true });
+}
+
+/** The reason, once (for the hook's line). */
+export function takeEnded(root: string): string | undefined {
+  const v = takeOnce<{ why?: unknown }>(endedNote(root), endedLast(root));
+  return typeof v?.why === "string" ? v.why : undefined;
+}
+
+/** The last reason, shown or not (for `owl_status`); reads only. */
+export function lastEnded(root: string): string | undefined {
+  for (const f of [endedNote(root), endedLast(root)]) {
+    const v = readJson<{ why?: unknown }>(f, {});
+    if (typeof v.why === "string") return v.why;
+  }
+  return undefined;
+}
+
+/** The helper's no-email notes (LLD 4d, record 928): `notes/no-git-email/<choice key>` `{since, label}`. */
+export const noEmailDir = (root: string): string => join(root, "notes", "no-git-email");
+export interface NoEmailNote {
+  key: string;
+  since: string;
+  label: string;
+}
+export function noEmailNotes(root: string): NoEmailNote[] {
+  let names: string[];
+  try {
+    names = readdirSync(noEmailDir(root)).filter((n) => !n.includes("."));
+  } catch {
+    return [];
+  }
+  return names.flatMap((key) => {
+    const v = readJson<{ since?: unknown; label?: unknown }>(join(noEmailDir(root), key), {});
+    return typeof v.label === "string" && typeof v.since === "string" ? [{ key, since: v.since, label: v.label }] : [];
+  });
+}
+
+/**
+ * The helper's project-ref note (S3, T107 partial-2 decision 2): `notes/project-refs/<choice key>` `{project_ref}`, the keyed ref
+ * the job ledger names this project by. No label, no path. Absent or unreadable: undefined (callers fall back).
+ */
+export const projectRefsDir = (root: string): string => join(root, "notes", "project-refs");
+export function projectRefOf(root: string, key: string): string | undefined {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) return undefined;
+  const ref = readJson<{ project_ref?: unknown }>(join(projectRefsDir(root), key), {}).project_ref;
+  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
+}
+
+/**
+ * The no-email line for this project, at most once a UTC day (LLD 4d): of many hooks exactly one gets it (an exclusive
+ * create of `notes/no-git-email-shown/<key>.<day>`; older days of the key go). False: no note, or shown today already.
+ */
+export function takeNoEmailToday(root: string, key: string, now: number): boolean {
+  if (!/^[0-9a-f]{64}$/.test(key) || !existsSync(join(noEmailDir(root), key))) return false;
+  const dir = join(root, "notes", "no-git-email-shown");
+  const day = new Date(now).toISOString().slice(0, 10);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, `${key}.${day}`), "", { flag: "wx", mode: 0o600 });
+  } catch {
+    return false; // shown today, or the folder cannot be written: never a line twice
+  }
+  try {
+    for (const n of readdirSync(dir)) if (n.startsWith(`${key}.`) && n !== `${key}.${day}`) rmSync(join(dir, n), { force: true });
+  } catch {
+    // an old marker only takes room
+  }
+  return true;
 }

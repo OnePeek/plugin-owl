@@ -15,10 +15,13 @@ import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../
 import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
-import { placesOf } from "../project/key.js";
+import { placesOf, projectOf } from "../project/key.js";
 import { readJson, readState, savedState, takeConnected } from "../state/store.js";
 import { HeartbeatTimer } from "../helper/heartbeat.js";
 import type { Controls } from "../cli/ctx.js";
+import { noEmailLine, notConnectedLine, OPENING } from "../words/state.js";
+import { onExpansion, writeTicket } from "./typed.js";
+import { noEmailDir, takeEnded, takeNoEmailToday } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -27,8 +30,8 @@ const BOX_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
 /** A person sits at this chat: the same signs as for opening the browser, without the need for a desktop. */
 const attended = (): boolean => interactive(undefined, "darwin");
 
-/** AIP-C3: the one line shown when the browser is about to open. */
-export const OPENED = "OnePeek Owl is opening your browser so you can connect. If no page opens, or to do it later, run /onepeek-connect.";
+/** AIP-C3: the one line shown when the browser is about to open (LLD 4d). */
+export const OPENED = OPENING;
 
 /** Starts a Node script on its own, with only the named environment; the hook never waits for it. */
 function detach(script: string, adapter: Adapter, names: readonly string[], args: string[] = []): void {
@@ -60,6 +63,7 @@ function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: bool
     rmSync(home.askedFile, { force: true }); // `uninstall` ran since the check in handle
     return false;
   }
+  writeTicket(home.root, "connect", ""); // the hook's own sign-in counts as the person's (LLD 4d)
   detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
   return true;
 }
@@ -77,6 +81,27 @@ function helperDue(home: Paths, retry: boolean, heartbeat = true): boolean {
     return heartbeat && !c.blocked && !existsSync(home.removingFile) && !existsSync(home.disconnectedFile) && HeartbeatTimer.in(home.helperDir).due(now, false); // the helper's heartbeat, every 15 minutes while hooks fire
   } catch {
     return false;
+  }
+}
+
+/** J3, J4: a sign-in that ended without connecting is said once, at the next message. */
+function endedLine(home: Paths): string | undefined {
+  try {
+    const why = takeEnded(home.root);
+    return why ? notConnectedLine(why) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** J13: this project's daily or past job waits for a git user.email; said at most once a day per project (LLD 4d). */
+function noEmailToday(home: Paths, cwd: string): string | undefined {
+  try {
+    if (!existsSync(noEmailDir(home.root)) || !existsSync(home.vaultFile)) return undefined; // the usual case: one look
+    const key = projectOf(cwd)?.key;
+    return key && takeNoEmailToday(home.root, key, Date.now()) ? noEmailLine() : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -105,6 +130,10 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
     return undefined;
   }
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return undefined;
+  if (ev["hook_event_name"] === "UserPromptExpansion") {
+    if (adapter.id === DEFAULT_TOOL) onExpansion(ev, home.root); // the person typed the command: its one-use ticket
+    return undefined;
+  }
   if (BOX_EVENTS.has(String(ev["hook_event_name"]))) {
     const said = adapter.id === DEFAULT_TOOL && !disconnected(home, adapter, toolHome) ? onAsk(ev, home, canAsk) : undefined;
     if (said?.helper || helperDue(home, false, adapter.id === DEFAULT_TOOL)) detach(helperJs, adapter, DRAIN_ENV);
@@ -133,9 +162,11 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true, adapter.id === DEFAULT_TOOL))) detach(helperJs, adapter, DRAIN_ENV, name === "start" ? ["--session-start"] : []);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
   // after Connect, the next message shows the one line (decision 621)
-  const line = name === "prompt" && existsSync(home.vaultFile) ? takeConnected(home.root) : undefined;
+  const first = name !== "prompt" ? undefined : existsSync(home.vaultFile) ? takeConnected(home.root) : endedLine(home);
+  const noEmail = (name === "start" || name === "prompt") && adapter.id === DEFAULT_TOOL ? noEmailToday(home, cwd) : undefined;
+  const line = first && noEmail ? `${first} ${noEmail}` : (first ?? noEmail);
   if (!opened && !out && !line) return undefined;
-  const said = opened ? OPENED : line && out?.systemMessage ? `${line}. ${out.systemMessage}` : (line ?? out?.systemMessage);
+  const said = opened ? OPENED : line && out?.systemMessage ? `${line} ${out.systemMessage}` : (line ?? out?.systemMessage);
   return JSON.stringify({ ...out, ...(said ? { systemMessage: said } : {}) });
 }
 

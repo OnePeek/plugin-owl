@@ -19,7 +19,7 @@ import { repoRoot } from "../helpers/paths.js";
 const RUNS = 20; // p99 of 20 runs is the slowest one
 const ROUNDS = 3;
 const P99_MS = 1000;
-const EVENTS = ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd", "PreToolUse", "PostToolUse"] as const;
+const EVENTS = ["SessionStart", "UserPromptSubmit", "Stop", "PreCompact", "SessionEnd", "PreToolUse", "PostToolUse", "UserPromptExpansion"] as const;
 const FAULTS = ["none", "helper missing", "disk full", "key store locked", "server down", "broken job file"] as const;
 type Fault = (typeof FAULTS)[number];
 

@@ -10,9 +10,10 @@ import { withLock } from "./lock.js";
 import { NOT_DELETED, purge } from "./engine.js";
 import type { Ctx } from "./ctx.js";
 import type { Out } from "./commands.js";
+import { cmd } from "../words/commands.js";
 
 const NOT_SAVED = "Your choices could not all be saved. A project you unticked is off, or Owl is paused everywhere. Free some space and run the command again.";
-const LOST = "Your choices could not all be saved, and a project you unticked may still be on. To stop Owl, run /onepeek-pause.";
+const LOST = `Your choices could not all be saved, and a project you unticked may still be on. To stop Owl, type ${cmd("pause")}.`;
 
 const SAID = {
   timeout: "The page closed without an answer. Nothing was changed.",

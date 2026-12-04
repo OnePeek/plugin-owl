@@ -54,10 +54,10 @@ for (const mode of ["paused", "off"] as const) for (const here of [true, false])
   assert.equal(await work(w, w.mine.ref, "new"), 0);
   env.lines.length = 0;
   status(env.ctx, say(env));
-  assert.match(env.lines.join("\n"), /cannot be read.*\/onepeek-resume/);
+  assert.match(env.lines.join("\n"), /cannot be read.*\/onepeek-owl:resume/);
   env.lines.length = 0;
   notConnected("status", paths, say(env));
-  assert.match(env.lines.join("\n"), /cannot be read.*\/onepeek-resume/);
+  assert.match(env.lines.join("\n"), /cannot be read.*\/onepeek-owl:resume/);
 });
 
 test("the state file cannot be read at all: paused, and nothing is written over it", { skip: process.getuid?.() === 0 }, async () => {
@@ -93,7 +93,7 @@ test("a resume repairs a damaged file, says so, and lifts no --here stop; each f
   writeFileSync(paths.stateFile, "{");
   env.lines.length = 0;
   assert.equal(orderMode(paths, say(env), "on", undefined), true);
-  assert.match(env.lines.join("\n"), /no longer knows which folders.*\/onepeek-resume --here/);
+  assert.match(env.lines.join("\n"), /no longer knows which folders.*\/onepeek-owl:resume here/);
   assert.equal(readState(paths.stateFile).global, "on");
   for (const c of [w.mine, other, stopped]) assert.equal(projectAllowed(boxOf(env.ctx), c), false);
   assert.equal(await work(w, stopped.ref, "a"), 0);
@@ -138,7 +138,7 @@ test("signing in again over a damaged file starts nothing and says what to do", 
   w.env.lines.length = 0;
   assert.equal(await connectViaLoopback(w.env, true, true), true);
   assert.equal(readState(w.paths.stateFile).global, "paused");
-  assert.match(w.env.lines.join("\n"), /\/onepeek-resume/);
+  assert.match(w.env.lines.join("\n"), /\/onepeek-owl:resume/);
 });
 
 test("the state file is on the disk before it gets its name", async () => {
