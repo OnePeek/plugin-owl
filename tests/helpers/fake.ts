@@ -140,7 +140,7 @@ export class FakeServer {
     this.installJwk = b.public_key;
     this.installBody = b;
     if (this.installLimit) return problem(409, "install_limit");
-    return json(201, { install_id: this.installId, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, ...(this.registerVersion === undefined ? {} : { insights_consent_version: this.registerVersion }), key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
+    return json(201, { install_id: this.installId, project_key: this.projectKey, ...(this.accountRef === undefined ? {} : { account_ref: this.accountRef }), summaries_consent: this.consent, insights_consent: this.consent, ...(this.registerVersion === undefined ? {} : { insights_consent_version: this.registerVersion }), key_id: jkt, key_expires_at: "2027-11-26T00:00:00Z", state: "active", env: "prod", audience: "onepeek-ai-plugin", genesis_prev_hash: "0".repeat(64), key_store: b["key_store"], key_store_verified: false, limits: { max_body_bytes: 65536, max_records_per_request: 50, max_records_per_person_per_day: 2000, hold_seconds: 120, max_record_age_days: this.maxAgeDays, max_clock_ahead_seconds: this.maxClockAheadSeconds }, server_time: new Date().toISOString() });
   }
 
   private status(body: string): ReturnType<FetchLike> {

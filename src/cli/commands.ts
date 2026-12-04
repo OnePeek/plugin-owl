@@ -18,6 +18,7 @@ import { withLock } from "./lock.js";
 import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount, type Ctx } from "./ctx.js";
 import { readStored, type Exec } from "../keystore/os.js";
+import { isProjectKey } from "../keystore/vault.js";
 import { dropUnsent } from "../state/migrate.js";
 import { removeDir } from "../state/remove.js";
 import type { Paths } from "../paths.js";
@@ -306,7 +307,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     ...(o.reset && prior ? { replaces_install_id: prior } : {}),
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
-  const rb = reg.body as { install_id?: string; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  const rb = reg.body as { install_id?: string; project_key?: unknown; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
   /**
    * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
@@ -356,6 +357,8 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
       access_expires_at: ctx.now() + (typeof tb.expires_in === "number" && tb.expires_in > 0 ? tb.expires_in * 1000 : 600_000),
       ...(api.nonce ? { dpop_nonce: api.nonce } : {}),
       ...(email ? { account_email: email } : {}),
+      // the person's project key (decision 679): kept only here, never logged, never sent back; a heartbeat may bring a new one
+      ...(isProjectKey(rb.project_key) ? { project_key: rb.project_key } : {}),
     });
     ctx.saveControls(left.length > 0 ? { purge: left } : {});
     if (!(await purge(ctx))) out.line(NOT_DELETED);

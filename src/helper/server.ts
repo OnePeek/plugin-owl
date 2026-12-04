@@ -6,6 +6,7 @@
 import type { Ctx } from "../cli/ctx.js";
 import { accessToken, endInstall } from "../cli/engine.js";
 import { withLock } from "../cli/lock.js";
+import { isProjectKey } from "../keystore/vault.js";
 import { PATHS } from "../send/contract.js";
 import { Api, type Reply } from "../send/http.js";
 import type { HeartbeatAnswer, HeartbeatBody, HeartbeatEnd, Server } from "./ports.js";
@@ -13,7 +14,7 @@ import type { HeartbeatAnswer, HeartbeatBody, HeartbeatEnd, Server } from "./por
 const LOCK_WAIT_MS = 30_000;
 const DEFAULT_WAIT_S = 60;
 const HEX64 = /^[0-9a-f]{64}$/;
-const KEY = /^[A-Za-z0-9_-]{43}$/;
+
 
 /** How the disconnect call ended. `done` also when the server already had it disconnected (204 on repeat, or 403). */
 export type DisconnectEnd = { kind: "done" } | { kind: "wait"; retryAfterMs: number } | { kind: "offline" } | { kind: "needs_signin" };
@@ -24,7 +25,7 @@ const dateOrNull = (v: unknown): boolean => v === null || typeof v === "string";
 
 /** The answer's shape (contract HeartbeatResponse); a malformed answer counts as no answer. */
 export function parseAnswer(b: unknown): HeartbeatAnswer | undefined {
-  if (!isObj(b) || typeof b["project_key"] !== "string" || !KEY.test(b["project_key"])) return undefined;
+  if (!isObj(b) || !isProjectKey(b["project_key"])) return undefined;
   if (typeof b["server_time"] !== "string" || !Number.isFinite(Date.parse(b["server_time"]))) return undefined;
   if (typeof b["server_date"] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(b["server_date"])) return undefined;
   const projects = b["projects"];

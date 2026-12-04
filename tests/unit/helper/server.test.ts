@@ -53,3 +53,14 @@ test("server: a malformed answer is no answer", () => {
   assert.equal(parseAnswer({ project_key: "k".repeat(43), server_time: "2026-12-04T00:00:00Z", server_date: "2026-12-04", projects: [{ project_ref: "x" }], acked_job_ids: [] }), undefined);
   assert.ok(parseAnswer({ project_key: "k".repeat(43), server_time: "2026-12-04T00:00:00Z", server_date: "2026-12-04", projects: [], acked_job_ids: [] }));
 });
+
+test("vault: connect keeps the project key from the register answer, in the vault only", async () => {
+  const env = await makeEnv();
+  assert.equal(env.ctx.vault().project_key, env.server.projectKey);
+  const { readdirSync, readFileSync, statSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const walk = (d: string): string[] => readdirSync(d).flatMap((n) => (statSync(join(d, n)).isDirectory() ? walk(join(d, n)) : [join(d, n)]));
+  for (const f of walk(env.ctx.paths.root)) assert.ok(!readFileSync(f, "utf8").includes(env.server.projectKey), `plain in ${f}`);
+  await new HttpServer(env.ctx).heartbeat(body);
+  assert.ok(!env.server.heartbeats.some((h) => JSON.stringify(h).includes(env.server.projectKey)), "never sent back");
+});
