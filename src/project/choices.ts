@@ -252,3 +252,37 @@ export function renameChoice(box: Box, key: string, label: string, now: number):
   box.write(rel(box, key), { ...old, label: ok, label_set_at: now } satisfies Choice);
   return true;
 }
+
+/** The ISO form of a label's change time, as the heartbeat carries it (`label_set_at`). */
+const setAtIso = (ms: number): string => new Date(ms).toISOString();
+
+/** Labels the person set or changed on this device that no answered heartbeat has carried yet (folder, label, change time). */
+export function pendingLabels(box: Box): { root: string; label: string; set_at: string }[] {
+  return allChoices(box).flatMap((c) => (c.included && c.label !== undefined && c.label_set_at !== undefined ? [{ root: c.path, label: c.label, set_at: setAtIso(c.label_set_at) }] : []));
+}
+
+/**
+ * After an answered heartbeat: a label it carried is no longer pending (unless changed again meanwhile), and each answered
+ * label is adopted where no newer change on this device waits. A choice changed since it was read (new `rev`) is left alone,
+ * so a No made at the same moment is never undone.
+ */
+export function labelsAnswered(box: Box, sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]): void {
+  const byRoot = (root: string): Choice | undefined => allChoices(box).find((c) => c.included && c.path === root);
+  const update = (old: Choice, next: Choice): void => {
+    const now = choiceOf(box, old.key);
+    if (now?.rev === old.rev && now.label === old.label && now.label_set_at === old.label_set_at) box.write(rel(box, old.key), next);
+  };
+  for (const s of sent) {
+    const c = byRoot(s.root);
+    if (c?.label_set_at !== undefined && setAtIso(c.label_set_at) === s.set_at) {
+      const { label_set_at: _sent, ...rest } = c;
+      update(c, rest);
+    }
+  }
+  for (const a of answered) {
+    const label = checkLabel(a.label);
+    const c = byRoot(a.root);
+    if (!label || !c || c.label_set_at !== undefined || c.label === label) continue;
+    update(c, { ...c, label });
+  }
+}

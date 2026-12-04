@@ -4,19 +4,17 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { reportedFor } from "../jobs/reported.js";
-import { allChoices } from "../project/choices.js";
 import { findClaude, realRunner, runEnv } from "../run/launch.js";
 import { ReviewWaitingStore } from "./review.js";
 import type { Ctx } from "../cli/ctx.js";
 import type { ProjectRefs } from "../cli/engine.js";
 import { realGit, type GitExec } from "../git/log.js";
 import { isProjectKey } from "../keystore/vault.js";
-import { stopsFolder, type Choice } from "../project/choices.js";
+import { allChoices, labelsAnswered, pendingLabels, stopsFolder, type Choice } from "../project/choices.js";
 import { isOff } from "../state/off.js";
 import { Box, loadState, readState } from "../state/store.js";
 import { refProjects } from "./coverage.js";
 import { ServerClock } from "./heartbeat.js";
-import { labelsAnswered, pendingLabels } from "./labels.js";
 import { Helper, type HelperDeps, type RunSetup } from "./main.js";
 import { SpoolOutbox } from "./outbox.js";
 import type { IncludedProject, Local } from "./ports.js";
@@ -97,7 +95,7 @@ export class CtxLocal implements Local {
 
   pendingLabels(): { root: string; label: string; set_at: string }[] {
     const box = this.box();
-    return box ? pendingLabels(box).map(({ root, label, set_at }) => ({ root, label, set_at })) : [];
+    return box ? pendingLabels(box) : [];
   }
 
   labelsAnswered(sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]): void {

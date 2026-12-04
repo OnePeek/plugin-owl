@@ -1,37 +1,50 @@
-// Project labels on the helper side: the rules (local copy), the sealed store, and the heartbeat carrying a label only
-// when it was set on this device since the last answer, then adopting the answer's label. Invented data.
+// Project labels: one module for the rules (src/project/label.ts) and one store, the person's choice (src/project/choices.ts).
+// The heartbeat carries a label only when it was set on this device since the last answer, then adopts the answer's label.
+// Invented data.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
-import { labelOf, labelsAnswered, pendingLabels, setLabel } from "../../../src/helper/labels.js";
 import { statusFile } from "../../../src/helper/heartbeat.js";
-import { checkLabel, defaultLabel } from "../../../src/project/label-local.js";
+import { choiceOf, labelsAnswered, pendingLabels, renameChoice, setChoice } from "../../../src/project/choices.js";
 import { Box } from "../../../src/state/store.js";
 import { KEY, world } from "../../helpers/owl-world.js";
 
-test("label rules: 1-60 after trim, no control chars, no slashes or ://, not only dots; default falls back to Project <n>", () => {
-  assert.equal(checkLabel("  shop  "), "shop");
-  for (const bad of ["", "   ", "a/b", "a\\b", "https://x", "..", "a\u0007b", "x".repeat(61)]) assert.equal(checkLabel(bad), undefined, bad);
-  assert.equal(checkLabel("x".repeat(60))?.length, 60);
-  assert.equal(defaultLabel("shop", 0), "shop");
-  assert.equal(defaultLabel("...", 2), "Project 3");
-  assert.equal(defaultLabel("y".repeat(80), 0), "y".repeat(60));
+const APP = { key: "key-app", name: "app", path: "/work/app", kind: "git" as const };
+const T0 = Date.parse("2026-12-04T09:00:00Z");
+
+test("one label module: the helper's copy of the rules and its separate label store are gone", () => {
+  const src = join(import.meta.dirname, "../../../../src"); // the sources, not dist (a stale build may keep old files)
+  assert.ok(existsSync(join(src, "project/label.ts")));
+  assert.ok(!existsSync(join(src, "project/label-local.ts")) && !existsSync(join(src, "helper/labels.ts")));
 });
 
-test("label store: set is pending until an answer carried it; a newer change is kept over the answer", () => {
+test("label store: a rename is pending until an answer carried it; a newer change is kept over the answer; web renames are adopted", () => {
   const w = world();
   const box = Box.open(w.paths)!;
-  assert.equal(setLabel(box, "/work/app", "a/b", "2026-12-04T09:00:00Z"), false);
-  assert.equal(labelOf(box, "/work/app"), undefined);
-  assert.ok(setLabel(box, "/work/app", " Shop ", "2026-12-04T09:00:00Z"));
-  assert.deepEqual(pendingLabels(box).map((l) => [l.label, l.set_at]), [["Shop", "2026-12-04T09:00:00Z"]]);
-  setLabel(box, "/work/app", "Shop 2", "2026-12-04T09:05:00Z"); // changed again while the heartbeat was out
-  labelsAnswered(box, [{ root: "/work/app", set_at: "2026-12-04T09:00:00Z" }], [{ root: "/work/app", label: "Shop" }]);
-  assert.deepEqual([labelOf(box, "/work/app")?.label, labelOf(box, "/work/app")?.pending], ["Shop 2", true]);
-  labelsAnswered(box, [{ root: "/work/app", set_at: "2026-12-04T09:05:00Z" }], []);
+  setChoice(box, APP, true, T0);
+  assert.equal(renameChoice(box, APP.key, "a/b", T0), false);
+  assert.equal(choiceOf(box, APP.key)?.label, undefined);
+  assert.ok(renameChoice(box, APP.key, " Shop ", T0));
+  assert.deepEqual(pendingLabels(box), [{ root: "/work/app", label: "Shop", set_at: "2026-12-04T09:00:00.000Z" }]);
+  renameChoice(box, APP.key, "Shop 2", T0 + 300_000); // changed again while the heartbeat was out
+  labelsAnswered(box, [{ root: "/work/app", set_at: "2026-12-04T09:00:00.000Z" }], [{ root: "/work/app", label: "Shop" }]);
+  assert.deepEqual([choiceOf(box, APP.key)?.label, pendingLabels(box).length], ["Shop 2", 1]);
+  labelsAnswered(box, [{ root: "/work/app", set_at: "2026-12-04T09:05:00.000Z" }], []);
   assert.equal(pendingLabels(box).length, 0);
-  labelsAnswered(box, [], [{ root: "/work/app", label: "Renamed on web" }]);
-  assert.deepEqual([labelOf(box, "/work/app")?.label, labelOf(box, "/work/app")?.pending], ["Renamed on web", false]);
+  labelsAnswered(box, [], [{ root: "/work/app", label: "Renamed on web" }, { root: "/work/app", label: "bad/one" }]);
+  assert.deepEqual([choiceOf(box, APP.key)?.label, pendingLabels(box).length], ["Renamed on web", 0]);
+});
+
+test("label store: an answer never touches a project that was turned off, and keeps its No", () => {
+  const w = world();
+  const box = Box.open(w.paths)!;
+  setChoice(box, APP, true, T0);
+  renameChoice(box, APP.key, "Shop", T0);
+  setChoice(box, APP, false, T0 + 1);
+  assert.equal(pendingLabels(box).length, 0, "an off project sends no label");
+  labelsAnswered(box, [{ root: "/work/app", set_at: "2026-12-04T09:00:00.000Z" }], [{ root: "/work/app", label: "From web" }]);
+  assert.deepEqual([choiceOf(box, APP.key)?.included, choiceOf(box, APP.key)?.label], [false, "Shop"]);
 });
 
 test("heartbeat: no projects before the key; then the label goes once with label_set_at, and the answer's label is adopted", async () => {

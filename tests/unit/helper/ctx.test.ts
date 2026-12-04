@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CtxLocal, openHelper, projectRefs } from "../../../src/helper/ctx.js";
-import { setLabel } from "../../../src/helper/labels.js";
+import { renameChoice } from "../../../src/project/choices.js";
 import type { RecordV4 } from "../../../src/record/schema.js";
 import { boxOf, includeShop, SHOP } from "../../helpers/draft.js";
 import { makeEnv } from "../../helpers/env.js";
@@ -27,7 +27,7 @@ test("helper ctx: Local reads identity, key and included projects from the real 
 test("helper ctx: one pass heartbeats with refs and the label, makes and sends the past report as schema 4", async () => {
   const env = await makeEnv();
   includeShop(env.ctx);
-  setLabel(boxOf(env.ctx), SHOP.path, "Shop", "2026-11-20T09:00:00Z");
+  assert.ok(renameChoice(boxOf(env.ctx), SHOP.key, "Shop", Date.parse("2026-11-20T09:00:00Z")));
   const runner = new FakeRunner();
   runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) });
   const helper = openHelper(env.ctx, { git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
