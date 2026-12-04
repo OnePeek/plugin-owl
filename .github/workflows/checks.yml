@@ -27,7 +27,7 @@ jobs:
     # release promotion pull request, §8.1; the `secrets` job below covers that). Each check runs even when the other
     # failed; the job fails when any did. Check name `fast / fast`.
     if: ${{ !github.event.pull_request.draft }}  # no CI on a draft
-    uses: OnePeek/.github/.github/workflows/fast-checks.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    uses: OnePeek/.github/.github/workflows/fast-checks.yml@e5fbb1852f471097942700c18c0538e73c0461fb # v1.34.2
     with:
       runner: public-hosted # this repo is public: GitHub-hosted, our runners never take its jobs (F694)
       pins: true
@@ -36,7 +36,7 @@ jobs:
     # R-S2iC-1 / F305: gitleaks on every pull request into release, a dev -> release promotion included, where fast's
     # secrets step skips itself (§8.1). Removed only in the change set that adds certification and release-gate here.
     if: github.event_name == 'pull_request' && github.base_ref == 'release' && !github.event.pull_request.draft
-    uses: OnePeek/.github/.github/workflows/secret-scan.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    uses: OnePeek/.github/.github/workflows/secret-scan.yml@e5fbb1852f471097942700c18c0538e73c0461fb # v1.34.2
     with:
       runner: public-hosted
   node:
@@ -68,7 +68,7 @@ jobs:
     needs: [fast, secrets, node]
     permissions:
       contents: read
-    uses: OnePeek/.github/.github/workflows/ready.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    uses: OnePeek/.github/.github/workflows/ready.yml@e5fbb1852f471097942700c18c0538e73c0461fb # v1.34.2
     with:
       skip_draft: true # no run on a draft (the row reads skipped); ready_for_review runs it
       needs: ${{ toJSON(needs) }}
