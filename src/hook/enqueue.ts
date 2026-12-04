@@ -15,13 +15,13 @@ import { CONNECT_ENV, DRAIN_ENV, interactive, pickEnv, TOOL_HOME_ENV } from "../
 import { hasOldFiles } from "../state/old.js";
 import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
-import { placesOf } from "../project/key.js";
+import { placesOf, projectOf } from "../project/key.js";
 import { readJson, readState, savedState, takeConnected } from "../state/store.js";
 import { HeartbeatTimer } from "../helper/heartbeat.js";
 import type { Controls } from "../cli/ctx.js";
-import { notConnectedLine, OPENING } from "../words/state.js";
+import { noEmailLine, notConnectedLine, OPENING } from "../words/state.js";
 import { onExpansion, writeTicket } from "./typed.js";
-import { takeEnded } from "../state/store.js";
+import { noEmailDir, takeEnded, takeNoEmailToday } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -94,6 +94,17 @@ function endedLine(home: Paths): string | undefined {
   }
 }
 
+/** J13: this project's daily or past job waits for a git user.email; said at most once a day per project (LLD 4d). */
+function noEmailToday(home: Paths, cwd: string): string | undefined {
+  try {
+    if (!existsSync(noEmailDir(home.root)) || !existsSync(home.vaultFile)) return undefined; // the usual case: one look
+    const key = projectOf(cwd)?.key;
+    return key && takeNoEmailToday(home.root, key, Date.now()) ? noEmailLine() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function readStdin(): string {
   try {
     return readFileSync(0, "utf8").slice(0, 262144);
@@ -151,7 +162,9 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true, adapter.id === DEFAULT_TOOL))) detach(helperJs, adapter, DRAIN_ENV, name === "start" ? ["--session-start"] : []);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
   // after Connect, the next message shows the one line (decision 621)
-  const line = name !== "prompt" ? undefined : existsSync(home.vaultFile) ? takeConnected(home.root) : endedLine(home);
+  const first = name !== "prompt" ? undefined : existsSync(home.vaultFile) ? takeConnected(home.root) : endedLine(home);
+  const noEmail = (name === "start" || name === "prompt") && adapter.id === DEFAULT_TOOL ? noEmailToday(home, cwd) : undefined;
+  const line = first && noEmail ? `${first} ${noEmail}` : (first ?? noEmail);
   if (!opened && !out && !line) return undefined;
   const said = opened ? OPENED : line && out?.systemMessage ? `${line} ${out.systemMessage}` : (line ?? out?.systemMessage);
   return JSON.stringify({ ...out, ...(said ? { systemMessage: said } : {}) });

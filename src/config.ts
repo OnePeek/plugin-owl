@@ -9,7 +9,7 @@ export interface BuildInfo {
   pluginVersion: string;
 }
 
-const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.3.0" };
+const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.3.1" };
 
 export function buildInfo(): BuildInfo {
   try {
