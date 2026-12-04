@@ -14,7 +14,9 @@ export type RunResult =
   | { kind: "items"; items: RunItem[]; skills: string[] }
   | { kind: "retry"; why: "timeout" | "crash" | "unparsed" }
   | { kind: "stop"; problem: Problem }
-  | { kind: "update_needed" };
+  | { kind: "update_needed" }
+  // LLD 4d: the project has no git user.email; the job stays due and no run starts
+  | { kind: "wait"; reason: "no_git_email" };
 
 const FLAG_ERROR = /unknown option|unrecognized option|invalid option|error: option '/i;
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|authentication_error|oauth token (has )?expired|login required/i;

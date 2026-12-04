@@ -5,7 +5,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { logArgs, originUrl, ownCommits, parseLog, realGit, type GitExec } from "../../../src/git/log.js";
+import { emailArgs, logArgs, originUrl, ownCommits, parseLog, realGit, type GitExec } from "../../../src/git/log.js";
 
 const P = "/work/shop";
 const FROM = "2026-11-19T00:00:00Z";
@@ -40,7 +40,9 @@ test("git: an email with a newline is refused", async () => {
 
 test("git: a folder that is gone or not git gives an empty list (real git)", async () => {
   assert.deepEqual(await ownCommits(realGit, join(tmpdir(), "owl-gone-folder-xyz"), FROM, TO), []);
-  assert.deepEqual(await ownCommits(realGit, mkdtempSync(join(tmpdir(), "owl-notgit-")), FROM, TO), []);
+  // a folder that is there but not git, with no user.email in the test HOME: it waits (LLD 4d), it never ends empty
+  const notGit = await ownCommits(realGit, mkdtempSync(join(tmpdir(), "owl-notgit-")), FROM, TO);
+  assert.ok(Array.isArray(notGit) ? notGit.length === 0 : notGit.kind === "no_email");
   assert.equal(await originUrl(realGit, join(tmpdir(), "owl-gone-folder-xyz")), undefined);
 });
 
@@ -71,5 +73,36 @@ test("git: only the person's own commits come back, never a look-alike address (
   commit("john@coXcom", "Not mine dot");
   commit("john@co.com", "Mine two");
   const list = await ownCommits(realGit, repo, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z");
+  assert.ok(Array.isArray(list));
   assert.deepEqual(list.map((c) => c.title), ["Mine two", "Mine one"]);
+});
+
+test("git: no user.email gives no_email, never an empty list or other authors; a gone folder gives an empty list (LLD 4d)", async () => {
+  const calls: string[][] = [];
+  const noEmail = async (args: readonly string[]): Promise<string | undefined> => (calls.push([...args]), args.includes("log") ? "2026-11-19T10:00:00+00:00\x1fSomeone else\n" : undefined);
+  assert.deepEqual(await ownCommits(noEmail, "/p", "a", "b", () => true), { kind: "no_email" });
+  assert.deepEqual(calls, [emailArgs("/p")], "one git config read, no log");
+  assert.deepEqual(await ownCommits(async () => "two\nlines\n", "/p", "a", "b", () => true), { kind: "no_email" }, "not one address");
+  assert.deepEqual(await ownCommits(noEmail, "/gone", "a", "b", () => false), []);
+});
+
+test("git: real repo with no user.email anywhere gives no_email; once set, the commits come", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owl-home-"));
+  const repo = mkdtempSync(join(tmpdir(), "owl-noemail-"));
+  const at = "2026-11-19T10:00:00Z";
+  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
+  const g = (...a: string[]) => execFileSync("git", ["-C", repo, ...a], { stdio: "pipe", env });
+  g("init", "-q");
+  g("-c", "user.email=me@example.test", "-c", "user.name=Me", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Mine");
+  const git = async (args: readonly string[]): Promise<string | undefined> => {
+    try {
+      return execFileSync("git", [...args], { stdio: "pipe", env }).toString();
+    } catch {
+      return undefined;
+    }
+  };
+  assert.deepEqual(await ownCommits(git, repo, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"), { kind: "no_email" });
+  g("config", "user.email", "me@example.test");
+  const list = await ownCommits(git, repo, "2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z");
+  assert.ok(Array.isArray(list) && list.map((c) => c.title).join() === "Mine");
 });

@@ -114,14 +114,16 @@ export class Ledger {
 
   /**
    * Moves a job to `to` with `patch`, under its lock. Undefined when the job is gone or damaged, the move is not allowed
-   * (another process moved it first), or the lock was not had. Ended jobs carry `ended_at`.
+   * (another process moved it first), or the lock was not had. Ended jobs carry `ended_at`. A wait (LLD 4d) stays only
+   * on a due job: it is kept unless the patch names it (`wait: undefined` clears it), and any other state drops it.
    */
-  async move(id: string, to: JobState, patch: Partial<Pick<Job, "attempts" | "next_try" | "last_error" | "outcome" | "reason" | "owl_version">> = {}, at = new Date().toISOString()): Promise<Job | undefined> {
+  async move(id: string, to: JobState, patch: Partial<Pick<Job, "attempts" | "next_try" | "last_error" | "outcome" | "reason" | "owl_version" | "wait">> = {}, at = new Date().toISOString()): Promise<Job | undefined> {
     const r = await withLock(`${this.file(id)}.lock`, () => {
       const cur = this.get(id);
       const same = cur?.state === to && !ENDED.has(to); // a patch without a move (attempts counted at run start)
       if (!cur || (!same && !canMove(cur.state, to))) return undefined;
       const next: Job = { ...cur, ...patch, state: to, ...(ENDED.has(to) ? { ended_at: at } : {}) };
+      if (to !== "due" || next.wait === undefined) delete next.wait;
       renameSync(this.temp(id, JSON.stringify(next)), this.file(id));
       return next;
     }, 5_000);

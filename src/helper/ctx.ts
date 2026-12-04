@@ -1,7 +1,7 @@
 // The helper's wiring (LLD section 4c "The helper"): the real Local on the Owl data folder, the HTTP Server, the spool
 // Outbox and git, put together from the CLI context. The engine's project map is keyed by the choice's path: the keyed
 // ref of each included project to its folder (paths stay on the device).
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { reportedFor } from "../jobs/reported.js";
 import { findClaude, realRunner, runEnv } from "../run/launch.js";
@@ -10,9 +10,9 @@ import type { Ctx } from "../cli/ctx.js";
 import type { ProjectRefs } from "../cli/engine.js";
 import { realGit, type GitExec } from "../git/log.js";
 import { isProjectKey } from "../keystore/vault.js";
-import { allChoices, labelsAnswered, pendingLabels, stopsFolder, type Choice } from "../project/choices.js";
+import { allChoices, labelsAnswered, pendingLabels, shownLabel, stopsFolder, type Choice } from "../project/choices.js";
 import { isOff } from "../state/off.js";
-import { Box, loadState, readState } from "../state/store.js";
+import { Box, loadState, readJson, readState, writeJsonPrivate } from "../state/store.js";
 import { refProjects } from "./coverage.js";
 import { ServerClock } from "./heartbeat.js";
 import { Helper, type HelperDeps, type RunSetup } from "./main.js";
@@ -102,7 +102,31 @@ export class CtxLocal implements Local {
     const box = this.box();
     if (box) labelsAnswered(box, sent, answered);
   }
+
+  /** LLD 4d: one note per waiting folder, by its choice key; the others go. A note keeps the time it was first written. */
+  noGitEmail(roots: string[], at: string): void {
+    const box = this.box();
+    if (!box) return;
+    const dir = noGitEmailDir(this.ctx.paths.root);
+    const keep = new Set<string>();
+    for (const c of allChoices(box).filter((x) => roots.includes(x.path))) {
+      const file = join(dir, c.key);
+      const since = readJson<{ since?: unknown }>(file, {}).since;
+      writeJsonPrivate(file, { since: typeof since === "string" ? since : at, label: shownLabel(c) });
+      keep.add(c.key);
+    }
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return; // no folder: no note to drop
+    }
+    for (const n of names) if (!keep.has(n) && !n.endsWith(".tmp")) rmSync(join(dir, n), { force: true });
+  }
 }
+
+/** The notes the hook shows when a project's git has no user.email (LLD 4d, contract "Local files"). */
+export const noGitEmailDir = (root: string): string => join(root, "notes", "no-git-email");
 
 /** The engine's project map: keyed ref of each included project to its choice's path. Empty until a project key is known. */
 export async function projectRefs(local: Local, git: GitExec): Promise<ProjectRefs> {

@@ -25,6 +25,8 @@ export interface HeartbeatProject {
   not_sent_reason?: Reason;
   label?: string;
   label_set_at?: string;
+  /** LLD 4d: the project's daily or past job waits because git has no user.email there. */
+  past_waiting?: "no_git_email";
 }
 
 export interface ProjectCoverage {
@@ -108,5 +110,11 @@ export interface Local {
   pendingLabels(): { root: string; label: string; set_at: string }[];
   /** After an answered heartbeat: what it carried is sent; each answered label is adopted unless a newer change waits. */
   labelsAnswered(sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]): void;
+  /**
+   * LLD 4d: the folders whose daily or past job now waits for a git user.email. Each gets the note the hook shows
+   * (`notes/no-git-email/<choice key>`, `{since, label}`; `since` kept from the first pass that found it); every other
+   * folder's note goes (an email was found, or the project is out). Optional: a Local without it writes no notes.
+   */
+  noGitEmail?(roots: string[], at: string): void;
   pluginVersion: string;
 }

@@ -2,7 +2,9 @@
 // read-only command: own commits (by user.email), date, title and files-changed count, last 200, never a diff, a body or
 // another ref. The other read is the local `remote get-url origin` for the project ref (decision 679); it never leaves the
 // laptop. Every command is an argument list, never a shell line. A folder that is gone or not git gives an empty list.
+// A project with no git user.email gives "no email" (LLD 4d), never an empty list: its job waits, it never ends empty.
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { pickEnv } from "../state/env.js";
 
 export interface GitCommit {
@@ -53,10 +55,18 @@ export function parseLog(out: string): GitCommit[] {
   return list.slice(0, MAX_COMMITS);
 }
 
-/** The person's own commits in [since, until). No email set: an empty list (never another author's work). */
-export async function ownCommits(git: GitExec, project: string, since: string, until: string): Promise<GitCommit[]> {
+/** The project has no usable git user.email: whose commits are whose is unknown, so nothing is read (LLD 4d). */
+export interface NoEmail {
+  kind: "no_email";
+}
+
+/**
+ * The person's own commits in [since, until). No email set (or not one address): `no_email`, never another author's work
+ * and never an empty list, unless the folder itself is gone (then there is nothing to wait for). `exists` is the folder check.
+ */
+export async function ownCommits(git: GitExec, project: string, since: string, until: string, exists: (path: string) => boolean = existsSync): Promise<GitCommit[] | NoEmail> {
   const email = (await git(emailArgs(project)))?.trim();
-  if (!email || /[\r\n]/.test(email)) return [];
+  if (!email || /[\r\n]/.test(email)) return exists(project) ? { kind: "no_email" } : [];
   const out = await git(logArgs(project, email, since, until));
   return out === undefined ? [] : parseLog(out);
 }
