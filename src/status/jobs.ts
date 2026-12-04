@@ -1,4 +1,4 @@
-// What /onepeek-status says about Owl's reports (R2, LLD 4c): the jobs that are due, the ones that gave up and why, and the
+// What /onepeek-owl:status says about Owl's reports (R2, LLD 4c): the jobs that are due, the ones that gave up and why, and the
 // ones the server refused ("not sent: <reason>"). It reads only the plain, content-free ledger files under `jobs/` (one per
 // job, written by the helper); a file it cannot read is skipped. Nothing here opens a key or the network.
 import { readdirSync, readFileSync } from "node:fs";
@@ -13,6 +13,8 @@ export interface JobView {
   next_try?: string;
   last_error?: string;
   reason?: string;
+  /** LLD 4d: a due job that waits (only `no_git_email`). */
+  wait?: "no_git_email";
 }
 
 const OPEN = new Set(["due", "running", "written", "queued"]);
@@ -35,6 +37,7 @@ function viewOf(v: unknown): JobView | undefined {
     ...(typeof j["next_try"] === "string" ? { next_try: j["next_try"] } : {}),
     ...(code("last_error") ? { last_error: code("last_error")! } : {}),
     ...(code("reason") ? { reason: code("reason")! } : {}),
+    ...(j["state"] === "due" && j["wait"] === "no_git_email" ? { wait: "no_git_email" as const } : {}),
   };
 }
 
@@ -64,6 +67,14 @@ const GAVE_UP_WORDS: Record<string, string> = {
   server_refused: "OnePeek refused it",
 };
 
+/** Plain words for a job's wait (LLD 4d; the same words as owl_status). */
+export const WAIT_WORDS: Record<NonNullable<JobView["wait"]>, string> = {
+  no_git_email: "git has no user.email in this project",
+};
+
+/** The project refs whose daily or past job waits for a git user.email (owl_status, /onepeek-owl:status). */
+export const noEmailRefs = (jobs: JobView[]): Set<string> => new Set(jobs.filter((j) => j.wait === "no_git_email").map((j) => j.project_ref));
+
 const what = (j: JobView, label: (ref: string) => string): string => {
   const span = j.kind === "hourly" ? j.window.from : j.window.from === j.window.to ? j.window.from : `${j.window.from} to ${j.window.to}`;
   return `${j.kind} report for ${label(j.project_ref)} (${span})`;
@@ -78,7 +89,7 @@ export function reportLines(jobs: JobView[], label: (ref: string) => string, max
   const out: string[] = [];
   if (due.length > 0) {
     out.push(`Reports due: ${due.length}.`);
-    for (const j of due.slice(0, max)) out.push(`  ${what(j, label)}: ${j.state === "queued" ? "waiting to send" : "not written yet"}${j.last_error ? ` (last try: ${j.last_error})` : ""}.`);
+    for (const j of due.slice(0, max)) out.push(`  ${what(j, label)}: ${j.wait ? `waiting: ${WAIT_WORDS[j.wait]}` : j.state === "queued" ? "waiting to send" : "not written yet"}${!j.wait && j.last_error ? ` (last try: ${j.last_error})` : ""}.`);
   }
   if (gaveUp.length > 0) {
     out.push(`Reports Owl gave up on: ${gaveUp.length}.`);

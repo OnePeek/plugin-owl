@@ -61,9 +61,12 @@ test("test_record_schema_has_no_scoring_fields", () => {
   assert.ok(!Object.keys(rec).some((k) => /score|level|rank/.test(k)));
 });
 
-/** Every way a source file could run git. Only the project kind `"git"` is no call; a program whose name is not written out counts. */
+/**
+ * Every way a source file could run git. Only the project kind `"git"` and the plain no-email wait sentence (LLD 4d, D5) are
+ * no call; a program whose name is not written out counts.
+ */
 function gitUses(file: string, code: string): string[] {
-  const rest = file === "project/key.ts" ? code.replace('kind: "git" | "folder";', "").replace('? "folder" : "git" }', "") : code;
+  const rest = file === "project/key.ts" ? code.replace('kind: "git" | "folder";', "").replace('? "folder" : "git" }', "") : file === "status/jobs.ts" ? code.replace('no_git_email: "git has no user.email in this project",', "") : code;
   const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], {';
   const n = rest.split(exact).length - 1;
   const left = rest.replaceAll(exact, "");

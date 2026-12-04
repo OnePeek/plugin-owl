@@ -108,7 +108,7 @@ export class HttpServer implements Server {
   }
 
   /**
-   * The same call for a caller that holds the file lock already (/onepeek-disconnect, LLD 4c). A refresh the server cannot
+   * The same call for a caller that holds the file lock already (/onepeek-owl:disconnect, LLD 4c). A refresh the server cannot
    * answer now (5xx, 429) is `offline` here, not a sign-out: the disconnect is tried again at the next start (F15).
    * `refused`: any other 4xx after the call was sent.
    */

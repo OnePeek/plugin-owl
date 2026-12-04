@@ -96,3 +96,21 @@ test("R6: 5 daily and 1 past run per machine per server day, under both the devi
   assert.equal(caps.allows("daily", "2026-12-05", none), false, "F9: no new run that day");
   assert.equal(caps.stopped("2026-12-06"), undefined);
 });
+
+test("ledger wait (LLD 4d): a due job keeps its no_git_email wait until it moves on or the patch clears it; a bad wait is damage", async () => {
+  const d = join(dir(), "jobs");
+  const l = new Ledger(d);
+  l.create(job(1));
+  assert.equal((await l.move(ID(1), "due", { wait: "no_git_email" }))?.wait, "no_git_email", "set on a due job, without a move");
+  assert.equal((await l.move(ID(1), "due", { attempts: 0 }))?.wait, "no_git_email", "kept when the patch does not name it");
+  assert.equal(l.get(ID(1))?.state, "due", "never ended for it");
+  assert.equal((await l.move(ID(1), "due", { wait: undefined }))?.wait, undefined, "cleared when the patch names it");
+  await l.move(ID(1), "due", { wait: "no_git_email" });
+  const running = await l.move(ID(1), "running");
+  assert.equal(running?.state, "running");
+  assert.equal("wait" in (running ?? {}), false, "any other state drops it");
+  l.create(job(2));
+  const file = join(d, readdirSync(d).find((n) => n.startsWith(ID(2)))!);
+  writeFileSync(file, JSON.stringify({ ...l.get(ID(2)), wait: "no_coffee" }));
+  assert.equal(l.get(ID(2)), undefined, "an unknown wait is not a job");
+});
