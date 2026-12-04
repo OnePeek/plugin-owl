@@ -83,7 +83,7 @@ export interface World {
   server: FakeServer;
   outbox: FakeOutbox;
   runner: FakeRunner;
-  local: Local & { key?: string; isPaused: boolean; signedIn: boolean; version: string };
+  local: Local & { key?: string; isPaused: boolean; signedIn: boolean; version: string; labels: { root: string; label: string; set_at: string }[]; adopted: { root: string; label: string }[] };
   waiting: WaitingStore;
   git: GitExec & { calls: string[][] };
   ledger: () => Ledger;
@@ -118,6 +118,15 @@ export function world(start = "2026-12-04T09:00:00Z", laptopSkewMs = 0): World {
       return this.isPaused;
     },
     nextHourlyAt: () => undefined,
+    labels: [] as { root: string; label: string; set_at: string }[],
+    adopted: [] as { root: string; label: string }[],
+    pendingLabels() {
+      return this.labels;
+    },
+    labelsAnswered(sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]) {
+      this.labels = this.labels.filter((l) => !sent.some((s) => s.root === l.root && s.set_at === l.set_at));
+      this.adopted.push(...answered);
+    },
     get pluginVersion() {
       return this.version;
     },

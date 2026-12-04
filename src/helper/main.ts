@@ -11,16 +11,16 @@ import { HELPER } from "../config.js";
 import type { GitExec } from "../git/log.js";
 import { nextTry, RunCaps, type RunKind } from "../jobs/caps.js";
 import { Ledger, type LedgerIo } from "../jobs/ledger.js";
-import type { Job, JobState, Report } from "../jobs/states.js";
+import { OPEN, type Job, type JobState, type Report } from "../jobs/states.js";
 import { afterReview, splitForReview, type WaitingStore } from "../jobs/waiting.js";
 import type { Paths } from "../paths.js";
 import type { ProblemReason } from "../reasons.js";
 import { runJob, type JobRun, type RunPorts } from "../run/job.js";
 import { readJson } from "../state/store.js";
-import { syncCoverage, type RefProject, type Synced } from "./coverage.js";
+import { refProjects, syncCoverage, type RefProject, type Synced } from "./coverage.js";
 import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } from "./heartbeat.js";
 import { HelperLock, type Alive } from "./lock.js";
-import type { HeartbeatBody, Local, Outbox, Server } from "./ports.js";
+import type { HeartbeatBody, HeartbeatProject, Local, Outbox, Server } from "./ports.js";
 
 export type RunSetup = Pick<RunPorts, "runner" | "claude" | "env" | "template" | "reported" | "timeoutMs">;
 
@@ -128,11 +128,22 @@ export class Helper {
   private async heartbeat(sessionStart: boolean): Promise<Synced | undefined | "disconnected"> {
     const now = this.localNow();
     if (!this.timer.due(now, sessionStart)) return undefined;
-    const end = await this.d.server.heartbeat(this.body(this.lastProblem()));
+    // per-project counts and labels need the keyed refs: before the first answer brings the key, none are listed
+    const key = this.d.local.projectKey();
+    const refs = key ? await refProjects(this.d.local, this.d.git, key) : undefined;
+    const labels = refs ? this.d.local.pendingLabels().filter((l) => refs.some((p) => p.root === l.root)) : [];
+    const end = await this.d.server.heartbeat(this.body(this.lastProblem(), refs, labels));
     switch (end.kind) {
-      case "ok":
+      case "ok": {
         this.timer.sent(now);
-        return syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock });
+        const synced = await syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock });
+        // a label sent under a key the server has replaced went with an old ref: it waits for the next heartbeat
+        const sent = key === end.answer.project_key ? labels.map((l) => ({ root: l.root, set_at: l.set_at })) : [];
+        const roots = new Map(synced.projects.map((p) => [p.ref, p.root]));
+        const answered = end.answer.projects.flatMap((c) => (c.label !== undefined && roots.has(c.project_ref) ? [{ root: roots.get(c.project_ref)!, label: c.label }] : []));
+        this.d.local.labelsAnswered(sent, answered);
+        return synced;
+      }
       case "wait":
         this.timer.waitUntil(now + end.retryAfterMs);
         return undefined;
@@ -237,9 +248,10 @@ export class Helper {
     return this.caps.stopped(this.clock.date()) ?? readJson<{ reason?: ProblemReason }>(statusFile(this.d.paths.helperDir), {}).reason;
   }
 
-  private body(problem: ProblemReason | undefined): HeartbeatBody {
+  /** `refs` only for the heartbeat itself: the plain status file the hooks read never lists projects or labels. */
+  private body(problem: ProblemReason | undefined, refs?: RefProject[], labels: { root: string; label: string; set_at: string }[] = []): HeartbeatBody {
     const jobs = this.ledger.scan().jobs;
-    return heartbeatBody({
+    const base = heartbeatBody({
       jobs,
       waitingReview: this.d.waiting?.count() ?? 0,
       paused: this.d.local.paused(),
@@ -248,6 +260,19 @@ export class Helper {
       now: this.clock.now(),
       ...(this.d.local.nextHourlyAt() ? { nextHourlyAt: this.d.local.nextHourlyAt() as string } : {}),
     });
+    if (!refs || refs.length === 0) return base;
+    const waiting = this.d.waiting?.all() ?? [];
+    const projects = refs.slice(0, 200).map((p): HeartbeatProject => {
+      const l = labels.find((x) => x.root === p.root);
+      return {
+        project_ref: p.ref,
+        due: jobs.filter((j) => j.project_ref === p.ref && OPEN.has(j.state)).length,
+        waiting_review: waiting.filter((w) => w.project_ref === p.ref).length,
+        not_sent: 0,
+        ...(l ? { label: l.label, label_set_at: l.set_at } : {}),
+      };
+    });
+    return { ...base, projects };
   }
 
   private writeStatus(): void {
