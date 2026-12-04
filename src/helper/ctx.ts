@@ -123,7 +123,35 @@ export class CtxLocal implements Local {
     }
     for (const n of names) if (!keep.has(n) && !n.endsWith(".tmp")) rmSync(join(dir, n), { force: true });
   }
+
+  /**
+   * One note per included project, `notes/project-refs/<choice key>` = `{project_ref}` (the keyed job ref only, no label and
+   * no path), so owl_status can match a job to the current project without the key store. Only projects this pass keyed are
+   * written; a note goes once its project is no longer included (a folder only paused keeps its note).
+   */
+  projectRefNotes(refs: { root: string; ref: string }[]): void {
+    const box = this.box();
+    if (!box) return;
+    const dir = projectRefsDir(this.ctx.paths.root);
+    const included = allChoices(box).filter((c) => c.included);
+    for (const c of included) {
+      const r = refs.find((x) => x.root === c.path);
+      const file = join(dir, c.key);
+      if (r && readJson<{ project_ref?: unknown }>(file, {}).project_ref !== r.ref) writeJsonPrivate(file, { project_ref: r.ref });
+    }
+    const keep = new Set(included.map((c) => c.key));
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return; // no folder: no note to drop
+    }
+    for (const n of names) if (!keep.has(n) && !n.endsWith(".tmp")) rmSync(join(dir, n), { force: true });
+  }
 }
+
+/** owl_status's map from an included project to its job ref (decision 12-04, S3). */
+export const projectRefsDir = (root: string): string => join(root, "notes", "project-refs");
 
 /** The notes the hook shows when a project's git has no user.email (LLD 4d, contract "Local files"). */
 export const noGitEmailDir = (root: string): string => join(root, "notes", "no-git-email");

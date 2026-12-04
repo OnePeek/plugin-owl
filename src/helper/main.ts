@@ -312,6 +312,8 @@ export class Helper {
   private async writeStatus(): Promise<void> {
     const key = this.refs ? undefined : this.d.local.projectKey();
     const refs = this.refs ?? (key ? await refProjects(this.d.local, this.d.git, key) : undefined);
+    // owl_status's project -> job ref notes, only once the key is known (no key: nothing keyed, nothing dropped)
+    if (refs) await this.guard(async () => this.d.local.projectRefNotes?.(refs));
     try {
       writeStatus(this.d.paths.helperDir, this.body(this.problem ?? this.caps.stopped(this.clock.date()), refs), this.clock.now());
     } catch (e) {

@@ -116,5 +116,7 @@ export interface Local {
    * folder's note goes (an email was found, or the project is out). Optional: a Local without it writes no notes.
    */
   noGitEmail?(roots: string[], at: string): void;
+  /** `notes/project-refs/<choice key>` = `{project_ref}` for each keyed included project; notes of projects no longer included go. Optional. */
+  projectRefNotes?(refs: { root: string; ref: string }[]): void;
   pluginVersion: string;
 }
