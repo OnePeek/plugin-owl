@@ -18,6 +18,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 
 /** How the disconnect call ended. `done` also when the server already had it disconnected (204 on repeat, or 403). */
 export type DisconnectEnd = { kind: "done" } | { kind: "wait"; retryAfterMs: number } | { kind: "offline" } | { kind: "needs_signin" };
+/** disconnectHeld adds `refused`: a 4xx the device cannot mend, after the call was sent. */
+export type HeldDisconnectEnd = DisconnectEnd | { kind: "refused"; status: number };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isCount = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 0;
@@ -52,19 +54,19 @@ export class HttpServer implements Server {
   constructor(private readonly ctx: Ctx) {}
 
   /** One DPoP-bound call with the stored token; a 401 refreshes once and repeats once. undefined: no token (signed out). */
-  private async call(path: string, json: unknown): Promise<Reply | undefined | "offline"> {
+  private async call(path: string, json: unknown, transient?: "throw"): Promise<Reply | undefined | "offline"> {
     const { ctx } = this;
     const v = ctx.vault();
     const signer = ctx.signer();
     if (!v.install || !signer) return undefined;
     const api = new Api(ctx.info.apiBase, signer, ctx.fetchImpl, v.dpop_nonce);
     try {
-      let token = await accessToken(ctx, api);
+      let token = await accessToken(ctx, api, false, transient);
       if (!token) return undefined;
       const post = (): Promise<Reply> => api.call("POST", path, { token: token!, ...(json === undefined ? {} : { json }) });
       let r = await post();
       if (r.status === 401) {
-        token = await accessToken(ctx, api, true);
+        token = await accessToken(ctx, api, true, transient);
         if (!token) return undefined;
         r = await post();
       }
@@ -97,19 +99,26 @@ export class HttpServer implements Server {
     return done.ok ? done.value : { kind: "offline" };
   }
 
-  /** The signed disconnect call (empty body). A repeat is 204; an install the server already ended is done too. */
+  /** The signed disconnect call (empty body), under the file lock. A repeat is 204; an install the server already ended is done too. */
   async disconnect(): Promise<DisconnectEnd> {
-    const { ctx } = this;
-    const done = await withLock(ctx.paths.lockFile, async (): Promise<DisconnectEnd> => {
-      const id = ctx.vault().install?.install_id;
-      if (!id) return { kind: "needs_signin" };
-      const r = await this.call(PATHS.disconnect(id), undefined);
-      if (r === "offline") return { kind: "offline" };
-      if (!r || r.status === 401) return { kind: "needs_signin" };
-      if (r.status === 204 || r.status === 200 || ended(r)) return { kind: "done" };
-      if (r.status === 429) return { kind: "wait", retryAfterMs: waitOf(r) };
-      return { kind: "offline" };
-    }, LOCK_WAIT_MS);
-    return done.ok ? done.value : { kind: "offline" };
+    const done = await withLock(this.ctx.paths.lockFile, () => this.disconnectHeld(), LOCK_WAIT_MS);
+    return !done.ok || done.value.kind === "refused" ? { kind: "offline" } : done.value; // the helper tries a refused one at the next tick
+  }
+
+  /**
+   * The same call for a caller that holds the file lock already (/onepeek-disconnect, LLD 4c). A refresh the server cannot
+   * answer now (5xx, 429) is `offline` here, not a sign-out: the disconnect is tried again at the next start (F15).
+   * `refused`: any other 4xx after the call was sent.
+   */
+  async disconnectHeld(): Promise<HeldDisconnectEnd> {
+    const id = this.ctx.vault().install?.install_id;
+    if (!id) return { kind: "needs_signin" };
+    const r = await this.call(PATHS.disconnect(id), undefined, "throw");
+    if (r === "offline") return { kind: "offline" };
+    if (!r || r.status === 401) return { kind: "needs_signin" };
+    if (r.status === 204 || r.status === 200 || ended(r)) return { kind: "done" };
+    if (r.status === 429) return { kind: "wait", retryAfterMs: waitOf(r) };
+    if (r.status >= 400 && r.status < 500) return { kind: "refused", status: r.status };
+    return { kind: "offline" };
   }
 }

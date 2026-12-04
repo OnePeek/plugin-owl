@@ -197,12 +197,14 @@ async function intake(ctx: Ctx): Promise<boolean> {
  * time, and a helper that comes later reuses the stored token instead of presenting the (already rotated) refresh token.
  * `force` refreshes even when the stored token looks valid (after a 401 `invalid_token` or `dpop_invalid`).
  */
-export async function accessToken(ctx: Ctx, api: Api, force = false): Promise<string | undefined> {
+/** `transient: "throw"`: a refresh the server cannot answer now (5xx, 429) throws NotNow and changes nothing, instead of asking for a new sign-in. */
+export async function accessToken(ctx: Ctx, api: Api, force = false, transient?: "throw"): Promise<string | undefined> {
   const v = ctx.vault();
   if (!force && v.access_token && (v.access_expires_at ?? 0) - TOKEN_SLACK_MS > ctx.now()) return v.access_token;
   if (!v.refresh_token) return undefined;
   const r = await api.call("POST", PATHS.token, { form: { grant_type: "refresh_token", refresh_token: v.refresh_token, client_id: "onepeek-worklog-plugin" } });
   const b = r.body as { access_token?: string; refresh_token?: string; expires_in?: number } | undefined;
+  if (transient && (r.status >= 500 || r.status === 429)) throw new NotNow();
   if (r.status !== 200 || !b?.access_token || !b.refresh_token) {
     const c = ctx.controls();
     c.blocked = "reconnect";

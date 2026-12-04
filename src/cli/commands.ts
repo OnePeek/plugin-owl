@@ -14,6 +14,7 @@ import { placesOf } from "../project/key.js";
 import { beginStart, boundTo, changeState, dropConnected, dropModes, dropOpen, dropOrders, endIfDisconnected, lacksRunFile, loadState, modeOf, ordersWait, projectKey, readJson, readState, REST, savedOn, savedState, saveOrder, stopAll, wipeAsk, writeBinding, noteConnected, type Mode, type Start } from "../state/store.js";
 import { isOff } from "../state/off.js";
 import { accessToken } from "./engine.js";
+import { HttpServer } from "../helper/server.js";
 import { withLock } from "./lock.js";
 import { deleteForDisconnect, deleteLater, NOT_DELETED, orderFor, purge } from "./engine.js";
 import { keyAccount, type Ctx } from "./ctx.js";
@@ -683,32 +684,15 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
 /** F15: the server could not be told; Owl stays quiet and the next start of Claude Code finishes the disconnect. */
 export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, run /onepeek-disconnect again.";
 
-/** The device disconnect route (LLD 4c "Disconnect"; contract `/installs/{install_id}/disconnect`). */
-export const disconnectPath = (installId: string): string => `${PATHS.installs}/${installId}/disconnect`;
-
 /**
- * Tells the server first, so the web shows Disconnected at once (LLD 4c). "done": 204, a 401 or any other refusal after the
- * call was sent (403 `key_revoked` or `install_disconnected` included), or a sign-in the server refuses to refresh (its
- * family is revoked already; the token revoke and the Hub finish the rest). "later": offline, 5xx or 429 (F15).
+ * Tells the server first, so the web shows Disconnected at once (LLD 4c), through the helper's sender (PATHS.disconnect in
+ * send/contract.ts). "done": 204, a 401 or any other refusal after the call was sent (403 `key_revoked` or
+ * `install_disconnected` included), or a sign-in the server refuses to refresh (its family is revoked already; the token
+ * revoke and the Hub finish the rest). "later": offline, 5xx or 429, also at the refresh (F15). The caller holds the lock.
  */
-async function tellServer(ctx: Ctx, api: Api, installId: string): Promise<"done" | "later"> {
-  try {
-    const v = ctx.vault();
-    let token = v.access_token && (v.access_expires_at ?? 0) - 60_000 > ctx.now() ? v.access_token : undefined;
-    if (!token) {
-      if (!v.refresh_token) return "done";
-      const r = await api.call("POST", PATHS.token, { form: { grant_type: "refresh_token", refresh_token: v.refresh_token, client_id: CLIENT_ID } });
-      const b = r.body as { access_token?: string; refresh_token?: string } | undefined;
-      if (r.status >= 500 || r.status === 429) return "later";
-      if (r.status !== 200 || !b?.access_token || !b.refresh_token) return "done";
-      ctx.saveVault({ ...ctx.vault(), refresh_token: b.refresh_token, access_token: b.access_token }); // rotated: the revoke below needs the new one
-      token = b.access_token;
-    }
-    const r = await api.call("POST", disconnectPath(installId), { token });
-    return r.status >= 500 || r.status === 429 ? "later" : "done";
-  } catch {
-    return "later";
-  }
+async function tellServer(ctx: Ctx): Promise<"done" | "later"> {
+  const end = await new HttpServer(ctx).disconnectHeld().catch(() => ({ kind: "offline" as const }));
+  return end.kind === "offline" || end.kind === "wait" ? "later" : "done";
 }
 
 /** UC-PLG-005. False: nothing was changed (the reason is printed), or it is not known whether the key is gone. */
@@ -721,7 +705,7 @@ export async function uninstall(ctx: Ctx, out: Out): Promise<boolean> {
     const signer = ctx.signer();
     writeFileSync(paths.removingFile, "", { mode: 0o600 });
     const install = ctx.vault().install;
-    if (signer && install && (await tellServer(ctx, new Api(ctx.info.apiBase, signer, ctx.fetchImpl, ctx.vault().dpop_nonce), install.install_id)) === "later") return OFFLINE; // F15: the marker stays
+    if (signer && install && (await tellServer(ctx)) === "later") return OFFLINE; // F15: the marker stays
     const { refresh_token } = ctx.vault(); // after the call: a refresh in it rotated the token
     const key = await ctx.masterStore.remove();
     if (key === "unknown") return UNKNOWN; // the marker stays, so the next disconnect or connect can tell
