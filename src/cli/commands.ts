@@ -29,8 +29,10 @@ import { computeStatus } from "../status/report.js";
 import { readJobs, reportLines } from "../status/jobs.js";
 import { allChoices, shownLabel } from "../project/choices.js";
 import { Box } from "../state/store.js";
+import { cmd } from "../words/commands.js";
+import { blockedSentence, DISCONNECTED, NOT_CONNECTED, PAUSED_EVERYWHERE, RESET_LIMIT, STILL_STOPPED, UNFINISHED } from "../words/state.js";
 
-/** The label of a job's project for /onepeek-status; "a project" when this device does not know it (never a path). */
+/** The label of a job's project for `/onepeek-owl:status`; "a project" when this device does not know it (never a path). */
 function reportLabel(paths: Paths): (ref: string) => string {
   let choices: ReturnType<typeof allChoices> = [];
   try {
@@ -77,6 +79,8 @@ export interface ConnectResult {
   why?: string;
   /** True when the person pressed Cancel on the page. */
   cancelled?: boolean;
+  /** A whole sentence that replaces the result line (reset_limit, LLD 4d). */
+  line?: string;
 }
 
 export interface ConnectOpts {
@@ -103,7 +107,7 @@ const WHY: Record<DoneReason, string> = {
 const ACCOUNT_REF = /^[A-Za-z0-9._:-]{1,128}$/;
 const NO_ACCOUNT = "OnePeek did not say which account this is, so nothing was connected";
 
-const ALREADY = "already connected (run connect with --reset to replace it)";
+const ALREADY = "already connected";
 const ATTEMPT = /^[0-9a-f-]{36}$/;
 const ASK = ".ask";
 const ANSWER_EVERY_MS = 100;
@@ -113,7 +117,7 @@ const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 const ENDED = ".ended";
 /** Why a run ended without an install, for a connect that waited for it: only one of our own fixed phrases is shown. */
-const REASONS_SHOWN: readonly string[] = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out", "OnePeek did not say which account this is, so nothing was connected"];
+export const REASONS_SHOWN: readonly string[] = ["you cancelled in the browser", "sign-in timed out", "sign-in did not finish", "OnePeek could not register this device", "already connected on 3 computers", "the request timed out", "OnePeek did not say which account this is, so nothing was connected"];
 
 function tellWaiting(paths: Paths, attempt: string, r: ConnectResult): void {
   if (r.ok || !r.why || !REASONS_SHOWN.includes(r.why)) return;
@@ -233,7 +237,7 @@ async function joinOpenPage(ctx: Ctx, out: Out, page: OpenPage): Promise<Connect
       await pause(ANSWER_EVERY_MS);
       why = endedWhy(ctx.paths, page.attempt);
     }
-    return { ok: false, tool: ctx.tool, why: `${why ?? "the open page did not finish connecting"}; try /onepeek-connect again` };
+    return { ok: false, tool: ctx.tool, why: `${why ?? "the open page did not finish connecting"}; to try again, type ${cmd("connect")}` };
   }
   const email = shownEmail(v.account_email);
   return { ok: true, tool: ctx.tool, ...(email ? { email } : {}) };
@@ -327,6 +331,10 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
   };
   const reg = await api.call("POST", PATHS.installs, { token: tb.access_token, json: body });
   const rb = reg.body as { install_id?: string; project_key?: unknown; key_expires_at?: string; env?: string; genesis_prev_hash?: string; account_ref?: unknown; insights_consent?: unknown; insights_consent_version?: unknown; limits?: { hold_seconds: number; max_record_age_days: number; max_records_per_request: number; max_body_bytes: number } } | undefined;
+  if (reg.status !== 201 && reg.reason === "reset_limit") {
+    page({ result: "failed", reason: "registration" });
+    return fail("this account has reset its devices too often for now", { line: RESET_LIMIT });
+  }
   if (reg.status !== 201 || !rb?.install_id || !rb.limits || !rb.key_expires_at) return failed(reg.reason === "install_limit" ? "install_limit" : "registration");
   /**
    * The server registered the install but this device will not keep it (the hold cap ran out, or the helper was busy): its
@@ -388,7 +396,7 @@ async function signIn(ctx: Ctx, out: Out, o: ConnectOpts, { attempt, signer, sof
     writeBinding(ctx.paths, { installId: ok.install_id, accountId, consent: rb.insights_consent === true, consentVersion: typeof rb.insights_consent_version === "string" ? rb.insights_consent_version : "" });
     rmSync(ctx.paths.disconnectedFile, { force: true });
     try {
-      noteConnected(ctx.paths.root, email);
+      noteConnected(ctx.paths.root, email, rb.insights_consent === true);
     } catch {
       // only the line is lost
     }
@@ -437,25 +445,22 @@ export function resultLine(rs: ConnectResult[]): string {
 }
 
 const BAD_MODES = "Owl's saved modes cannot be read, so it is paused everywhere and nothing is asked or sent.";
-/** Pauses of single folders were lost with the damaged file. */
-const STILL_STOPPED = "Owl's saved modes were damaged, so it no longer knows which folders you paused or turned off with --here. Every folder stays paused until you run /onepeek-resume --here in it.";
-const PAUSED = "Owl is paused everywhere, so nothing is asked or sent. To start it, run /onepeek-resume.";
-
-export const UNFINISHED = "The last disconnect did not finish. Run /onepeek-disconnect to finish it, or /onepeek-connect to connect.";
+const PAUSED = PAUSED_EVERYWHERE;
+export { UNFINISHED };
 
 /** A command that needs a sign-in, typed before one: says so; makes no key and no file. Returns the exit code. */
-export function notConnected(cmd: "status" | "pause" | "resume" | "on" | "off" | "choices" | "verify", paths: Paths, out: Out): number {
-  if (cmd === "status") {
-    out.line("Not connected: run /onepeek-connect.");
+export function notConnected(name: "status" | "pause" | "resume" | "on" | "off" | "choices" | "verify", paths: Paths, out: Out): number {
+  if (name === "status") {
+    out.line(NOT_CONNECTED);
     out.line(`Capture: ${isOff(paths) ? "off (environment or flag file)" : savedState(paths.stateFile).global}.`);
-    if (loadState(paths.stateFile).bad) out.line(`${BAD_MODES} After you connect, run /onepeek-resume.`);
+    if (loadState(paths.stateFile).bad) out.line(`${BAD_MODES} After you connect, type ${cmd("resume")}.`);
     return 0;
   }
-  if (cmd === "verify") {
+  if (name === "verify") {
     out.line("Not connected: nothing to verify.");
     return 0;
   }
-  out.line("Not connected: nothing is recorded or sent, and nothing was changed. Run /onepeek-connect first; to turn everything off before that, set ONEPEEK_WORKLOG=off.");
+  out.line(`Not connected: nothing is recorded or sent, and nothing was changed. Type ${cmd("connect")} first; to turn everything off before that, set ONEPEEK_WORKLOG=off.`);
   return 1;
 }
 
@@ -466,20 +471,18 @@ export function status(ctx: Ctx, out: Out): void {
   const overrides = Object.keys(st.projects).filter((k) => k !== REST).length;
   const items = ctx.spool.items();
   const count = (s: string): number => items.filter((i) => i.state === s).length;
-  out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : "Not connected: run /onepeek-connect.");
+  out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : NOT_CONNECTED);
   out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${overrides > 0 ? `, ${overrides} project override(s)` : ""}.`);
   if (v.install && lacksRunFile(ctx.paths)) out.line(PAUSED);
-  if (loadState(ctx.paths.stateFile).bad) out.line(`${BAD_MODES} To repair them, run /onepeek-resume.`);
+  if (loadState(ctx.paths.stateFile).bad) out.line(`${BAD_MODES} To repair them, type ${cmd("resume")}.`);
   else if (st.projects[REST]) out.line(STILL_STOPPED);
   const hint = ctx.adapter.hookFile?.trustHint;
   if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
   out.line(`Pending ${count("pending")}, sent ${count("sent")}, held ${count("held")}${items.some((i) => i.state === "held") ? ` (${[...new Set(items.filter((i) => i.state === "held").map((i) => i.reason))].join(", ")})` : ""}, aged out ${count("dropped")}.`);
   if (c.server_state === "paused") out.line("Paused from the web app: nothing is sent until you resume there.");
-  if (c.blocked === "revoked") out.line("This device was revoked. Nothing is sent. Run connect with --reset to connect again.");
-  else if (c.blocked === "expired") out.line("This device's key expired. Run connect with --reset to connect again.");
-  else if (c.blocked === "reconnect") out.line("Sign-in expired. Run connect with --reset to connect again.");
-  else if (c.blocked === "needs_reset") out.line("The server and this device disagree about the record chain. Run connect with --reset.");
+  const stop = c.blocked === "disconnected" ? undefined : blockedSentence(c, ctx.now());
+  if (stop) out.line(stop);
   else if (c.blocked === "scope") out.line("Unexpected token scope. Nothing is sent; please update the plugin.");
   else if (c.blocked === "bug") out.line(`The server refused the request format (${c.last_error ?? "error"}). Nothing is sent; please update the plugin.`);
   if (c.purge?.length || ordersWait(ctx.paths)) out.line("Some waiting work still has to be deleted. Nothing is sent before that.");
@@ -528,7 +531,7 @@ function modeIsSet(paths: Paths, mode: Mode, cwd: string | undefined): boolean {
 }
 
 /** A stop of one folder that paused everything is given again before the resume, or the folder would be on after it. */
-const again = (cwd: string | undefined, global: Mode): string => (cwd !== undefined && global !== "on" ? "run the command again, then /onepeek-resume" : "run the command again");
+const again = (cwd: string | undefined, global: Mode): string => (cwd !== undefined && global !== "on" ? `run the command again, then type ${cmd("resume")}` : "run the command again");
 
 /** A mode command that broke off: what counts now, on the disk, decides what is said. */
 function modeFailed(paths: Paths, saved: boolean, mode: Mode, cwd: string | undefined): string {
@@ -642,17 +645,17 @@ export function verify(ctx: Ctx, out: Out): boolean {
   return true;
 }
 
-const GONE = "Disconnected: the spool, keys and tokens on this device are deleted. Revoke the device in the web app too.";
+const GONE = DISCONNECTED;
 const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.";
 /** UC-PLG-005: the key could not be reached or deleted, so nothing was changed. */
 export const keyStoreMessage = (store: string): string => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
-const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and run /onepeek-disconnect again to finish.";
+const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and type /onepeek-owl:disconnect again to finish.";
 
-const UNFINISHED_WORK = "The key is deleted, but work that waits on this computer could not be deleted now. Run /onepeek-disconnect again to finish.";
+const UNFINISHED_WORK = "The key is deleted, but work that waits on this computer could not be deleted now. Type /onepeek-owl:disconnect again to finish.";
 
 /** For a disconnect that had to wait for another one. */
 const ENDED_BY_OTHER = `Another disconnect was running and has finished. ${GONE}`;
-const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Run /onepeek-disconnect again.";
+const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Type /onepeek-owl:disconnect again.";
 
 /** The key went before the revoke: the refresh token in the vault can never be read again. */
 export const NOT_REVOKED = "The earlier sign-in could not be revoked from this computer. Remove this device on the OnePeek connector page.";
@@ -682,7 +685,7 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
 }
 
 /** F15: the server could not be told; Owl stays quiet and the next start of Claude Code finishes the disconnect. */
-export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, run /onepeek-disconnect again.";
+export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, type /onepeek-owl:disconnect again.";
 
 /**
  * Tells the server first, so the web shows Disconnected at once (LLD 4c), through the helper's sender (PATHS.disconnect in
