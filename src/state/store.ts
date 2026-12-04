@@ -543,6 +543,18 @@ export function noEmailNotes(root: string): NoEmailNote[] {
 }
 
 /**
+ * The helper's project-ref note (S3, T107 partial-2 decision 2): `notes/project-refs/<choice key>` `{ref}`, the keyed ref
+ * the job ledger names this project by. No label, no path. Absent or unreadable: undefined (callers fall back).
+ */
+export const projectRefsDir = (root: string): string => join(root, "notes", "project-refs");
+export function projectRefOf(root: string, key: string): string | undefined {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) return undefined;
+  const v = readJson<unknown>(join(projectRefsDir(root), key), undefined);
+  const ref = typeof v === "string" ? v : v && typeof v === "object" ? (v as { ref?: unknown }).ref : undefined;
+  return typeof ref === "string" && ref.length > 0 ? ref : undefined;
+}
+
+/**
  * The no-email line for this project, at most once a UTC day (LLD 4d): of many hooks exactly one gets it (an exclusive
  * create of `notes/no-git-email-shown/<key>.<day>`; older days of the key go). False: no note, or shown today already.
  */

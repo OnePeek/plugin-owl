@@ -8,7 +8,7 @@ import type { Paths } from "../paths.js";
 import { choiceOf, shownLabel, type Choice } from "../project/choices.js";
 import { ancestors, projectOf, type Project } from "../project/key.js";
 import { isOff } from "../state/off.js";
-import { boundTo, Box, lastEnded, loadState, modeOf, noEmailNotes, projectKey, readJson, readState, REST, type Mode } from "../state/store.js";
+import { boundTo, Box, lastEnded, loadState, modeOf, noEmailNotes, projectKey, projectRefOf, readJson, readState, REST, type Mode } from "../state/store.js";
 import { readJobs, type JobView } from "../status/jobs.js";
 import { lastClaimAt, HOUR_MS } from "../ask/claim.js";
 import { statusFile } from "../helper/heartbeat.js";
@@ -65,7 +65,7 @@ export function owlStatus(s: StatusInput): string {
   lines.push(`This project: ${!p ? "none (Claude Code is not in a project folder)" : included ? `included as ${shownLabel(choice)}` : choice ? `not included. To include it, the person types ${cmd("projects")}` : "not asked yet; Owl asks in the next chat here"}.`);
   if (p && included && box) {
     const waits = noEmailNotes(paths.root).some((n) => n.key === p.key);
-    lines.push(waits ? `${NO_EMAIL_WAITING}: git has no user.email here. Set it to the address on your commits (git config user.email <address>).` : `Past work (last 30 days): ${pastWords(pastJob(box, choice, jobs), choice, now)}.`);
+    lines.push(waits ? `${NO_EMAIL_WAITING}: git has no user.email here. Set it to the address on your commits (git config user.email <address>).` : `Past work (last 30 days): ${pastWords(pastJob(paths.root, p.key, box, choice, jobs), choice, now)}.`);
     const last = lastClaimAt(box, p.key);
     lines.push(`Next hourly note: ${last === undefined ? "after about an hour of work" : `after ${hhmm(Math.max(last + HOUR_MS, now))} UTC`} and 3 finished turns in a chat here.`);
   }
@@ -104,11 +104,17 @@ function blocking(s: StatusInput, c: Controls, p: Project | undefined): string |
 }
 
 /**
- * This project's past job. The ledger names projects by a keyed ref that needs the vault, so a job is matched by its window:
- * a past window ends on the day the project was included. With one included project every past job is its own.
+ * This project's past job. The helper's project-ref note maps the choice key to the ledger's keyed ref; without it (an
+ * older helper) a job is matched by its window: a past window ends on the day the project was included. With one included
+ * project every past job is its own.
  */
-function pastJob(box: Box, c: Choice, jobs: JobView[]): JobView | undefined {
+function pastJob(root: string, key: string, box: Box, c: Choice, jobs: JobView[]): JobView | undefined {
   const past = jobs.filter((j) => j.kind === "past");
+  const ref = projectRefOf(root, key);
+  if (ref !== undefined) {
+    const mine = past.filter((j) => j.project_ref === ref);
+    return mine.find((j) => OPEN.has(j.state)) ?? mine[0];
+  }
   const day = utcDay(c.at);
   const same = past.filter((j) => j.window.to === day);
   if (same.length > 0) return same.find((j) => OPEN.has(j.state)) ?? same[0];
