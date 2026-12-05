@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { connect, uninstall } from "../../src/cli/commands.js";
 import { OPENED } from "../../src/hook/enqueue.js";
+import { NOT_CONNECTED_NUDGE } from "../../src/words/state.js";
 import { interactive } from "../../src/state/env.js";
 import { openCtx } from "../../src/cli/ctx.js";
 import { fakeBrowser, freePort, makeEnv, NO_OS_STORE } from "../helpers/env.js";
@@ -75,7 +76,8 @@ test("test_parallel_starts_open_one_page: ten sessions at once start connect onc
   await settle();
   assert.equal(d.opened(), 1);
   assert.equal(readFileSync(join(d.home, "started.log"), "utf8"), "connect --tool=claude_code\n");
-  assert.equal(outs.filter((o) => o.includes(OPENED)).length, 1);
+  // the one start says why: a prompt's "opening" line, or a session start's "isn't connected" line (LLD 4e J23)
+  assert.equal(outs.filter((o) => o.includes(OPENED) || o.includes(NOT_CONNECTED_NUDGE)).length, 1);
 });
 
 test("test_no_second_open_after_cancel: whatever the first page ended in, later events open nothing", async () => {

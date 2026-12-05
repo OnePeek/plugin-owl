@@ -18,7 +18,7 @@ export const OPEN: ReadonlySet<JobState> = new Set<JobState>(["due", "running", 
 
 const NEXT: Record<JobState, readonly JobState[]> = {
   due: ["running", "written", "acked", "dropped"], // written: no input, outcome empty without a run
-  running: ["due", "written", "acked", "dropped"],
+  running: ["due", "written", "acked", "gave_up", "dropped"], // gave_up: no_git_email, on the device only (LLD 4e)
   written: ["queued", "due", "acked", "dropped"],
   queued: ["acked", "gave_up", "dropped"],
   acked: [],
@@ -26,8 +26,11 @@ const NEXT: Record<JobState, readonly JobState[]> = {
   dropped: [],
 };
 
-export const JOB_WAITS = ["no_git_email"] as const;
-export type JobWait = (typeof JOB_WAITS)[number];
+/**
+ * LLD 4e: a past run that could not tell the person's commits ends `gave_up` here only: no report is sent, so the server's
+ * GaveUpReason is unchanged and its coverage stays `none`.
+ */
+export type DeviceEnd = "no_git_email";
 
 export const canMove = (from: JobState, to: JobState): boolean => NEXT[from].includes(to);
 
@@ -51,14 +54,9 @@ export interface Job {
   next_try: string;
   /** A short, content-free cause: a run ending (`timeout`, `crash`, `unparsed`) or a server reason code. */
   last_error?: string;
-  /**
-   * A due daily or past job that may not run yet (LLD 4d): `no_git_email` while the project has no git user.email. It is
-   * never ended for it and starts no run; each pass looks again, and the mark goes once the job runs.
-   */
-  wait?: JobWait;
-  /** Set once the job is written; `gave_up` carries its GaveUpReason. */
+  /** Set once the job is written; `gave_up` carries its GaveUpReason, or `no_git_email` when it ended on the device only. */
   outcome?: Report["outcome"];
-  reason?: GaveUpReason;
+  reason?: GaveUpReason | DeviceEnd;
   /** The Owl version that made or last wrote it (F19). */
   owl_version: string;
   made_at: string;
@@ -76,7 +74,6 @@ export function isJob(v: unknown): v is Job {
     typeof j.window?.from === "string" && typeof j.window?.to === "string" &&
     JOB_STATES.includes(j.state as JobState) &&
     Number.isInteger(j.attempts) &&
-    typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string" &&
-    (j.wait === undefined || JOB_WAITS.includes(j.wait))
+    typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string"
   );
 }

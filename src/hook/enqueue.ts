@@ -2,7 +2,7 @@
 // folder, event and time, shows the project question and asks (ask.ts); it starts the helper detached. It drops the
 // prompt text (AIP-C4), never opens a session log, never touches the network or a model, never prints on failure, and
 // ALWAYS exits 0 so it can never break the person's session. Imports are builtin and tiny (latency budget: p95 under 50 ms).
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,11 +17,14 @@ import { onAsk } from "./ask.js";
 import { folderOff } from "../project/choices.js";
 import { placesOf, projectOf } from "../project/key.js";
 import { readJson, readState, savedState, takeConnected } from "../state/store.js";
-import { HeartbeatTimer } from "../helper/heartbeat.js";
+import { HeartbeatTimer, statusFile } from "../helper/heartbeat.js";
+import { sessionMark, setSessionMark } from "../helper/since.js";
+import { serverDay } from "../ask/email.js";
+import { internalRun } from "../ask/hourly.js";
 import type { Controls } from "../cli/ctx.js";
-import { noEmailLine, notConnectedLine, OPENING } from "../words/state.js";
+import { NOT_CONNECTED_NUDGE, notConnectedLine, OPENING, sessionLine } from "../words/state.js";
 import { onExpansion, writeTicket } from "./typed.js";
-import { noEmailDir, takeEnded, takeNoEmailToday } from "../state/store.js";
+import { takeEnded } from "../state/store.js";
 
 const CLOSING = new Set(["start", "compact", "end"]);
 
@@ -50,22 +53,79 @@ function disconnected(home: Paths, adapter: Adapter, toolHome: string): boolean 
   return false;
 }
 
-/** AIP-C3: starts `connect` once per install; creating the marker is atomic, so of many sessions exactly one starts it. */
-function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean): boolean {
-  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile) || existsSync(home.askedFile)) return false;
-  mkdirSync(home.root, { recursive: true, mode: 0o700 });
+/** Starts `connect` detached, with the hook's own ticket (the hook's sign-in counts as the person's, LLD 4d). */
+function startConnect(home: Paths, adapter: Adapter, cliJs: string): boolean {
+  if (existsSync(home.disconnectedFile)) return false; // `uninstall` ran since the check in handle
+  writeTicket(home.root, "connect", "");
+  detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
+  return true;
+}
+
+/**
+ * The day's one connect start (LLD 4e J23): an exclusive create of `connect-nudge.<server day>` (older days go). The prompt's
+ * once-per-install start and the session start's daily nudge both take it, so of many sessions exactly one opens a page a day.
+ */
+function takeDay(home: Paths, now: number): boolean {
+  const day = serverDay(home.root, now);
+  try {
+    mkdirSync(home.root, { recursive: true, mode: 0o700 });
+    writeFileSync(join(home.root, `connect-nudge.${day}`), "", { flag: "wx", mode: 0o600 });
+  } catch {
+    return false; // taken today already, or the folder cannot be written
+  }
+  try {
+    for (const n of readdirSync(home.root)) if (n.startsWith("connect-nudge.") && n !== `connect-nudge.${day}`) rmSync(join(home.root, n), { force: true });
+  } catch {
+    // an old mark stays; the day's own mark already holds
+  }
+  return true;
+}
+
+/** AIP-C3: starts `connect` once per install at a prompt; the `asked` marker and the day's mark keep it to one page. */
+function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean, now: number): boolean {
+  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile) || existsSync(home.askedFile) || !takeDay(home, now)) return false;
   try {
     writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 });
   } catch {
-    return false; // another session was first, or the folder cannot be written
+    // asked meanwhile by a hand-run connect; the day's mark already holds the start
   }
-  if (existsSync(home.disconnectedFile)) {
-    rmSync(home.askedFile, { force: true }); // `uninstall` ran since the check in handle
-    return false;
+  return startConnect(home, adapter, cliJs);
+}
+
+/**
+ * LLD 4e "Nudges" (J23): an interactive session starts and Owl is not connected: the "isn't connected" line shows at most
+ * once per server day, whether or not a browser can open (decision 1055); only the connect start with it needs a display.
+ */
+function connectToday(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean, now: number): boolean {
+  if (!adapter.autoConnect || existsSync(home.vaultFile) || existsSync(home.disconnectedFile) || !takeDay(home, now)) return false; // after a disconnect: nothing until a reinstall or the command
+  if (!canOpen) return true; // the line only: no browser can open here
+  try {
+    writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 }); // the prompt's once-per-install start does not open it again
+  } catch {
+    // asked already: only the once-per-install marker was there
   }
-  writeTicket(home.root, "connect", ""); // the hook's own sign-in counts as the person's (LLD 4d)
-  detach(cliJs, adapter, CONNECT_ENV, ["connect"]);
+  startConnect(home, adapter, cliJs);
   return true;
+}
+
+/**
+ * LLD 4e "Nudges" (J24): at an interactive session start, at most one line from the helper's status file (counts and
+ * states only), and only when its counts were made from the current session mark; then the mark moves on.
+ */
+function sessionStartLine(home: Paths, now: number): string | undefined {
+  try {
+    if (!existsSync(home.vaultFile)) return undefined;
+    const st = readJson<{ session_mark?: unknown; insights_since_session?: unknown; past_done_since_session?: unknown; projects?: unknown }>(statusFile(home.helperDir), {});
+    if (!("session_mark" in st) || st.session_mark !== (sessionMark(home.root) ?? null)) return undefined; // counts from another mark
+    const num = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
+    const projects = Array.isArray(st.projects) ? st.projects : [];
+    const emailWaiting = projects.filter((p) => (p as { email_wanted?: unknown })?.email_wanted === true).length;
+    const line = sessionLine({ insights: num(st.insights_since_session), pastDone: num(st.past_done_since_session), emailWaiting });
+    setSessionMark(home.root, now);
+    return line;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -89,17 +149,6 @@ function endedLine(home: Paths): string | undefined {
   try {
     const why = takeEnded(home.root);
     return why ? notConnectedLine(why) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** J13: this project's daily or past job waits for a git user.email; said at most once a day per project (LLD 4d). */
-function noEmailToday(home: Paths, cwd: string): string | undefined {
-  try {
-    if (!existsSync(noEmailDir(home.root)) || !existsSync(home.vaultFile)) return undefined; // the usual case: one look
-    const key = projectOf(cwd)?.key;
-    return key && takeNoEmailToday(home.root, key, Date.now()) ? noEmailLine() : undefined;
   } catch {
     return undefined;
   }
@@ -157,16 +206,21 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
     return undefined;
   }
   if (disconnected(home, adapter, toolHome)) return undefined;
-  const opened = (name === "start" || name === "prompt") && connectOnce(home, adapter, join(dirname(helperJs), "cli.js"), canOpen);
+  const now = Date.now();
+  // LLD 4e "Nudges": only at the start of a session a person sits at; never headless, in Owl's own runs or in plan mode
+  const nudge = name === "start" && canAsk && !internalRun() && ev["permission_mode"] !== "plan";
+  const cliJs = join(dirname(helperJs), "cli.js");
+  const nudged = nudge && connectToday(home, adapter, cliJs, canOpen, now);
+  const opened = !nudged && name === "prompt" && connectOnce(home, adapter, cliJs, canOpen, now);
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
   if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true, adapter.id === DEFAULT_TOOL))) detach(helperJs, adapter, DRAIN_ENV, name === "start" ? ["--session-start"] : []);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;
   // after Connect, the next message shows the one line (decision 621)
   const first = name !== "prompt" ? undefined : existsSync(home.vaultFile) ? takeConnected(home.root) : endedLine(home);
-  const noEmail = (name === "start" || name === "prompt") && adapter.id === DEFAULT_TOOL ? noEmailToday(home, cwd) : undefined;
-  const line = first && noEmail ? `${first} ${noEmail}` : (first ?? noEmail);
-  if (!opened && !out && !line) return undefined;
-  const said = opened ? OPENED : line && out?.systemMessage ? `${line} ${out.systemMessage}` : (line ?? out?.systemMessage);
+  const counts = nudge && adapter.id === DEFAULT_TOOL ? sessionStartLine(home, now) : undefined;
+  const line = first ?? counts;
+  if (!opened && !nudged && !out && !line) return undefined;
+  const said = nudged ? NOT_CONNECTED_NUDGE : opened ? OPENED : line && out?.systemMessage ? `${line} ${out.systemMessage}` : (line ?? out?.systemMessage);
   return JSON.stringify({ ...out, ...(said ? { systemMessage: said } : {}) });
 }
 

@@ -25,7 +25,7 @@ export interface HeartbeatProject {
   not_sent_reason?: Reason;
   label?: string;
   label_set_at?: string;
-  /** LLD 4d: the project's daily or past job waits because git has no user.email there. */
+  /** LLD 4e: Claude could not tell which commits are the person's here; the git email question waits for an answer. */
   past_waiting?: "no_git_email";
 }
 
@@ -46,7 +46,16 @@ export interface HeartbeatAnswer {
   server_date: string;
   projects: ProjectCoverage[];
   acked_job_ids: string[];
+  /** LLD 4e cadence: the helper cadence the server wants (300 to 86400 s); absent: 1800 s. */
+  insight_interval_seconds?: number;
 }
+
+/** How GET git-emails ended (LLD 4e "Git email"). */
+export type GitEmailsEnd =
+  | { kind: "ok"; github: "connected" | "not_connected"; emails: string[] }
+  | { kind: "wait"; retryAfterMs: number }
+  | { kind: "offline" }
+  | { kind: "needs_signin" };
 
 /** How a heartbeat call ended. The sender maps HTTP answers to these (LLD section 4c delivery table, 6.3). */
 export type HeartbeatEnd =
@@ -65,6 +74,8 @@ export type Delivery =
 
 export interface Server {
   heartbeat(body: HeartbeatBody): Promise<HeartbeatEnd>;
+  /** LLD 4e: the person's GitHub addresses for the git email question. Optional: a Server without it offers none. */
+  gitEmails?(): Promise<GitEmailsEnd>;
   /** The signed disconnect call (empty body): `done` also when the server had it already. */
   disconnect(): Promise<{ kind: "done" } | { kind: "wait"; retryAfterMs: number } | { kind: "offline" } | { kind: "needs_signin" }>;
 }
@@ -111,11 +122,19 @@ export interface Local {
   /** After an answered heartbeat: what it carried is sent; each answered label is adopted unless a newer change waits. */
   labelsAnswered(sent: { root: string; set_at: string }[], answered: { root: string; label: string }[]): void;
   /**
-   * LLD 4d: the folders whose daily or past job now waits for a git user.email. Each gets the note the hook shows
-   * (`notes/no-git-email/<choice key>`, `{since, label}`; `since` kept from the first pass that found it); every other
-   * folder's note goes (an email was found, or the project is out). Optional: a Local without it writes no notes.
+   * LLD 4e: the folders that wait for the person's git email (Claude could not tell their commits). Each gets the note the
+   * hook reads (`notes/no-git-email/<choice key>`, `{since, label}`; `since` kept from the first pass that found it); every
+   * other folder's note goes. Optional: a Local without it writes no notes.
    */
   noGitEmail?(roots: string[], at: string): void;
+  /** LLD 4e: folders where the person answered the git email question with an address since the last pass (flag only). */
+  emailPicks?(): { root: string; key: string }[];
+  /** The pick was handled (a new past job made, or nothing waited): its flag goes. */
+  dropEmailPick?(key: string): void;
+  /** LLD 4e: keeps the GitHub addresses sealed for the question (never in a plain file, never logged). */
+  saveEmailOffer?(offer: { date: string; github: "connected" | "not_connected"; emails: string[] }): void;
+  /** The choice key of an included folder (notes/past-attempt/<choice key>). */
+  choiceKey?(root: string): string | undefined;
   /** `notes/project-refs/<choice key>` = `{project_ref}` for each keyed included project; notes of projects no longer included go. Optional. */
   projectRefNotes?(refs: { root: string; ref: string }[]): void;
   pluginVersion: string;

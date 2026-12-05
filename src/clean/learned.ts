@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "node:fs";
 import { readJson } from "../state/store.js";
 import type { Names } from "./filter.js";
 
@@ -10,16 +9,13 @@ function usable(n: string): boolean {
   return n.length >= 4 && !GENERIC.has(n.toLowerCase()) && /^[A-Za-z0-9._-]+$/.test(n);
 }
 
-/** Names that identify the person's project or employer, learned locally and never sent (rule E2). */
+/**
+ * Names that identify the person's project or employer, learned locally and never sent (rule E2): the folder's base name and
+ * its top-level folder names, by `readdir`, names only (LLD 4e: no file in the project is opened).
+ */
 export async function learnNames(cwd: string, blocklist: string[]): Promise<Names> {
   const found = new Set<string>();
   if (cwd !== "") {
-    try {
-      const pkg = JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { name?: unknown };
-      if (typeof pkg.name === "string") for (const part of pkg.name.replace(/^@/, "").split("/")) found.add(part);
-    } catch {
-      // no package.json
-    }
     try {
       for (const e of readdirSync(cwd, { withFileTypes: true })) if (e.isDirectory() && !e.name.startsWith(".")) found.add(e.name);
     } catch {

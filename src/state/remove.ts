@@ -20,8 +20,10 @@ export function removeDir(dir: string): void {
 /**
  * Owl v3 (LLD 4c "Job ledger"): an account switch or a disconnect wipes the job ledger (`jobs/`) and the daily and past items
  * that wait for review (`review-waiting/`), as it wipes the queue. Nothing made for one account is ever sent for another.
+ * LLD 4e: the past attempt numbers (`notes/past-attempt/`) go with the ended marks in `jobs/`.
  */
 export function dropJobs(root: string): void {
   removeDir(join(root, "jobs"));
   removeDir(join(root, "review-waiting"));
+  removeDir(join(root, "notes", "past-attempt"));
 }

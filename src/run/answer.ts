@@ -11,12 +11,11 @@ export interface RunItem {
 }
 export type Problem = "claude_not_found" | "claude_signed_out" | "claude_usage_limit";
 export type RunResult =
-  | { kind: "items"; items: RunItem[]; skills: string[] }
+  // author_unknown: Claude could not tell which commits are the person's (LLD 4e); it never leaves the laptop
+  | { kind: "items"; items: RunItem[]; skills: string[]; author_unknown: boolean }
   | { kind: "retry"; why: "timeout" | "crash" | "unparsed" }
   | { kind: "stop"; problem: Problem }
-  | { kind: "update_needed" }
-  // LLD 4d: the project has no git user.email; the job stays due and no run starts
-  | { kind: "wait"; reason: "no_git_email" };
+  | { kind: "update_needed" };
 
 const FLAG_ERROR = /unknown option|unrecognized option|invalid option|error: option '/i;
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|authentication_error|oauth token (has )?expired|login required/i;
@@ -31,9 +30,9 @@ function known(text: string): RunResult | undefined {
 }
 
 /** Items within the caps (at most 5 highlights and 8 others; extras are dropped, never cut), skills by pattern. */
-export function readItems(v: unknown): { items: RunItem[]; skills: string[] } | undefined {
+export function readItems(v: unknown): { items: RunItem[]; skills: string[]; author_unknown: boolean } | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
-  const o = v as { items?: unknown; skills?: unknown };
+  const o = v as { items?: unknown; skills?: unknown; author_unknown?: unknown };
   if (!Array.isArray(o.items)) return undefined;
   const items: RunItem[] = [];
   let highlights = 0;
@@ -48,7 +47,7 @@ export function readItems(v: unknown): { items: RunItem[]; skills: string[] } | 
     items.push({ topic: i.topic as Topic, text, ask_user: i.ask_user });
   }
   const skills = Array.isArray(o.skills) ? [...new Set((o.skills as unknown[]).filter((s): s is string => typeof s === "string" && SKILL.test(s)))].slice(0, CAPS.skills) : [];
-  return { items, skills };
+  return { items, skills, author_unknown: o.author_unknown === true };
 }
 
 export function readAnswer(end: RunEnd): RunResult {

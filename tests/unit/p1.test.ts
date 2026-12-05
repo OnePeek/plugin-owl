@@ -131,7 +131,9 @@ test("test_no_file_before_sign_in: no event writes a file; only starting Connect
   assert.deepEqual(readdirSync(home), []);
   const p = pathsFor(join(tmp(), "worklog"));
   for (const e of EVENTS) handle(event(e), p, "/nowhere/drain.js", adapterFor("claude_code"), true);
-  assert.deepEqual(existsSync(p.root) ? readdirSync(p.root) : [], ["asked", "typed"]); // starting Connect also leaves its own one-use connect ticket (D2)
+  const left = existsSync(p.root) ? readdirSync(p.root) : [];
+  // starting Connect also leaves its own one-use connect ticket (D2) and the day's one-start mark (LLD 4e J23)
+  assert.deepEqual(left.map((n) => n.replace(/^connect-nudge\.\d{4}-\d{2}-\d{2}$/, "connect-nudge.<day>")), ["asked", "connect-nudge.<day>", "typed"]);
 });
 
 for (const other of [true, false]) {
@@ -254,7 +256,7 @@ test("test_version_must_rise", () => {
 
 test("test_rules_hash_each_input: any change to any input changes it; the version and build-info do not", () => {
   const dir = tmp();
-  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js", "dist/src/insight/form.js": "dist/src/insight/form.js", "dist/src/insight/types.js": "dist/src/insight/types.js" };
+  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js", "dist/src/insight/form.js": "dist/src/insight/form.js", "dist/src/insight/types.js": "dist/src/insight/types.js", "dist/src/run/schema.js": "dist/src/run/schema.js" };
   assert.deepEqual(Object.keys(files).sort(), [...RULES_INPUTS].sort());
   const put = (f: string, t: string): void => {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
@@ -267,7 +269,7 @@ test("test_rules_hash_each_input: any change to any input changes it; the versio
   }
   put("skills/b/SKILL.md", "new");
   seen.add(rulesSha256(dir));
-  assert.equal(seen.size, 16, "each change gives a new hash");
+  assert.equal(seen.size, 18, "each change gives a new hash");
   const now = rulesSha256(dir);
   put("package.json", "{}");
   put("dist/build-info.json", "{}");
