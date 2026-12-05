@@ -89,28 +89,26 @@ test("R6: 5 daily and 1 past run per machine per server day, under both the devi
   }
   assert.equal(caps.allows("daily", "2026-12-04", none), false);
   assert.equal(caps.allows("daily", "2026-12-05", none), true, "a new server day");
-  assert.equal(caps.allows("past", "2026-12-05", { daily: 0, past: 1 }), false, "deleting local files does not reset the server's count");
-  caps.count("past", "2026-12-05");
+  assert.equal(caps.allows("past", "2026-12-05", { daily: 0, past: 5 }), false, "deleting local files does not reset the server's count");
+  for (let i = 0; i < 5; i++) {
+    assert.equal(caps.allows("past", "2026-12-05", none), true, "LLD 4e: 5 past runs a day");
+    caps.count("past", "2026-12-05");
+  }
   assert.equal(caps.allows("past", "2026-12-05", none), false);
   caps.stop("claude_usage_limit", "2026-12-05");
   assert.equal(caps.allows("daily", "2026-12-05", none), false, "F9: no new run that day");
   assert.equal(caps.stopped("2026-12-06"), undefined);
 });
 
-test("ledger wait (LLD 4d): a due job keeps its no_git_email wait until it moves on or the patch clears it; a bad wait is damage", async () => {
+test("ledger (LLD 4e): an older Owl's wait mark goes at the first move; a running job may end gave_up on the device", async () => {
   const d = join(dir(), "jobs");
   const l = new Ledger(d);
   l.create(job(1));
-  assert.equal((await l.move(ID(1), "due", { wait: "no_git_email" }))?.wait, "no_git_email", "set on a due job, without a move");
-  assert.equal((await l.move(ID(1), "due", { attempts: 0 }))?.wait, "no_git_email", "kept when the patch does not name it");
-  assert.equal(l.get(ID(1))?.state, "due", "never ended for it");
-  assert.equal((await l.move(ID(1), "due", { wait: undefined }))?.wait, undefined, "cleared when the patch names it");
-  await l.move(ID(1), "due", { wait: "no_git_email" });
+  const file = join(d, readdirSync(d).find((n) => n.startsWith(ID(1)))!);
+  writeFileSync(file, JSON.stringify({ ...l.get(ID(1)), wait: "no_git_email" }));
+  assert.equal(l.get(ID(1))?.state, "due", "an old wait mark still reads as a job");
   const running = await l.move(ID(1), "running");
-  assert.equal(running?.state, "running");
-  assert.equal("wait" in (running ?? {}), false, "any other state drops it");
-  l.create(job(2));
-  const file = join(d, readdirSync(d).find((n) => n.startsWith(ID(2)))!);
-  writeFileSync(file, JSON.stringify({ ...l.get(ID(2)), wait: "no_coffee" }));
-  assert.equal(l.get(ID(2)), undefined, "an unknown wait is not a job");
+  assert.equal("wait" in (running ?? {}), false);
+  assert.equal(canMove("running", "gave_up"), true);
+  assert.equal(canMove("due", "gave_up"), false);
 });

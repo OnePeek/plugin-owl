@@ -54,7 +54,7 @@ test("answer: structured output is read; caps drop extras, never cut text", () =
   assert.equal(r.items.length, 6);
   assert.deepEqual(r.skills, ["TypeScript"]);
   const viaResult = readAnswer({ kind: "answer", stdout: JSON.stringify({ is_error: false, result: JSON.stringify({ items: [] }) }) });
-  assert.deepEqual(viaResult, { kind: "items", items: [], skills: [] });
+  assert.deepEqual(viaResult, { kind: "items", items: [], skills: [], author_unknown: false });
 });
 
 test("answer: every ending is sorted (F5, F9, update_needed, unparsed)", () => {

@@ -36,6 +36,10 @@ test("F20: windows come from the server clock and dates, whatever the laptop say
   assert.deepEqual(dailyWindow("2026-11-20", null, "2026-11-19"), W);
   assert.equal(dailyWindow("2026-11-20", "2026-11-19", "2026-11-01"), undefined);
   assert.equal(dailyWindow("2026-11-20", null, "2026-11-20"), undefined);
-  assert.deepEqual(pastWindow("2026-11-20"), { from: "2026-10-21T00:00:00Z", to: "2026-11-20T00:00:00Z" });
+  assert.deepEqual(pastWindow("2026-11-20"), { from: "1970-01-01T00:00:00Z", to: "2026-11-20T00:00:00Z" }, "LLD 4e: whole history");
+  const b = { account_ref: "a", project_ref: "r", kind: "past" as const, window: pastWindow("2026-11-20") };
+  assert.equal(jobId({ ...b, attempt: 1 }), jobId(b), "attempt 1 keeps the section 4c id");
+  assert.notEqual(jobId({ ...b, attempt: 2 }), jobId(b), "attempt 2 is a new id");
+  assert.notEqual(jobId({ ...b, attempt: 3 }), jobId({ ...b, attempt: 2 }));
   for (const w of [hourlyWindow(Date.now()), pastWindow("2026-01-01")]) for (const v of [w.from, w.to]) assert.match(v, /^\d{4}-\d{2}-\d{2}T\d{2}:00:00Z$/);
 });
