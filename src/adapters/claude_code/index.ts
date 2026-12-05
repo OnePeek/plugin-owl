@@ -2,6 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { matcherGroups, type HookGroup } from "../hookfiles.js";
+import { PLUGIN_NAME } from "../../words/commands.js";
 import type { Adapter, HookInput } from "../types.js";
 
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
@@ -40,9 +41,9 @@ export function pluginHooks(file: URL | string = new URL("../../../../hooks/hook
 }
 
 /** The plug-in's name in `.claude-plugin/plugin.json`; Claude Code keys enabled plug-ins as `<name>@<marketplace>`. */
-const PLUGIN = "onepeek-owl";
+const PLUGIN = PLUGIN_NAME;
 
-/** True when the user-level settings enable the onepeek-owl plug-in from any marketplace. */
+/** True when the user-level settings enable this env's plug-in (`onepeek-owl` in prod) from any marketplace. */
 export function pluginEnabled(settingsFile: string): boolean {
   try {
     const v: unknown = JSON.parse(readFileSync(settingsFile, "utf8"));
