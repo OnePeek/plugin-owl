@@ -1,6 +1,6 @@
 {
   "name": "onepeek-owl",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "OnePeek Owl, the OnePeek plugin for Claude Code. Send any message to connect. It reads no chat and no commits.",
   "author": {
     "name": "OnePeek"

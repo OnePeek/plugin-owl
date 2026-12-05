@@ -1,11 +1,12 @@
 // Coverage sync (LLD section 4c "Server coverage", "Job ledger"): the server is the source of truth for what is done.
 // From a fresh heartbeat answer the helper (1) takes the server clock (F20), (2) keeps a new project key and drops the
 // open, not yet queued daily and past jobs of refs that no longer exist (a queued report is the sender's), (3) marks every
-// local job the server stored as acked (F2), and (4) makes the missing past and daily jobs (F4: a lost ledger is rebuilt
-// here). Acked jobs are never made again, and there is at most one open daily job per project.
+// local job the server stored as acked (F2), (4) drops a due past job the server already covers (LLD 4e), and (5) makes
+// the missing past and daily jobs (F4: a lost ledger is rebuilt here; a project waiting for a git email gets no past job). Acked jobs are never made again, and there is at most one open daily job per project.
 import { originUrl } from "../git/log.js";
-import { dailyWindow, jobId, pastWindow, projectRef } from "../jobs/id.js";
+import { dailyWindow, jobId, projectRef } from "../jobs/id.js";
 import { OPEN } from "../jobs/states.js";
+import { makePast } from "./past.js";
 export async function refProjects(local, git, key) {
     const out = [];
     for (const p of local.projects())
@@ -34,7 +35,7 @@ export async function syncCoverage(a, d) {
     const id = d.local.identity();
     const made = [];
     if (!id)
-        return { projects, storedToday: sumToday(a), made };
+        return { projects, storedToday: sumToday(a), made, covered: coveredRefs(a) };
     const open = d.ledger.scan().jobs.filter((j) => OPEN.has(j.state));
     const make = (kind, ref, window) => {
         const jid = jobId({ account_ref: id.account_ref, project_ref: ref, kind, window });
@@ -43,18 +44,27 @@ export async function syncCoverage(a, d) {
         if (d.ledger.create({ id: jid, kind, project_ref: ref, window, next_try: at, owl_version: d.local.pluginVersion, made_at: at }))
             made.push(jid);
     };
+    const covered = new Set(coveredRefs(a));
+    // LLD 4e "Heartbeat order" step 3: a past job written before the heartbeat for a project the server already covers goes
+    for (const j of open)
+        if (j.kind === "past" && j.state === "due" && covered.has(j.project_ref))
+            await d.ledger.move(j.id, "dropped", { last_error: "covered" }, at);
     for (const p of projects) {
         const cov = a.projects.find((c) => c.project_ref === p.ref) ?? NONE(p.ref);
-        if (cov.past === "none")
-            make("past", p.ref, pastWindow(p.included_on));
+        if (cov.past === "none" && !d.wanted?.has(p.ref)) {
+            const jid = makePast({ ledger: d.ledger, past: d.past, account_ref: id.account_ref, owl_version: d.local.pluginVersion, at, acked }, p);
+            if (jid)
+                made.push(jid);
+        }
         if (!open.some((j) => j.kind === "daily" && j.project_ref === p.ref)) {
             const w = dailyWindow(a.server_date, cov.last_daily_date, p.included_on);
             if (w)
                 make("daily", p.ref, w);
         }
     }
-    return { projects, storedToday: sumToday(a), made };
+    return { projects, storedToday: sumToday(a), made, covered: [...covered] };
 }
+const coveredRefs = (a) => a.projects.filter((c) => c.past !== "none").map((c) => c.project_ref);
 function sumToday(a) {
     return a.projects.reduce((s, p) => ({ daily: s.daily + p.jobs_today.daily, past: s.past + p.jobs_today.past }), { daily: 0, past: 0 });
 }

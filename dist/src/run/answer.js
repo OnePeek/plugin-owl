@@ -39,7 +39,7 @@ export function readItems(v) {
         items.push({ topic: i.topic, text, ask_user: i.ask_user });
     }
     const skills = Array.isArray(o.skills) ? [...new Set(o.skills.filter((s) => typeof s === "string" && SKILL.test(s)))].slice(0, CAPS.skills) : [];
-    return { items, skills };
+    return { items, skills, author_unknown: o.author_unknown === true };
 }
 export function readAnswer(end) {
     if (end.kind === "timeout")

@@ -12,6 +12,8 @@ export const PATHS = {
     heartbeat: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/heartbeat`,
     /** DPoP-signed, empty body; 204, also when repeated. */
     disconnect: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/disconnect`,
+    /** Owl v4 (LLD 4e "Git email"): GET, DPoP; the person's GitHub addresses to offer, at most 3. Never logged. */
+    gitEmails: (id) => `/api/v1/connectors/ai-plugin/installs/${id}/git-emails`,
     root: (date) => `/api/v1/connectors/ai-plugin/roots/${date}`,
     proof: (hash) => `/api/v1/connectors/ai-plugin/receipts/${hash}/proof`,
 };

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.3.1" };
+const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.0" };
 export function buildInfo() {
     try {
         const j = JSON.parse(readFileSync(new URL("../build-info.json", import.meta.url), "utf8"));
@@ -17,16 +17,17 @@ const HOUR = 60 * MINUTE;
  */
 export const HELPER = {
     /** Background runs started per machine per server day, by kind (R6). */
-    runsPerDay: { daily: 5, past: 1 },
+    runsPerDay: { daily: 5, past: 5 },
     /** Waits after a failed run: first run + 3 retries (1 h, 6 h, next server day), then gave_up attempts_exhausted. */
     retryAfterMs: [HOUR, 6 * HOUR],
     maxRuns: 4,
     /** A helper lock untouched this long, or whose pid is dead, is stale (F7). */
     lockStaleMs: 30 * MINUTE,
-    /** Heartbeats while hooks fire. */
+    /** Heartbeats while hooks fire: at most this far apart (LLD 4e: `min(cadence, 15 min)`). */
     heartbeatEveryMs: 15 * MINUTE,
-    /** Background run input cap (bytes, UTF-8). */
-    inputCapBytes: 20 * 1024,
+    /** The helper's cadence (LLD 4e): the server's `insight_interval_seconds`, at least 300 s; 1800 s when absent. */
+    cadenceMinS: 300,
+    cadenceDefaultS: 1800,
     /** Ended jobs and review-waiting items are kept this long. */
     keepMs: 7 * 24 * HOUR,
 };

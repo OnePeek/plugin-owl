@@ -4,7 +4,7 @@ import { TOPICS } from "../insight/types.js";
 export const INSIGHTS_SCHEMA = {
     type: "object",
     additionalProperties: false,
-    required: ["items"],
+    required: ["items", "author_unknown"],
     properties: {
         items: {
             type: "array",
@@ -16,6 +16,8 @@ export const INSIGHTS_SCHEMA = {
                 properties: { topic: { type: "string", enum: [...TOPICS] }, text: { type: "string", minLength: 1, maxLength: CAPS.chars }, ask_user: { type: "boolean" } },
             },
         },
+        /** True when Claude could not tell which commits are the person's (LLD 4e); never leaves the laptop. */
+        author_unknown: { type: "boolean" },
         skills: { type: "array", maxItems: CAPS.skills, items: { type: "string", pattern: SKILL_PATTERN } },
     },
 };

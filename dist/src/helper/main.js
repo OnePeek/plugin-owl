@@ -2,22 +2,30 @@
 // One pass, under the machine lock (F7):
 //   1. recover the ledger: damaged files go (F4), a run cut off goes back to due (F3), a job made by another Owl version is
 //      run again (F19), a written report already stored for sending moves on, and review waits past 7 days end as No;
-//   2. heartbeat when due, then coverage sync from its answer (F2, F4, F20);
-//   3. due daily and past runs, one at a time, within the caps (R6) and never after a known stop that day (F9); a project
-//      with no git user.email keeps its job due with a wait and gets a note the hook shows (LLD 4d);
-//   4. send what waits and record each answer (F1, F12, F17);
-//   5. write the plain status file the hooks and owl_status read.
+//   2. LLD 4e heartbeat order: a git email the person picked makes the project's next past attempt, then the past job of
+//      each included project is written BEFORE the heartbeat, so its `due_jobs` and `projects` count it;
+//   3. heartbeat when due (`min(cadence, 15 min)`), then coverage sync from its answer (F2, F4, F20), which drops a past
+//      job the server already covers;
+//   4. at the cadence (`max(300, insight_interval_seconds)`, 1800 s when absent) or at session start: due daily and past
+//      runs, one at a time, within the caps (R6) and never after a known stop that day (F9), then send what waits and
+//      record each answer (F1, F12, F17);
+//   5. the git email wait (LLD 4e): the hook's notes, and the GitHub addresses fetched at most once a server day;
+//   6. write the plain status file the hooks and owl_status read.
 // Every side effect is a port (ports.ts) or a file under the Owl data folder, so each fault is injected in tests.
 import { HELPER } from "../config.js";
+import { join } from "node:path";
 import { nextTry, RunCaps } from "../jobs/caps.js";
 import { Ledger } from "../jobs/ledger.js";
+import { endNoGitEmail } from "../jobs/past.js";
 import { OPEN } from "../jobs/states.js";
 import { afterReview, answeredYes, splitForReview } from "../jobs/waiting.js";
 import { runJob } from "../run/job.js";
-import { readJson } from "../state/store.js";
+import { readJson, writeJsonPrivate } from "../state/store.js";
 import { refProjects, syncCoverage } from "./coverage.js";
 import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } from "./heartbeat.js";
 import { HelperLock } from "./lock.js";
+import { EmailWanted, PastCovered, pastJobs, writePastFirst } from "./past.js";
+import { insightsSince, noteInsights, sessionMark } from "./since.js";
 const isDiskFull = (e) => ["ENOSPC", "EDQUOT"].includes(e?.code ?? "");
 const ORDER = { past: 0, daily: 1 };
 /**
@@ -43,6 +51,9 @@ export class Helper {
     clock;
     timer;
     caps;
+    covered;
+    wanted;
+    past;
     localNow;
     problem;
     /** This pass's included projects with their keyed refs, once known (for the status file's per-project lines). */
@@ -55,6 +66,9 @@ export class Helper {
         this.clock = ServerClock.in(d.paths.helperDir, this.localNow);
         this.timer = HeartbeatTimer.in(d.paths.helperDir);
         this.caps = RunCaps.in(d.paths.helperDir);
+        this.covered = PastCovered.in(d.paths.helperDir);
+        this.wanted = EmailWanted.in(d.paths.helperDir);
+        this.past = d.past ?? pastJobs(d.paths.root, d.local);
     }
     at() {
         return new Date(this.clock.now()).toISOString();
@@ -69,14 +83,25 @@ export class Helper {
             this.problem = undefined;
             this.refs = undefined;
             await this.guard(() => this.recover());
-            const synced = await this.heartbeat(o.sessionStart ?? false);
+            const now = this.localNow();
+            const key = this.d.local.projectKey();
+            const refs = key ? await refProjects(this.d.local, this.d.git, key) : undefined;
+            this.refs = refs;
+            if (refs)
+                await this.guard(async () => this.beforeHeartbeat(refs));
+            const synced = await this.heartbeat(o.sessionStart ?? false, key, refs);
             if (synced === "disconnected")
                 return "disconnected";
-            await this.guard(() => this.runDue(synced));
+            if (o.sessionStart || this.timer.workDue(now)) {
+                await this.guard(() => this.runDue(synced));
+                if ((await this.send()) === "disconnected")
+                    return "disconnected";
+                if (synced)
+                    this.timer.worked(now);
+            }
+            await this.guard(async () => this.noteWaits());
             if (synced)
-                await this.guard(async () => this.noteWaits(synced));
-            if ((await this.send()) === "disconnected")
-                return "disconnected";
+                await this.guard(() => this.fetchOffer());
             this.ledger.prune(this.clock.now(), HELPER.keepMs);
             await this.writeStatus();
             return "done";
@@ -123,22 +148,22 @@ export class Helper {
         }
     }
     /** Heartbeat when due; coverage sync from a fresh answer. Returns the projects and today's stored counts, if fresh. */
-    async heartbeat(sessionStart) {
+    async heartbeat(sessionStart, key, refs) {
         const now = this.localNow();
         if (!this.timer.due(now, sessionStart))
             return undefined;
         // per-project counts and labels need the keyed refs: before the first answer brings the key, none are listed
-        const key = this.d.local.projectKey();
-        const refs = key ? await refProjects(this.d.local, this.d.git, key) : undefined;
-        this.refs = refs;
         const labels = refs ? this.d.local.pendingLabels().filter((l) => refs.some((p) => p.root === l.root)) : [];
         const end = await this.d.server.heartbeat(this.body(this.lastProblem(), refs, labels));
         switch (end.kind) {
             case "ok": {
-                this.timer.sent(now);
+                this.timer.sent(now, end.answer.insight_interval_seconds);
                 this.d.local.noteServerClock?.(Date.parse(end.answer.server_time), now);
-                const synced = await syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock });
+                const wanted = new Set(this.wanted.all().keys());
+                const synced = await syncCoverage(end.answer, { ledger: this.ledger, local: this.d.local, git: this.d.git, clock: this.clock, past: this.past, wanted });
                 this.refs = synced.projects;
+                this.covered.set(synced.covered);
+                this.wanted.keep(new Set(synced.projects.map((p) => p.ref)));
                 // a label sent under a key the server has replaced went with an old ref: it waits for the next heartbeat
                 const sent = key === end.answer.project_key ? labels.map((l) => ({ root: l.root, set_at: l.set_at })) : [];
                 const roots = new Map(synced.projects.map((p) => [p.ref, p.root]));
@@ -183,7 +208,6 @@ export class Helper {
                 continue;
             const result = await runJob(j, root, {
                 ...this.d.run,
-                git: this.d.git,
                 beforeRun: async () => {
                     this.caps.count(j.kind, date);
                     await this.ledger.move(j.id, "running", { attempts: j.attempts + 1 }, this.at()).catch(() => undefined);
@@ -197,9 +221,15 @@ export class Helper {
         const at = this.at();
         const runs = this.ledger.get(j.id)?.attempts ?? j.attempts;
         switch (r.kind) {
-            case "empty":
-                return this.write(j, { outcome: "empty" });
             case "items": {
+                if (r.author_unknown && r.items.length === 0 && j.kind !== "hourly") {
+                    // LLD 4e: Claude could not tell the person's commits. The project waits for the git email question; a past job
+                    // ends here only (no report, so server coverage stays none); a daily job is sent empty, so the day moves on.
+                    this.wanted.add(j.project_ref, this.clock.date());
+                    if (j.kind === "past")
+                        return void (await endNoGitEmail(this.ledger, j.id, at));
+                    return this.write(j, { outcome: "empty" });
+                }
                 const { kept, flagged } = splitForReview(r.items);
                 if (flagged.length > 0 && this.d.waiting && j.kind !== "hourly") {
                     this.d.waiting.put({ job_id: j.id, kind: j.kind, project_ref: j.project_ref, state: "waiting_review", kept, flagged, skills: r.skills, made_at: at, root });
@@ -225,19 +255,54 @@ export class Helper {
             case "update_needed":
                 this.problem = "update_needed";
                 return this.write(j, { outcome: "gave_up", reason: "update_needed" }, "update_needed");
-            case "wait":
-                // LLD 4d: no git user.email. No run started and none counted; the job stays due, as it was, and is looked at again
-                // at the next pass. It never ends for this and is never filled from other authors.
-                await this.ledger.move(j.id, "due", { attempts: j.attempts, next_try: j.next_try, wait: r.reason }, at);
-                return;
         }
     }
-    /** The folders whose daily or past job waits for a git user.email (LLD 4d): the hook's notes follow them each pass. */
-    noteWaits(synced) {
-        if (!this.d.local.noGitEmail)
+    /**
+     * LLD 4e heartbeat order step 1. First a git email the person picked in Claude: the project waits no more, and when its
+     * past work is not covered its next past attempt is kept (a new job id). Then the past job of each included project the
+     * server has not covered, so the first heartbeat already counts it.
+     */
+    beforeHeartbeat(refs) {
+        const id = this.d.local.identity();
+        for (const pick of this.d.local.emailPicks?.() ?? []) {
+            const p = refs.find((x) => x.root === pick.root);
+            if (p && this.wanted.has(p.ref)) {
+                if (!this.covered.refs().has(p.ref))
+                    this.past.next(p.root);
+                this.wanted.remove(p.ref);
+            }
+            this.d.local.dropEmailPick?.(pick.key);
+        }
+        if (!id)
             return;
-        const waits = new Set(this.ledger.scan().jobs.filter((j) => j.state === "due" && j.wait === "no_git_email").map((j) => j.project_ref));
-        this.d.local.noGitEmail(synced.projects.filter((p) => waits.has(p.ref)).map((p) => p.root), this.at());
+        const known = new Set(this.wanted.all().keys());
+        writePastFirst({ ledger: this.ledger, past: this.past, account_ref: id.account_ref, owl_version: this.d.local.pluginVersion, at: this.at() }, refs, this.covered.refs(), known);
+    }
+    /** The folders that wait for the person's git email (LLD 4e): the hook's notes follow them each pass. */
+    noteWaits() {
+        if (!this.d.local.noGitEmail || !this.refs)
+            return;
+        const waits = this.wanted.all();
+        this.d.local.noGitEmail(this.refs.filter((p) => waits.has(p.ref)).map((p) => p.root), this.at());
+    }
+    /**
+     * LLD 4e "Git email" (decision 1045): while a project waits, the person's GitHub addresses are fetched at most once a
+     * server day and kept sealed for the question. A 429 also counts for the day. Addresses are never logged.
+     */
+    async fetchOffer() {
+        if (this.wanted.all().size === 0 || !this.d.server.gitEmails || !this.d.local.saveEmailOffer)
+            return;
+        const file = join(this.d.paths.helperDir, "git-emails.json");
+        const date = this.clock.date();
+        if (readJson(file, {}).date === date)
+            return;
+        const r = await this.d.server.gitEmails();
+        if (r.kind === "ok")
+            this.d.local.saveEmailOffer({ date, github: r.github, emails: r.emails });
+        if (r.kind === "ok" || r.kind === "wait")
+            writeJsonPrivate(file, { date });
+        if (r.kind === "needs_signin")
+            this.problem = "sign_in_again";
     }
     /** written -> stored for sending -> queued. A crash between the two is mended by recover (outbox.has). */
     async write(j, report, lastError) {
@@ -246,6 +311,8 @@ export class Helper {
         if (j.state !== "written" && !(await this.ledger.move(j.id, "written", patch, at)))
             return;
         await this.d.outbox.put(j, report);
+        if (report.outcome === "insights")
+            noteInsights(this.d.paths.helperDir, j.id, report.items.length);
         await this.ledger.move(j.id, "queued", j.state === "written" ? patch : {}, at);
     }
     async send() {
@@ -282,6 +349,7 @@ export class Helper {
         if (!refs || refs.length === 0)
             return base;
         const waiting = this.d.waiting?.all() ?? [];
+        const wanted = this.wanted.all();
         const refused = this.d.outbox.notSent?.(this.localNow() - HELPER.keepMs) ?? [];
         const projects = refs.slice(0, 200).map((p) => {
             const l = labels.find((x) => x.root === p.root);
@@ -293,8 +361,8 @@ export class Helper {
                 not_sent: mine.length,
                 ...(mine[0] ? { not_sent_reason: mine[0].reason } : {}),
                 ...(l ? { label: l.label, label_set_at: l.set_at } : {}),
-                // LLD 4d: the project's daily or past job waits for a git user.email (the web Owl page shows why)
-                ...(jobs.some((j) => j.project_ref === p.ref && j.state === "due" && j.wait === "no_git_email") ? { past_waiting: "no_git_email" } : {}),
+                // LLD 4e: Claude could not tell the person's commits here; the git email question waits (the web Owl page shows why)
+                ...(wanted.has(p.ref) ? { past_waiting: "no_git_email" } : {}),
             };
         });
         return { ...base, projects };
@@ -307,7 +375,13 @@ export class Helper {
         if (refs)
             await this.guard(async () => this.d.local.projectRefNotes?.(refs));
         try {
-            writeStatus(this.d.paths.helperDir, this.body(this.problem ?? this.caps.stopped(this.clock.date()), refs), this.clock.now());
+            const body = this.body(this.problem ?? this.caps.stopped(this.clock.date()), refs);
+            const wanted = this.wanted.all();
+            // LLD 4e: what happened since the person's last session (counts only) and, per project, whether the email is wanted
+            const mark = sessionMark(this.d.paths.root);
+            const since = insightsSince(this.d.paths.helperDir, this.ledger.scan().jobs, mark);
+            const projects = body.projects?.map((p) => ({ ...p, email_wanted: wanted.has(p.project_ref) }));
+            writeStatus(this.d.paths.helperDir, { ...body, ...(projects ? { projects } : {}), insights_since_session: since.insights, past_done_since_session: since.pastDone, session_mark: mark ?? null }, this.clock.now());
         }
         catch (e) {
             if (!isDiskFull(e))

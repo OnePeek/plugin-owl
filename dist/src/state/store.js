@@ -473,7 +473,7 @@ export function lastEnded(root) {
     }
     return undefined;
 }
-/** The helper's no-email notes (LLD 4d, record 928): `notes/no-git-email/<choice key>` `{since, label}`. */
+/** The helper's notes of projects that wait for the git email (LLD 4e): `notes/no-git-email/<choice key>` `{since, label}`. */
 export const noEmailDir = (root) => join(root, "notes", "no-git-email");
 export function noEmailNotes(root) {
     let names;
@@ -498,30 +498,4 @@ export function projectRefOf(root, key) {
         return undefined;
     const ref = readJson(join(projectRefsDir(root), key), {}).project_ref;
     return typeof ref === "string" && ref.length > 0 ? ref : undefined;
-}
-/**
- * The no-email line for this project, at most once a UTC day (LLD 4d): of many hooks exactly one gets it (an exclusive
- * create of `notes/no-git-email-shown/<key>.<day>`; older days of the key go). False: no note, or shown today already.
- */
-export function takeNoEmailToday(root, key, now) {
-    if (!/^[0-9a-f]{64}$/.test(key) || !existsSync(join(noEmailDir(root), key)))
-        return false;
-    const dir = join(root, "notes", "no-git-email-shown");
-    const day = new Date(now).toISOString().slice(0, 10);
-    try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeFileSync(join(dir, `${key}.${day}`), "", { flag: "wx", mode: 0o600 });
-    }
-    catch {
-        return false; // shown today, or the folder cannot be written: never a line twice
-    }
-    try {
-        for (const n of readdirSync(dir))
-            if (n.startsWith(`${key}.`) && n !== `${key}.${day}`)
-                rmSync(join(dir, n), { force: true });
-    }
-    catch {
-        // an old marker only takes room
-    }
-    return true;
 }

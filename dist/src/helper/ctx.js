@@ -18,6 +18,7 @@ import { SpoolOutbox } from "./outbox.js";
 import { HttpServer } from "./server.js";
 import { HOUR_MS, lastClaimAt } from "../ask/claim.js";
 import { noteServerClock, serverOffset } from "../ask/clock.js";
+import { emailSetDir, readEmailOffer, saveEmailOffer } from "../ask/email.js";
 /** The real Local: the vault, the sealed choices and labels, and the plain mode files. Reads fresh on every call. */
 export class CtxLocal {
     ctx;
@@ -122,6 +123,44 @@ export class CtxLocal {
                 rmSync(join(dir, n), { force: true });
     }
     /**
+     * LLD 4e: the included folders whose git email question the person answered with an address (`notes/email-set/<choice
+     * key>`, a flag only). A flag of a folder no longer included goes here.
+     */
+    emailPicks() {
+        const box = this.box();
+        if (!box)
+            return [];
+        const dir = emailSetDir(this.ctx.paths.root);
+        let names = [];
+        try {
+            names = readdirSync(dir).filter((n) => !n.endsWith(".tmp"));
+        }
+        catch {
+            return []; // the usual case: no folder
+        }
+        const choices = allChoices(box).filter((c) => c.included);
+        return names.flatMap((n) => {
+            const c = choices.find((x) => x.key === n);
+            if (!c)
+                rmSync(join(dir, n), { force: true });
+            return c ? [{ root: c.path, key: c.key }] : [];
+        });
+    }
+    dropEmailPick(key) {
+        if (/^[0-9a-f]{64}$/.test(key))
+            rmSync(join(emailSetDir(this.ctx.paths.root), key), { force: true });
+    }
+    /** LLD 4e (decision 1045): the GitHub addresses, sealed for the question; never in a plain file, never logged. */
+    saveEmailOffer(offer) {
+        const box = this.box();
+        if (box)
+            saveEmailOffer(box, offer);
+    }
+    choiceKey(root) {
+        const box = this.box();
+        return box ? allChoices(box).find((c) => c.path === root)?.key : undefined;
+    }
+    /**
      * One note per included project, `notes/project-refs/<choice key>` = `{project_ref}` (the keyed job ref only, no label and
      * no path), so owl_status can match a job to the current project without the key store. Only projects this pass keyed are
      * written; a note goes once its project is no longer included (a folder only paused keeps its note).
@@ -170,10 +209,11 @@ export function helperDeps(ctx, w) {
     return { paths: ctx.paths, local, server: new HttpServer(ctx), outbox, git, run: w.run, localNow: () => ctx.now(), ...(w.waiting ? { waiting: w.waiting } : {}) };
 }
 export const openHelper = (ctx, w) => new Helper(helperDeps(ctx, w));
-/** The run template (prompt/background.v1.txt, part of the rules hash); undefined when the install is broken. */
-export function backgroundTemplate() {
+/** The run templates (prompt/past.v1.txt and prompt/daily.v2.txt, part of the rules hash); undefined when the install is broken. */
+export function runTemplates() {
     try {
-        return readFileSync(new URL("../../../prompt/background.v1.txt", import.meta.url), "utf8");
+        const read = (name) => readFileSync(new URL(`../../../prompt/${name}`, import.meta.url), "utf8");
+        return { past: read("past.v1.txt"), daily: read("daily.v2.txt") };
     }
     catch {
         return undefined;
@@ -185,12 +225,13 @@ export function reviewStore(ctx) {
     return box && box.who.installId === ctx.vault().install?.install_id ? new ReviewWaitingStore(box, ctx.paths) : undefined;
 }
 /**
- * The helper as the drain runs it: the real `claude` run, the run template, Owl's own copy of the hourly items and the
- * review box's store. Undefined when the template is missing (a broken install runs nothing rather than a wrong prompt).
+ * The helper as the drain runs it: the real `claude` run, the run templates, Owl's own copy of the hourly items, the
+ * person's GitHub addresses from the sealed offer (this Mac's defaults are added by the run) and the review box's store.
+ * Undefined when a template is missing (a broken install runs nothing rather than a wrong prompt).
  */
 export function productionWiring(ctx) {
-    const template = backgroundTemplate();
-    if (template === undefined)
+    const templates = runTemplates();
+    if (templates === undefined)
         return undefined;
     const env = runEnv();
     const waiting = reviewStore(ctx);
@@ -199,5 +240,9 @@ export function productionWiring(ctx) {
         const ref = box && allChoices(box).find((c) => c.path === root)?.ref;
         return box && ref ? reportedFor(box, ref, from, to) : [];
     };
-    return { run: { runner: realRunner, claude: () => findClaude(env), env, template, reported }, ...(waiting ? { waiting } : {}) };
+    const addresses = () => {
+        const box = Box.open(ctx.paths);
+        return (box && box.who.installId === ctx.vault().install?.install_id && readEmailOffer(box)?.emails) || [];
+    };
+    return { run: { runner: realRunner, claude: () => findClaude(env), env, templates, reported, addresses }, ...(waiting ? { waiting } : {}) };
 }

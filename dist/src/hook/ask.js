@@ -4,6 +4,7 @@ import { itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items
 import { askNow } from "../ask/stop.js";
 import { internalRun, quickSkip } from "../ask/hourly.js";
 import { takeSaved } from "../ask/line.js";
+import { emailAnswered, emailAsk, isEmailBox } from "../ask/email.js";
 import { reviewAtPrompt } from "../ask/review.js";
 import { chatAllowed, notePassing, noteTime, noteVisit, sessionDir, sweepChats } from "../ask/session.js";
 import { quiet } from "../ask/token.js";
@@ -164,6 +165,12 @@ function act(box, ev, sid, canAsk, now) {
     if (name === "PreToolUse" || name === "PostToolUse") {
         if (ev["tool_name"] !== "AskUserQuestion" || !canAsk)
             return undefined;
+        if (isEmailBox(ev["tool_input"])) {
+            // LLD 4e "Git email": Not now keeps today's date; an address (picked or typed) lets the helper make the next past job
+            if (name === "PreToolUse")
+                return undefined;
+            return emailAnswered(box.paths.root, projectOf(str(ev["cwd"]).slice(0, 1024))?.key, ev, now) === "set" ? { helper: true } : undefined;
+        }
         if (name === "PreToolUse") {
             boxShown(box, sid, ev);
             return itemsShown(box, sid, ev, now) === "deny" ? { hookSpecificOutput: { hookEventName: name, permissionDecision: "deny", permissionDecisionReason: CHANGED } } : undefined;
@@ -200,9 +207,12 @@ function act(box, ev, sid, canAsk, now) {
             return { hookSpecificOutput: { hookEventName: name, additionalContext: n.context } };
         const line = name === "UserPromptSubmit" ? takeSaved(box, sid) : undefined;
         const said = [n?.line, line].filter((x) => x !== undefined).join(" ");
-        if (!review && !said)
+        // LLD 4e "Git email": a project that waits for the email is asked at session start when the offer is ready, else at a
+        // prompt; once per server day, never on a Not-now day, never in plan mode, and not in the same turn as the review box
+        const context = review ?? (counted && ev["permission_mode"] !== "plan" ? emailAsk(box, p.key, name === "SessionStart" ? "start" : "prompt", now) : undefined);
+        if (!context && !said)
             return undefined;
-        return { ...(said ? { systemMessage: said } : {}), ...(review ? { hookSpecificOutput: { hookEventName: name, additionalContext: review } } : {}) };
+        return { ...(said ? { systemMessage: said } : {}), ...(context ? { hookSpecificOutput: { hookEventName: name, additionalContext: context } } : {}) };
     }
     if (name !== "Stop")
         return undefined;

@@ -13,7 +13,7 @@ import { formatRefusedWaiting } from "../status/report.js";
 import { lastClaimAt, HOUR_MS } from "../ask/claim.js";
 import { statusFile } from "../helper/heartbeat.js";
 import { cmd } from "../words/commands.js";
-import { blockedSentence, NO_EMAIL_WAITING, NOT_INCLUDED, PAUSED_EVERYWHERE, PAUSED_HERE, shownWhy, STILL_STOPPED, UNFINISHED } from "../words/state.js";
+import { blockedSentence, NOT_INCLUDED, PAST_WAITING_EMAIL, PAUSED_EVERYWHERE, PAUSED_HERE, shownWhy, STILL_STOPPED, UNFINISHED } from "../words/state.js";
 export const STATUS_TOOL = {
     name: "owl_status",
     description: "Says whether OnePeek Owl is connected on this computer, whether this project is included, what Owl sent and what happens next, from Owl's local files. Read-only. Call it whenever the person asks anything about Owl or OnePeek's connection, and report what it says.",
@@ -54,7 +54,7 @@ export function owlStatus(s) {
     lines.push(`This project: ${!p ? "none (Claude Code is not in a project folder)" : included ? `included as ${shownLabel(choice)}` : choice ? NOT_INCLUDED : "not asked yet; Owl asks in the next chat here"}.`);
     if (p && included && box) {
         const waits = noEmailNotes(paths.root).some((n) => n.key === p.key);
-        lines.push(waits ? `${NO_EMAIL_WAITING}: git has no user.email here. Set it to the address on your commits (git config user.email <address>).` : `Past work (last 30 days): ${pastWords(pastJob(paths.root, p.key, box, choice, jobs), choice, now)}.`);
+        lines.push(waits ? PAST_WAITING_EMAIL : `Past work: ${pastWords(pastJob(paths.root, p.key, box, choice, jobs), choice, now)}.`);
         const last = lastClaimAt(box, p.key);
         lines.push(`Next hourly note: ${last === undefined ? "after about an hour of work" : `after ${hhmm(Math.max(last + HOUR_MS, now))} UTC`} and 3 finished turns in a chat here.`);
     }

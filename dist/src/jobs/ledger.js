@@ -116,8 +116,8 @@ export class Ledger {
     }
     /**
      * Moves a job to `to` with `patch`, under its lock. Undefined when the job is gone or damaged, the move is not allowed
-     * (another process moved it first), or the lock was not had. Ended jobs carry `ended_at`. A wait (LLD 4d) stays only
-     * on a due job: it is kept unless the patch names it (`wait: undefined` clears it), and any other state drops it.
+     * (another process moved it first), or the lock was not had. Ended jobs carry `ended_at`. The LLD 4d wait mark of an
+     * older Owl goes at the first move (LLD 4e: there is no wait; the run itself finds out).
      */
     async move(id, to, patch = {}, at = new Date().toISOString()) {
         const r = await withLock(`${this.file(id)}.lock`, () => {
@@ -126,8 +126,7 @@ export class Ledger {
             if (!cur || (!same && !canMove(cur.state, to)))
                 return undefined;
             const next = { ...cur, ...patch, state: to, ...(ENDED.has(to) ? { ended_at: at } : {}) };
-            if (to !== "due" || next.wait === undefined)
-                delete next.wait;
+            delete next.wait;
             renameSync(this.temp(id, JSON.stringify(next)), this.file(id));
             return next;
         }, 5_000);

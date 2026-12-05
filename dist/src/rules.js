@@ -5,8 +5,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-/** Hooks, skills, question and form, the MCP declaration, the built MCP server, and the form with its topics. Absent ones are left out. */
-export const RULES_INPUTS = ["hooks", "skills", "prompt", ".mcp.json", "dist/src/mcp", "dist/src/insight/form.js", "dist/src/insight/types.js"];
+/** Hooks, skills, the run prompts, the MCP declaration, the built MCP server, the form with its topics, and the hidden run's answer schema (LLD 4e). Absent ones are left out. */
+export const RULES_INPUTS = ["hooks", "skills", "prompt", ".mcp.json", "dist/src/mcp", "dist/src/insight/form.js", "dist/src/insight/types.js", "dist/src/run/schema.js"];
 export function rulesSha256(root = fileURLToPath(new URL("../..", import.meta.url))) {
     const files = (rel) => {
         const at = join(root, rel);

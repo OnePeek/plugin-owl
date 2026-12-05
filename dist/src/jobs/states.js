@@ -5,14 +5,13 @@ export const ENDED = new Set(["acked", "gave_up", "dropped"]);
 export const OPEN = new Set(["due", "running", "written", "queued"]);
 const NEXT = {
     due: ["running", "written", "acked", "dropped"], // written: no input, outcome empty without a run
-    running: ["due", "written", "acked", "dropped"],
+    running: ["due", "written", "acked", "gave_up", "dropped"], // gave_up: no_git_email, on the device only (LLD 4e)
     written: ["queued", "due", "acked", "dropped"],
     queued: ["acked", "gave_up", "dropped"],
     acked: [],
     gave_up: [],
     dropped: [],
 };
-export const JOB_WAITS = ["no_git_email"];
 export const canMove = (from, to) => NEXT[from].includes(to);
 export function isJob(v) {
     if (!v || typeof v !== "object")
@@ -25,6 +24,5 @@ export function isJob(v) {
         typeof j.window?.from === "string" && typeof j.window?.to === "string" &&
         JOB_STATES.includes(j.state) &&
         Number.isInteger(j.attempts) &&
-        typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string" &&
-        (j.wait === undefined || JOB_WAITS.includes(j.wait)));
+        typeof j.next_try === "string" && typeof j.owl_version === "string" && typeof j.made_at === "string");
 }
