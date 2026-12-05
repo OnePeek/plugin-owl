@@ -1,9 +1,11 @@
 // What happened since the person's last interactive session (LLD 4e "Nudges"): counts only. The hook writes the session
 // mark when it shows the session-start line; the helper counts from it into the status file. Plain, content-free files:
-// - notes/session-mark.json `{at}`: the device time of the last session start that read the counts;
+// - notes/session-mark.json `{at}`: the last session start that read the counts, on the SERVER clock (the hook adds the
+//   offset the helper learned, ask/clock.ts), so it compares with the ledger's `ended_at` (server time) in one clock;
 // - helper/insight-counts.json `{<job id>: n}`: how many insights each daily or past report the helper wrote carries.
 // The hook loads this file, so it imports only types and the store.
 import { join } from "node:path";
+import { serverOffset } from "../ask/clock.js";
 import type { Job } from "../jobs/states.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 
@@ -11,14 +13,17 @@ const markFile = (root: string): string => join(root, "notes", "session-mark.jso
 const countsFile = (helperDir: string): string => join(helperDir, "insight-counts.json");
 const HEX64 = /^[0-9a-f]{64}$/;
 
-/** The last session mark (device ms), if any. */
+/** The last session mark (server-clock ms), if any. */
 export function sessionMark(root: string): number | undefined {
   const v = readJson<{ at?: unknown }>(markFile(root), {}).at;
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
-export function setSessionMark(root: string, at: number): void {
+/** The hook, at an interactive session start: `deviceNow` is moved to the server clock before it is kept. */
+export function setSessionMark(root: string, deviceNow: number): number {
+  const at = deviceNow + serverOffset({ root });
   writeJsonPrivate(markFile(root), { at });
+  return at;
 }
 
 function counts(helperDir: string): Record<string, number> {
@@ -36,7 +41,7 @@ export function noteInsights(helperDir: string, jobId: string, n: number): void 
 
 /**
  * Insights of daily and past reports the server stored since the mark, and past jobs done since then. No mark yet: every
- * report still in the ledger counts. Counts of jobs no longer in the ledger go.
+ * report still in the ledger counts. Counts of jobs no longer in the ledger go. `ended_at` and the mark are both server time.
  */
 export function insightsSince(helperDir: string, jobs: readonly Job[], mark: number | undefined): { insights: number; pastDone: number } {
   const c = counts(helperDir);
