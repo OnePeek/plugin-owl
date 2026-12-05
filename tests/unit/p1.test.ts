@@ -254,7 +254,7 @@ test("test_version_must_rise", () => {
 
 test("test_rules_hash_each_input: any change to any input changes it; the version and build-info do not", () => {
   const dir = tmp();
-  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js", "dist/src/insight/form.js": "dist/src/insight/form.js", "dist/src/insight/types.js": "dist/src/insight/types.js" };
+  const files: Record<string, string> = { hooks: "hooks/hooks.json", skills: "skills/a/SKILL.md", prompt: "prompt/q.txt", ".mcp.json": ".mcp.json", "dist/src/mcp": "dist/src/mcp/server.js", "dist/src/insight/form.js": "dist/src/insight/form.js", "dist/src/insight/types.js": "dist/src/insight/types.js", "dist/src/run/schema.js": "dist/src/run/schema.js" };
   assert.deepEqual(Object.keys(files).sort(), [...RULES_INPUTS].sort());
   const put = (f: string, t: string): void => {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
@@ -267,7 +267,7 @@ test("test_rules_hash_each_input: any change to any input changes it; the versio
   }
   put("skills/b/SKILL.md", "new");
   seen.add(rulesSha256(dir));
-  assert.equal(seen.size, 16, "each change gives a new hash");
+  assert.equal(seen.size, 18, "each change gives a new hash");
   const now = rulesSha256(dir);
   put("package.json", "{}");
   put("dist/build-info.json", "{}");
