@@ -650,13 +650,13 @@ const GONE = DISCONNECTED;
 const BUSY = "The helper is busy, so nothing was changed. Try again in a moment.";
 /** UC-PLG-005: the key could not be reached or deleted, so nothing was changed. */
 export const keyStoreMessage = (store: string): string => `The OS key store is unavailable (${store}). Nothing was changed: unlock the key store and run the command again.`;
-const UNKNOWN = "The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and type /onepeek-owl:disconnect again to finish.";
+const UNKNOWN = `The OS key store did not answer, so it is not known whether the key was deleted. Unlock the key store and type ${cmd("disconnect")} again to finish.`;
 
-const UNFINISHED_WORK = "The key is deleted, but work that waits on this computer could not be deleted now. Type /onepeek-owl:disconnect again to finish.";
+const UNFINISHED_WORK = `The key is deleted, but work that waits on this computer could not be deleted now. Type ${cmd("disconnect")} again to finish.`;
 
 /** For a disconnect that had to wait for another one. */
 const ENDED_BY_OTHER = `Another disconnect was running and has finished. ${GONE}`;
-const KEY_STILL_HERE = "Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Type /onepeek-owl:disconnect again.";
+const KEY_STILL_HERE = `Not disconnected: Owl's key is still on this computer. Another disconnect could not delete it, or Owl was connected again meanwhile. Type ${cmd("disconnect")} again.`;
 
 /** The key went before the revoke: the refresh token in the vault can never be read again. */
 export const NOT_REVOKED = "The earlier sign-in could not be revoked from this computer. Remove this device on the OnePeek connector page.";
@@ -686,7 +686,7 @@ async function wipe(paths: Paths, now: number): Promise<boolean> {
 }
 
 /** F15: the server could not be told; Owl stays quiet and the next start of Claude Code finishes the disconnect. */
-export const OFFLINE = "OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, type /onepeek-owl:disconnect again.";
+export const OFFLINE = `OnePeek could not be reached, so the disconnect is not finished. Owl records and sends nothing meanwhile and finishes it the next time Claude Code starts. To finish now, type ${cmd("disconnect")} again.`;
 
 /**
  * Tells the server first, so the web shows Disconnected at once (LLD 4c), through the helper's sender (PATHS.disconnect in
