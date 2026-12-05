@@ -1,7 +1,10 @@
 {
-  "name": "plugin-owl",
-  "version": "0.0.0",
-  "description": "Captures work for OnePeek: closed-vocabulary tags only, redacted on the device.",
-  "author": { "name": "OnePeek" },
-  "license": "Apache-2.0"
+  "name": "onepeek-owl",
+  "version": "0.4.1",
+  "description": "OnePeek Owl, the OnePeek plugin for Claude Code. Send any message to connect. It reads no chat and no commits.",
+  "author": {
+    "name": "OnePeek"
+  },
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/OnePeek/plugin-owl"
 }

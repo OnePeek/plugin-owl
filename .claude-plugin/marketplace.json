@@ -1,0 +1,12 @@
+{
+  "name": "onepeek",
+  "description": "The OnePeek plug-ins for AI coding tools.",
+  "owner": { "name": "OnePeek" },
+  "plugins": [
+    {
+      "name": "onepeek-owl",
+      "description": "OnePeek Owl: connects this device to your OnePeek account. It reads no chat and no commits.",
+      "source": { "source": "github", "repo": "OnePeek/plugin-owl", "ref": "plugin-prod" }
+    }
+  ]
+}
