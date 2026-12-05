@@ -35,7 +35,7 @@ test("helper ctx: one pass heartbeats with refs and the label, makes and sends t
   assert.ok(renameChoice(boxOf(env.ctx), SHOP.key, "Shop", Date.parse("2026-11-20T09:00:00Z")));
   const runner = new FakeRunner();
   runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) });
-  const helper = openHelper(env.ctx, { git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
+  const helper = openHelper(env.ctx, { git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
   assert.equal(await helper.pass({ sessionStart: true }), "done");
   const hb = env.server.heartbeats[0] as { projects?: { project_ref: string; label?: string }[] };
   assert.equal(hb.projects?.length, 1);
@@ -51,12 +51,12 @@ test("helper ctx: a heartbeat answered 403 install_disconnected ends the pass di
   const env = await makeEnv();
   includeShop(env.ctx);
   env.server.disconnected = true;
-  const helper = openHelper(env.ctx, { git, run: { runner: new FakeRunner().fn, claude: () => undefined, env: {}, template: "", reported: () => [] } });
+  const helper = openHelper(env.ctx, { git, run: { runner: new FakeRunner().fn, claude: () => undefined, env: {}, templates: { past: "", daily: "" }, reported: () => [] } });
   assert.equal(await helper.pass({ sessionStart: true }), "disconnected");
   assert.equal(env.ctx.controls().blocked, "disconnected");
 });
 
-const wiring = (runner: FakeRunner["fn"]): HelperWiring => ({ git, run: { runner, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
+const wiring = (runner: FakeRunner["fn"]): HelperWiring => ({ git, run: { runner, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
 const pastSent = (env: Env): number => env.server.accepted.filter((e) => (e.record as RecordV4).kind === "past").length;
 const pastState = (env: Env): string | undefined => new Ledger(env.ctx.paths.jobsDir).scan().jobs.find((j) => j.kind === "past")?.state;
 
@@ -97,7 +97,7 @@ test("F13: a locked key store opens nothing, so nothing is signed or sent and no
   assert.equal(pastSent(env), 1, "unlocked, the past report goes");
 });
 
-const runWith = (runner: FakeRunner, g = git): HelperWiring => ({ git: g, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
+const runWith = (runner: FakeRunner, g = git): HelperWiring => ({ git: g, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
 
 test("helper ctx (12-04): notes/project-refs/<choice key> holds only the job ref; it goes when the project is no longer included", async () => {
   const env = await makeEnv();

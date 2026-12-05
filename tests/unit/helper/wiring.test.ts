@@ -127,7 +127,7 @@ test("next_insight_at: an hour after the project's last claim, on the server clo
 });
 
 const git = async (args: readonly string[]): Promise<string | undefined> => (args.includes("config") ? "me@example.test\n" : args.includes("log") ? "2026-11-18T10:00:00+00:00\x1fAdd search page\n 3 files changed\n" : undefined);
-const wiringWith = (runner: FakeRunner): HelperWiring => ({ git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] } });
+const wiringWith = (runner: FakeRunner): HelperWiring => ({ git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
 const noSleep = async (): Promise<void> => undefined;
 
 test("drain: the helper's pass runs first (heartbeat, past run, schema 4 send), then the hourly sends", async () => {

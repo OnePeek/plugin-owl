@@ -115,7 +115,7 @@ test("F5 + decision 688: hangs are retried after 1 h, 6 h and the next day, then
 test("F9: claude missing keeps the job due with its attempts, stops runs for the server day and shows Problem", async () => {
   const w = world();
   covered(w, "2026-12-02");
-  await w.helper({ run: { runner: w.runner.fn, claude: () => undefined, env: {}, template: "{{COMMITS}}", reported: () => [] } }).pass({ sessionStart: true });
+  await w.helper({ run: { runner: w.runner.fn, claude: () => undefined, env: {}, templates: { past: "{{CHATS}}", daily: "{{CHATS}}" }, reported: () => [] } }).pass({ sessionStart: true });
   const j = w.ledger().scan().jobs[0]!;
   assert.deepEqual([j.state, j.attempts, j.last_error], ["due", 0, "claude_not_found"]);
   later(w, 2 * 60 * MIN);
@@ -240,13 +240,13 @@ test("F7: while a live helper holds the lock a second pass does nothing", async 
   held?.release();
 });
 
-test("R6 caps: 7 projects, one pass: 1 past run and 5 daily runs", async () => {
+test("R6 caps: 7 projects, one pass: 5 past runs and 5 daily runs (LLD 4e)", async () => {
   const w = world();
   w.local.projects = () => Array.from({ length: 7 }, (_, i) => ({ root: `/work/p${i}`, included_on: "2026-12-01" }));
   await w.helper().pass({ sessionStart: true });
   const ran = w.outbox.put_.map((p) => w.ledger().get(p.id)?.kind);
-  assert.deepEqual([ran.filter((k) => k === "past").length, ran.filter((k) => k === "daily").length], [1, 5]);
-  assert.equal(w.runner.calls.length, 6);
+  assert.deepEqual([ran.filter((k) => k === "past").length, ran.filter((k) => k === "daily").length], [5, 5]);
+  assert.equal(w.runner.calls.length, 10);
 });
 
 test("review: flagged daily items wait sealed (waiting_review); after 7 days unanswered they are a No", async () => {
@@ -307,49 +307,98 @@ test("heartbeat: 429 waits for Retry-After; a disconnected install ends the pass
   assert.equal(await w.helper().pass(), "disconnected");
 });
 
-test("LLD 4d no git email: the jobs stay due with a wait, no claude run, the note and past_waiting; once an email is set they run", async () => {
+const UNKNOWN = { kind: "answer" as const, stdout: JSON.stringify({ type: "result", is_error: false, structured_output: { items: [], skills: [], author_unknown: true } }) };
+const CK = "c".repeat(64);
+const readStatus = (w: World): { due_jobs: number; gave_up_jobs: number; projects?: { project_ref: string; past_waiting?: string; email_wanted?: boolean }[] } => JSON.parse(readFileSync(statusFile(w.paths.helperDir), "utf8"));
+
+/** The local's v4 email ports: a choice key for /work/app and the picks the hook's PostToolUse leaves. */
+function emailPorts(w: World): { picks: { root: string; key: string }[]; offers: unknown[] } {
+  const o = { picks: [] as { root: string; key: string }[], offers: [] as unknown[] };
+  w.local.choiceKey = (root) => (root === "/work/app" ? CK : undefined);
+  w.local.emailPicks = () => o.picks;
+  w.local.dropEmailPick = (k) => void (o.picks = o.picks.filter((p) => p.key !== k));
+  w.local.saveEmailOffer = (offer) => void o.offers.push(offer);
+  return o;
+}
+
+test("LLD 4e author unknown: the past job ends gave_up no_git_email on the device only and waits; no rerun; a picked email makes attempt 2, which runs and is sent", async () => {
   const w = world();
-  let email: string | undefined;
-  const calls: string[][] = [];
-  const git = Object.assign(async (args: readonly string[]) => {
-    calls.push([...args]);
-    if (args.includes("config")) return email;
-    if (args.includes("rev-parse")) return "true\n"; // a real work tree
-    if (args.includes("log")) return "2026-11-20T10:00:00+00:00\x1fSomeone else's work\n 3 files changed\n";
-    return undefined;
-  }, { calls });
-  const notes: string[][] = [];
-  w.local.noGitEmail = (roots) => void notes.push(roots);
-  assert.equal(await w.helper({ git }).pass({ sessionStart: true }), "done");
-  const jobs = w.ledger().scan().jobs;
-  assert.deepEqual(jobs.map((j) => [j.kind, j.state, j.attempts, j.wait]).sort(), [["daily", "due", 0, "no_git_email"], ["past", "due", 0, "no_git_email"]]);
-  assert.equal(w.runner.calls.length, 0, "no claude run");
-  assert.ok(!calls.some((c) => c.includes("log")), "never read from other authors");
-  assert.deepEqual(w.outbox.put_, [], "nothing ended, nothing sent");
-  assert.deepEqual(notes.at(-1), ["/work/app"], "the note for the waiting folder");
-  const status = JSON.parse(readFileSync(statusFile(w.paths.helperDir), "utf8")) as { projects?: { project_ref: string; past_waiting?: string }[] };
-  assert.deepEqual(status.projects?.map((p) => [p.project_ref, p.past_waiting]), [[REF, "no_git_email"]], "status.json says why");
-  later(w, 16 * MIN); // the next heartbeat carries it (up to one heartbeat late: accepted)
-  await w.helper({ git }).pass();
-  assert.equal(w.server.bodies.at(-1)?.projects?.[0]?.past_waiting, "no_git_email");
-  assert.equal(w.runner.calls.length, 0, "still waiting, still no run");
-  email = "me@example.test\n";
+  w.server.projects = [{ project_ref: REF, past: "none", last_daily_date: "2026-12-03", last_hourly_at: null, jobs_today: { daily: 0, past: 0 } }];
+  const e = emailPorts(w);
+  w.runner.ends = [UNKNOWN];
+  await w.helper().pass({ sessionStart: true });
+  const past = w.ledger().get(PAST)!;
+  assert.deepEqual([past.state, past.reason], ["gave_up", "no_git_email"]);
+  assert.deepEqual(w.outbox.put_, [], "no report: server coverage stays none");
+  let st = readStatus(w);
+  assert.deepEqual(st.projects?.map((p) => [p.past_waiting, p.email_wanted]), [["no_git_email", true]]);
+  assert.equal(st.gave_up_jobs, 0, "a wait for the email is not a gave-up");
   later(w, 16 * MIN);
-  await w.helper({ git }).pass();
-  assert.equal(w.runner.calls.length, 2, "the past and daily jobs run once the email is set");
-  assert.ok(w.ledger().scan().jobs.every((j) => j.wait === undefined), "the wait mark is gone");
-  assert.deepEqual(notes.at(-1), [], "the note goes");
-  const after = JSON.parse(readFileSync(statusFile(w.paths.helperDir), "utf8")) as { projects?: { past_waiting?: string }[] };
-  assert.equal(after.projects?.[0]?.past_waiting, undefined);
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(w.runner.calls.length, 1, "attempt 1 is not made again");
+  assert.equal(w.server.bodies.at(-1)?.projects?.[0]?.past_waiting, "no_git_email");
+  e.picks.push({ root: "/work/app", key: CK });
+  w.runner.ends = [{ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built the search page", ask_user: false }]) }];
+  later(w, 16 * MIN);
+  await w.helper().pass({ sessionStart: true });
+  const second = jobId({ account_ref: "acct-ref-1", project_ref: REF, kind: "past", window: pastWindow("2026-12-01"), attempt: 2 });
+  assert.notEqual(second, PAST);
+  assert.equal(w.runner.calls.length, 2);
+  assert.equal(w.ledger().get(second)?.state, "acked", "attempt 2 ran and was sent");
+  assert.deepEqual(e.picks, [], "the pick's flag goes");
+  st = readStatus(w);
+  assert.deepEqual(st.projects?.map((p) => [p.past_waiting, p.email_wanted]), [[undefined, false]]);
 });
 
-test("LLD 4d: a folder that is not a git repo ends its jobs empty as before; it never waits", async () => {
+test("LLD 4e: a daily run with author_unknown and no items is sent empty (the day moves on) and the project waits for the email", async () => {
   const w = world();
-  const git = Object.assign(async (args: readonly string[]) => (args.includes("rev-parse") ? undefined : undefined), { calls: [] as string[][] });
-  const notes: string[][] = [];
-  w.local.noGitEmail = (roots) => void notes.push(roots);
-  await w.helper({ git }).pass({ sessionStart: true });
-  assert.ok(w.ledger().scan().jobs.every((j) => j.state !== "due" && j.wait === undefined), JSON.stringify(states(w)));
-  assert.equal(w.runner.calls.length, 0);
-  assert.deepEqual(notes.at(-1), []);
+  covered(w, "2026-12-02");
+  w.runner.ends = [UNKNOWN];
+  await w.helper().pass({ sessionStart: true });
+  assert.deepEqual(w.outbox.put_.map((p) => p.report), [{ outcome: "empty" }]);
+  assert.equal(readStatus(w).projects?.[0]?.email_wanted, true);
+  later(w, 16 * MIN);
+  await w.helper().pass();
+  assert.equal(w.server.bodies.at(-1)?.projects?.[0]?.past_waiting, "no_git_email");
+});
+
+test("LLD 4e git-emails: fetched by the helper at most once a server day while a project waits, saved sealed; none while nothing waits", async () => {
+  const w = world();
+  const e = emailPorts(w);
+  let calls = 0;
+  w.server.gitEmails = async () => (calls++, { kind: "ok", github: "connected", emails: ["1+me@users.noreply.github.com"] });
+  covered(w, "2026-12-03");
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(calls, 0, "nothing waits: no call");
+  covered(w, "2026-12-02");
+  w.runner.ends = [UNKNOWN];
+  later(w, 16 * MIN);
+  await w.helper().pass({ sessionStart: true });
+  later(w, 16 * MIN);
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(calls, 1, "once a server day");
+  assert.deepEqual(e.offers, [{ date: "2026-12-04", github: "connected", emails: ["1+me@users.noreply.github.com"] }]);
+  w.clock.t = Date.parse("2026-12-05T09:00:00Z");
+  covered(w, "2026-12-04");
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(calls, 2, "the next day again");
+});
+
+test("LLD 4e heartbeat order: the past job is written before the first heartbeat (counted in due_jobs and projects); a covered project drops it", async () => {
+  const w = world();
+  w.local.key = KEY;
+  covered(w, "2026-12-03");
+  w.outbox.answer = () => "later";
+  await w.helper().pass({ sessionStart: true });
+  assert.equal(w.server.bodies[0]?.due_jobs, 1, "the past job is counted");
+  assert.equal(w.server.bodies[0]?.projects?.[0]?.due, 1);
+  assert.notEqual(w.ledger().get(PAST)?.state, "running");
+  assert.equal(w.runner.calls.length, 0, "the server covers it: dropped by coverage sync, never run");
+  assert.ok(!w.outbox.put_.some((p) => p.id === PAST));
+  const fresh = world();
+  fresh.local.key = KEY;
+  fresh.server.projects = [{ project_ref: REF, past: "none", last_daily_date: "2026-12-03", last_hourly_at: null, jobs_today: { daily: 0, past: 0 } }];
+  await fresh.helper().pass({ sessionStart: true });
+  assert.equal(fresh.server.bodies[0]?.due_jobs, 1);
+  assert.equal(fresh.ledger().get(PAST)?.state, "acked", "not covered: it runs in the same pass");
 });

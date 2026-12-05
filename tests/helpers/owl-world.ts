@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GitExec } from "../../src/git/log.js";
 import { Helper, type HelperDeps } from "../../src/helper/main.js";
-import type { Delivery, HeartbeatAnswer, HeartbeatBody, HeartbeatEnd, Local, Outbox, ProjectCoverage } from "../../src/helper/ports.js";
+import type { Delivery, GitEmailsEnd, HeartbeatAnswer, HeartbeatBody, HeartbeatEnd, Local, Outbox, ProjectCoverage } from "../../src/helper/ports.js";
 import { Ledger } from "../../src/jobs/ledger.js";
 import type { Report } from "../../src/jobs/states.js";
 import { WaitingStore } from "../../src/jobs/waiting.js";
@@ -22,10 +22,13 @@ export class FakeServer {
   projects: ProjectCoverage[] = [];
   acked: string[] = [];
   key = KEY;
+  /** The answer's `insight_interval_seconds` (LLD 4e); undefined: absent. */
+  interval: number | undefined;
+  gitEmails?: () => Promise<GitEmailsEnd>;
   constructor(public time: () => number) {}
   answer(): HeartbeatAnswer {
     const t = new Date(this.time()).toISOString();
-    return { project_key: this.key, server_time: t, server_date: t.slice(0, 10), projects: this.projects, acked_job_ids: this.acked };
+    return { project_key: this.key, server_time: t, server_date: t.slice(0, 10), projects: this.projects, acked_job_ids: this.acked, ...(this.interval !== undefined ? { insight_interval_seconds: this.interval } : {}) };
   }
   async heartbeat(body: HeartbeatBody): Promise<HeartbeatEnd> {
     this.bodies.push(body);
@@ -147,7 +150,7 @@ export function world(start = "2026-12-04T09:00:00Z", laptopSkewMs = 0): World {
     helper: (over = {}) =>
       new Helper({
         paths, local, server, outbox, waiting, git,
-        run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin", ONEPEEK_WORKLOG_INTERNAL: "1" }, template: "{{PERIOD}}\n{{COMMITS}}\n{{REPORTED}}", reported: () => [] },
+        run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin", ONEPEEK_WORKLOG_INTERNAL: "1" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] },
         localNow: () => clock.t + laptopSkewMs,
         alive: () => true,
         ...over,
