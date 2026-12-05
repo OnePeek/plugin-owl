@@ -61,7 +61,7 @@ export const labelKeptLine = (label: string): string => `OnePeek Owl: that name 
 // ---- Owl v4 (LLD 4e "Nudges", "Git email") ----
 
 /** Session start, not connected: said once per server day, as the browser opens (J23). */
-export const NOT_CONNECTED_NUDGE = "OnePeek Owl isn't connected. If no page opens, or to do it later, run /onepeek-connect.";
+export const NOT_CONNECTED_NUDGE = "OnePeek Owl isn't connected. If no page opens, or to do it later, run /onepeek-owl:connect.";
 
 const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 

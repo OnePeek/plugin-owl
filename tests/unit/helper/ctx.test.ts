@@ -1,7 +1,7 @@
 // The helper wired on the real Owl data folder against the fake OnePeek server: one pass heartbeats with the keyed refs,
 // makes the past job, runs it (fake runner), and sends its schema 4 report through the spool Outbox. Invented data.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openCtx } from "../../../src/cli/ctx.js";
@@ -126,6 +126,9 @@ test("helper ctx (LLD 4e): a past run that cannot tell the person's commits leav
   const env = await makeEnv();
   env.server.insightInterval = 300; // the local stack's cadence: passes 5 minutes apart
   const shop = { ...SHOP, key: "d".repeat(64) }; // a real choice key's form: the attempt note and the email flag need it
+  // one choice per folder, as in real use: the env's own SHOP choice (key-shop) goes, or choiceKey() would pick one of the
+  // two by the box's random file order and the attempt note could land under key-shop (flaky)
+  rmSync(boxOf(env.ctx).path(`choices/${boxOf(env.ctx).name(SHOP.key)}`), { force: true });
   markChoiceSent(boxOf(env.ctx), setChoice(boxOf(env.ctx), shop, true, env.clock.now));
   assert.ok(renameChoice(boxOf(env.ctx), shop.key, "Shop", Date.parse("2026-11-20T09:00:00Z")));
   const notNow = join(env.ctx.paths.root, "notes", "email-not-now");
