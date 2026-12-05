@@ -203,6 +203,34 @@ test("test_two_first_connects_one_key: two first connects at once (real processe
   }
 });
 
+test("test_version_first_release: a target without package.json is the first release; the three files must still agree", () => {
+  const dir = tmp();
+  const git = (...a: string[]): void => void execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null", ...a], { cwd: dir, stdio: "ignore" });
+  const check = (...a: string[]) => spawnSync(process.execPath, [join(repoRoot(), "scripts", "check-version.mjs"), "--root", dir, ...a], { encoding: "utf8" });
+  git("init", "-q", "-b", "release");
+  writeFileSync(join(dir, "README.md"), "first commit, no plug-in yet");
+  git("add", "-A");
+  git("commit", "-q", "-m", "first");
+  git("checkout", "-q", "-b", "dev");
+  mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version: "0.4.1", type: "module" }));
+  writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ version: "0.4.1", packages: { "": { version: "0.4.1" } } }));
+  writeFileSync(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ version: "0.4.1" }));
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src", "a.ts"), "a");
+  git("add", "-A");
+  git("commit", "-q", "-m", "plug-in");
+  const r = check("--target", "release");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /first release: .* has no package\.json; version 0\.4\.1: ok/);
+  writeFileSync(join(dir, ".claude-plugin", "plugin.json"), JSON.stringify({ version: "0.4.0" }));
+  git("commit", "-q", "-am", "disagree");
+  const bad = check("--target", "release");
+  assert.ok(bad.status === 1 && bad.stderr.includes("plugin.json is 0.4.0"), bad.stderr);
+  const unknown = check("--target", "no-such-branch");
+  assert.equal(unknown.status, 1, "a target that does not exist still fails");
+});
+
 test("test_version_must_rise", () => {
   const dir = tmp();
   const git = (...a: string[]): void => void execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "core.hooksPath=/dev/null", ...a], { cwd: dir, stdio: "ignore" });

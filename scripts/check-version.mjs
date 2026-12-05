@@ -1,6 +1,7 @@
 // The version rule (decision 201): an installed plug-in stays as it is until the version rises. Run by CI on a pull request.
 //   node scripts/check-version.mjs --target <ref> [--root <repo>]
-// Compares with the newest release tag (v*) this branch holds, or with the target branch when there is none. Fails when package.json,
+// Compares with the newest release tag (v*) this branch holds, or with the target branch when there is none (a base without package.json
+// is the first release: nothing to compare with, so it passes). Fails when package.json,
 // package-lock.json and plugin.json disagree, when the version falls, or when a shipped file changed and the version did not rise.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -36,6 +37,12 @@ for (const [f, v] of [["plugin.json", read(".claude-plugin/plugin.json").version
 const target = opt("--target");
 const base = tryGit("describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD") || (target && tryGit("merge-base", target, "HEAD"));
 if (!base) stop("no release tag and no target branch to compare with: give --target <ref>");
+// A base without package.json (the release branch before the plug-in's first release) has no earlier version: any version may ship.
+if (!tryGit("rev-parse", "--verify", "--quiet", `${base}^{commit}`)) stop(`${base} is not a commit`);
+if (tryGit("cat-file", "-t", `${base}:package.json`) !== "blob") {
+  console.log(`first release: ${base} has no package.json; version ${pkg.version}: ok`);
+  process.exit(0);
+}
 const was = JSON.parse(git("show", `${base}:package.json`));
 const rise = compare(pkg.version, was.version);
 if (rise < 0) stop(`the version fell from ${was.version} to ${pkg.version}`);
