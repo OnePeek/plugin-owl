@@ -9,10 +9,10 @@ import { INSIGHTS_SCHEMA } from "../../../src/run/schema.js";
 test("run: argv is exactly the LLD 4e command; the run guard is the only setting", () => {
   const s = JSON.stringify(INSIGHTS_SCHEMA);
   const set = runSettings("/p", "/h/.claude/projects/-p", "/bin/node", "/owl/guard.js");
-  assert.deepEqual(claudeArgs(false, set), ["-p", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", "Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git blame:*)", "--settings", set, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", s, "--output-format", "json"]);
+  assert.deepEqual(claudeArgs(false, set), ["-p", "--tools", "Read,Grep,Glob,Bash", "--settings", set, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", s, "--output-format", "json"]);
   assert.deepEqual(claudeArgs(true, set).slice(-2), ["--max-budget-usd", "0.05"]);
   const flat = claudeArgs(true, set).join(" ");
-  for (const bad of ["WebFetch", "WebSearch", "Write", "Edit", "--mcp-config", "--dangerously", "--max-turns", "--resume", "Bash(*", "Bash(git:*"]) assert.ok(!flat.includes(bad), bad);
+  for (const bad of ["WebFetch", "WebSearch", "Write", "Edit", "--mcp-config", "--dangerously", "--max-turns", "--resume", "Bash(*", "Bash(git:*", "--allowedTools", "--allowed-tools"]) assert.ok(!flat.includes(bad), bad);
   const hook = JSON.parse(set) as { hooks: { PreToolUse: { matcher: string; hooks: { command: string; timeout: number }[] }[] } };
   assert.equal(hook.hooks.PreToolUse[0]!.matcher, "Bash|Read|Grep|Glob");
   assert.equal(hook.hooks.PreToolUse[0]!.hooks[0]!.command, "'/bin/node' '/owl/guard.js' '/p' '/h/.claude/projects/-p'");

@@ -13,8 +13,6 @@ import { INSIGHTS_SCHEMA } from "./schema.js";
 export const RUN_TIMEOUT_MS = 10 * 60_000;
 export const API_KEY_BUDGET_USD = "0.05";
 
-/** The tools Claude Code pre-allows in the run: Claude Code's own prefix rules; the run guard is the control (LLD 4e). */
-export const ALLOWED_TOOLS = ["Read", "Grep", "Glob", "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git blame:*)"] as const;
 /** The run guard's own budget is 1 s; the hook timeout is longer, so a slow start never lets a call through unchecked. */
 export const GUARD_TIMEOUT_S = 10;
 
@@ -38,9 +36,13 @@ export function runSettings(root: string, chats: string, node: string = process.
   return JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|Read|Grep|Glob", hooks: [{ type: "command", command, timeout: GUARD_TIMEOUT_S }] }] } });
 }
 
-/** Exactly the LLD's command (section 4e); `--max-budget-usd 0.05` only when an API key pays for the run. */
+/**
+ * Exactly the LLD's command (section 4e); `--max-budget-usd 0.05` only when an API key pays for the run. No `--allowedTools`:
+ * the run guard's own allow is the only way a tool call runs, so a guard that crashes, is missing or times out fails closed
+ * (Claude Code would fall back to pre-allowed rules and let any Read through).
+ */
 export function claudeArgs(apiKey: boolean, settings: string): string[] {
-  return ["-p", "--tools", "Read,Grep,Glob,Bash", "--allowedTools", ...ALLOWED_TOOLS, "--settings", settings, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
+  return ["-p", "--tools", "Read,Grep,Glob,Bash", "--settings", settings, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
 }
 
 /** The whole argument list of one run in `root` with environment `env` (its chat folder and the run guard's settings). */
