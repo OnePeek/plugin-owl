@@ -66,6 +66,14 @@ test("test_record_schema_has_no_scoring_fields", () => {
  * no call; a program whose name is not written out counts.
  */
 function gitUses(file: string, code: string): string[] {
+  // the run guard runs nothing (no child_process): it compares the first word with "git" and returns the rewritten command
+  // that the hidden run's Claude Code runs (LLD 4e, decision 1037); its exact allow and deny forms are in tests/unit/run/guard.test.ts
+  const guardWords = ['if (git !== "git" || !(sub in OPTIONS))', 'command: ["git", sub, "--no-textconv", "--no-ext-diff", ...rest.map(q)]'];
+  if (file === "run/guard.ts") {
+    if (/child_process|\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork)\(/.test(code)) return [`${file} runs a program`];
+    if (!guardWords.every((g) => code.split(g).length === 2)) return [`${file} guard words changed`];
+    code = guardWords.reduce((c, g) => c.replace(g, ""), code);
+  }
   const rest = file === "project/key.ts" ? code.replace('kind: "git" | "folder";', "").replace('? "folder" : "git" }', "") : file === "status/jobs.ts" ? code.replace('no_git_email: "git has no user.email in this project",', "") : code;
   const exact = 'execFileSync("git", ["rev-parse", "--git-common-dir"], {';
   const n = rest.split(exact).length - 1;
@@ -88,7 +96,19 @@ test("no source file opens a session log, and the one git call finds the project
     const text = readFileSync(join(src, f), "utf8");
     const words = f.replaceAll("\\", "/") === "words/commands.ts";
     if (words) assert.doesNotMatch(text, /node:fs|readFile|readdir/, f);
-    assert.doesNotMatch(words ? text.replace(/"projects"/g, "") : text, /transcript_path|\.claude\/projects|"projects"/, f);
+    // src/run/launch.ts NAMES this project's chat folder (one path, handed to the hidden run's guard; LLD 4e) and opens
+    // nothing: from node:fs it takes only existsSync (finding the claude program), and no other file reaches the folder
+    const launch = f.replaceAll("\\", "/") === "run/launch.ts";
+    const chatName = 'return join(dir, "projects", root.replace(/[^A-Za-z0-9]/g, "-"));';
+    if (launch) {
+      assert.equal(text.split(chatName).length - 1, 1, "launch.ts names the chat folder exactly once");
+      assert.match(text, /^import \{ existsSync \} from "node:fs";$/m);
+      assert.equal([...text.matchAll(/node:fs/g)].length, 1, "launch.ts imports node:fs once");
+      assert.doesNotMatch(text, /readFile|readdir|createReadStream|openSync|\bopen\(|statSync|lstatSync|watch\(|fs\/promises/, f);
+      assert.deepEqual([...text.matchAll(/existsSync|exists\(/g)].map((m) => m[0]), ["existsSync", "existsSync", "exists("], "existsSync only checks the claude program's folders");
+    }
+    const checked = words ? text.replace(/"projects"/g, "") : launch ? text.replace(chatName, "") : text;
+    assert.doesNotMatch(checked, /transcript_path|\.claude\/projects|"projects"/, f);
   }
   // the git call that finds the project folder (LLD 4a), and Owl v3's one git port (LLD 4c: own-commit list and origin URL; its
   // argument lists are asserted exactly in tests/unit/git/log.test.ts). Nothing else runs git.

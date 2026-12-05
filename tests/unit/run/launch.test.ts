@@ -27,13 +27,13 @@ test("run: the chat folder is CLAUDE_CONFIG_DIR's, else ~/.claude's, with the pa
 
 test("F6: the run's environment is clean, carries ONEPEEK_WORKLOG_INTERNAL=1 and git's safe settings", () => {
   const env = runEnv({ PATH: "/bin", HOME: "/h", SECRET_TOKEN: "x", CLAUDE_CODE_ENTRYPOINT: "cli", ANTHROPIC_API_KEY: "", GIT_EXTERNAL_DIFF: "sh", GIT_CONFIG_PARAMETERS: "x", GIT_DIR: "/x" });
-  assert.deepEqual(env, { PATH: "/bin", HOME: "/h", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
+  assert.deepEqual(env, { PATH: "/bin", HOME: "/h", SHELL: "/bin/sh", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
   assert.equal(usesApiKey(env), false);
 });
 
 test("decision 688: the API key joins the run env only when set, and then the spend cap is passed", () => {
   const env = runEnv({ PATH: "/bin", ANTHROPIC_API_KEY: "test-key" });
-  assert.deepEqual(env, { PATH: "/bin", ANTHROPIC_API_KEY: "test-key", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
+  assert.deepEqual(env, { PATH: "/bin", ANTHROPIC_API_KEY: "test-key", SHELL: "/bin/sh", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" });
   assert.equal(usesApiKey(env), true);
   assert.deepEqual(runArgs("/p", env).slice(-2), ["--max-budget-usd", "0.05"]);
 });
