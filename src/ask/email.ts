@@ -84,6 +84,12 @@ export function emailAsk(box: Box, key: string, at: "start" | "prompt", now: num
   return emailAskContext(HEADER, offered(offer, mac));
 }
 
+/** The AskUserQuestion input is Owl's email question alone (so the item box's checks leave it be). */
+export function isEmailBox(input: unknown): boolean {
+  const qs = inputQuestions(input);
+  return qs.length === 1 && (qs[0] as Record<string, unknown> | undefined)?.["header"] === HEADER && (qs[0] as Record<string, unknown>)["question"] === EMAIL_QUESTION;
+}
+
 /**
  * PostToolUse of AskUserQuestion: the person's answer to the email question for this project. Not now keeps today's date;
  * an address (picked or typed in Other) sets the flag, and the helper makes the next past attempt. Never keeps the address.
