@@ -1,25 +1,62 @@
-// The hidden background run of a daily or past job (LLD section 4c, review M1). One fixed argument list, a clean environment
-// plus ONEPEEK_WORKLOG_INTERNAL=1 (Owl's hooks exit at once in it, F6), the prompt on stdin, killed after 10 minutes (F5).
+// The hidden background run of a daily or past job (LLD section 4e). One fixed argument list run in the project root, a clean
+// environment plus ONEPEEK_WORKLOG_INTERNAL=1 (Owl's hooks exit at once in it, F6), the fixed command on stdin, killed after
+// 10 minutes (F5). Read, Grep, Glob and four read-only git forms, every call checked by Owl's run guard (guard.ts), which is
+// loaded only through `--settings`.
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DRAIN_ENV, pickEnv, RUN_KEY_ENV } from "../state/env.js";
 import { INSIGHTS_SCHEMA } from "./schema.js";
 
 export const RUN_TIMEOUT_MS = 10 * 60_000;
 export const API_KEY_BUDGET_USD = "0.05";
 
-/** Exactly the LLD's command; `--max-budget-usd 0.05` only when an API key pays for the run. */
-export function claudeArgs(apiKey: boolean): string[] {
-  return ["-p", "--restricted", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
+/** The run guard's own budget is 1 s; the hook timeout is longer, so a slow start never lets a call through unchecked. */
+export const GUARD_TIMEOUT_S = 10;
+
+/** The built run guard script. */
+export const guardScript = (): string => fileURLToPath(new URL("./guard.js", import.meta.url));
+
+const shq = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/**
+ * Claude Code keeps a project's chats under `<config dir>/projects/<the project path with every non-alphanumeric
+ * character as "-">/`; `<config dir>` is CLAUDE_CONFIG_DIR when set, else `~/.claude` (LLD 4e).
+ */
+export function chatFolder(root: string, env: Record<string, string>, home: string = env["HOME"] ?? homedir()): string {
+  const dir = env["CLAUDE_CONFIG_DIR"] || join(home, ".claude");
+  return join(dir, "projects", root.replace(/[^A-Za-z0-9]/g, "-"));
 }
 
-/** The run's environment: only what it needs, the person's API key when set (decision 688), plus the internal flag. */
+/** Owl's run settings: only the run guard PreToolUse hook (matcher Bash|Read|Grep|Glob), given its two folders. */
+export function runSettings(root: string, chats: string, node: string = process.execPath, guard: string = guardScript()): string {
+  const command = [node, guard, root, chats].map(shq).join(" ");
+  return JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|Read|Grep|Glob", hooks: [{ type: "command", command, timeout: GUARD_TIMEOUT_S }] }] } });
+}
+
+/**
+ * Exactly the LLD's command (section 4e); `--max-budget-usd 0.05` only when an API key pays for the run. No `--allowedTools`:
+ * the run guard's own allow is the only way a tool call runs, so a guard that crashes, is missing or times out fails closed
+ * (Claude Code would fall back to pre-allowed rules and let any Read through).
+ */
+export function claudeArgs(apiKey: boolean, settings: string): string[] {
+  return ["-p", "--tools", "Read,Grep,Glob,Bash", "--settings", settings, "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "haiku", "--json-schema", JSON.stringify(INSIGHTS_SCHEMA), "--output-format", "json", ...(apiKey ? ["--max-budget-usd", API_KEY_BUDGET_USD] : [])];
+}
+
+/** The whole argument list of one run in `root` with environment `env` (its chat folder and the run guard's settings). */
+export const runArgs = (root: string, env: Record<string, string>): string[] => claudeArgs(usesApiKey(env), runSettings(root, chatFolder(root, env)));
+
+/**
+ * The run's environment: only what it needs, the person's API key when set (decision 688), the internal flag, and git's
+ * (LLD 4e): no pager, no system config. SHELL is fixed to /bin/sh, so the shell that runs the guard's rewritten git command is
+ * known (never the person's zsh with its `=cmd` expansion). GIT_EXTERNAL_DIFF, GIT_CONFIG_PARAMETERS and GIT_DIR are never passed through.
+ */
 export function runEnv(src?: NodeJS.ProcessEnv): Record<string, string> {
   const pick = (names: readonly string[]): Record<string, string> => (src ? pickEnv(names, src) : pickEnv(names));
   const key = pick(RUN_KEY_ENV);
-  return { ...pick(DRAIN_ENV), ...(key["ANTHROPIC_API_KEY"] ? key : {}), ONEPEEK_WORKLOG_INTERNAL: "1" };
+  return { ...pick(DRAIN_ENV), ...(key["ANTHROPIC_API_KEY"] ? key : {}), SHELL: "/bin/sh", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" };
 }
 
 /** An API key pays for the run: then `--max-budget-usd` is passed. */

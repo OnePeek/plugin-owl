@@ -102,7 +102,7 @@ test("connected, project not asked, not included, then included with no past job
   const label = w.status().split("\n")[1]!.replace(/^This project: included as (.+)\.$/, "$1");
   assert.ok(label.length > 0 && !label.includes("/"), label);
   const lines = w.status();
-  assert.equal(lines, [CONNECTED, `This project: included as ${label}.`, "Past work (last 30 days): not started yet; Owl starts it at its next pass.", NEXT_HOURLY, NEXT_DAILY, sent(0, 0)].join("\n"));
+  assert.equal(lines, [CONNECTED, `This project: included as ${label}.`, "Past work: not started yet; Owl starts it at its next pass.", NEXT_HOURLY, NEXT_DAILY, sent(0, 0)].join("\n"));
   clean(lines, w);
 });
 
@@ -113,22 +113,22 @@ test("past job by the helper's project-ref note: running, waiting to retry, done
   const pastLine = (): string => w.status().split("\n")[2]!;
   // fallback: the window ends on the day the project was included
   job(w, "a", { kind: "past", project_ref: "ref-mine", window: { from: "2026-10-21", to: DAY }, state: "running" });
-  assert.equal(pastLine(), "Past work (last 30 days): running now.");
+  assert.equal(pastLine(), "Past work: running now.");
   // a second included project's job on the same day: the note decides
   job(w, "b", { kind: "past", project_ref: "ref-other", window: { from: "2026-10-21", to: DAY }, state: "gave_up", reason: "max_tries" });
   mkdirSync(projectRefsDir(w.env.ctx.paths.root), { recursive: true });
   writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-other" }));
-  assert.equal(pastLine(), "Past work (last 30 days): not done: Owl gave up (max_tries).");
+  assert.equal(pastLine(), "Past work: not done: Owl gave up (max_tries).");
   writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-mine" }));
-  assert.equal(pastLine(), "Past work (last 30 days): running now.");
+  assert.equal(pastLine(), "Past work: running now.");
   job(w, "a", { kind: "past", project_ref: "ref-mine", window: { from: "2026-10-21", to: DAY }, state: "due", next_try: "2026-11-20T11:30:00.000Z" });
-  assert.equal(pastLine(), "Past work (last 30 days): waiting until 2026-11-20 11:30 UTC to try again.");
+  assert.equal(pastLine(), "Past work: waiting until 2026-11-20 11:30 UTC to try again.");
   job(w, "a", { kind: "past", project_ref: "ref-mine", window: { from: "2026-10-21", to: DAY }, state: "acked" });
-  assert.equal(pastLine(), "Past work (last 30 days): done.");
+  assert.equal(pastLine(), "Past work: done.");
   assert.equal(w.status().split("\n").at(-1), sent(0, 1));
   // a note naming a ref with no job: not started yet (the job is not made yet)
   writeFileSync(join(projectRefsDir(w.env.ctx.paths.root), key), JSON.stringify({ project_ref: "ref-none" }));
-  assert.equal(pastLine(), "Past work (last 30 days): not started yet; Owl starts it at its next pass.");
+  assert.equal(pastLine(), "Past work: not started yet; Owl starts it at its next pass.");
   clean(w.status(), w);
 });
 
@@ -139,7 +139,7 @@ test("no git email: the waiting line, without the word past and without the labe
   mkdirSync(noEmailDir(w.env.ctx.paths.root), { recursive: true });
   writeFileSync(join(noEmailDir(w.env.ctx.paths.root), key), JSON.stringify({ since: "2026-11-20T10:00:00.000Z", label: "shop" }));
   const out = w.status().split("\n");
-  assert.equal(out[2], "Owl is waiting: this project has no git email: git has no user.email here. Set it to the address on your commits (git config user.email <address>).");
+  assert.equal(out[2], "Owl is waiting: Claude could not tell which commits are yours here. Answer Owl's question about your git email in Claude Code."); // LLD 4e "Words"
   clean(out.join("\n"), w);
 });
 

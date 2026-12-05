@@ -43,6 +43,8 @@ export class FakeServer {
   /** The heartbeat answer's project key and coverage rows. */
   projectKey = "k".repeat(43);
   coverage: { project_ref: string; past: "none" | "covered" | "gave_up"; last_daily_date: string | null; last_hourly_at: string | null; jobs_today: { daily: number; past: number } }[] = [];
+  /** The heartbeat answer's `insight_interval_seconds` (LLD 4e); undefined leaves it out (the plug-in then paces at 1800 s). */
+  insightInterval: number | undefined;
   /** Set by POST /installs/{id}/disconnect; then every device call but /disconnect is 403 install_disconnected. */
   disconnected = false;
   disconnects = 0;
@@ -148,7 +150,7 @@ export class FakeServer {
     if (f) return problem(f.status, f.reason ?? "unavailable", {}, f.retryAfter ? { "Retry-After": String(f.retryAfter) } : {});
     this.heartbeats.push(JSON.parse(body));
     const now = new Date(this.now());
-    return json(200, { project_key: this.projectKey, server_time: now.toISOString(), server_date: now.toISOString().slice(0, 10), projects: this.coverage, acked_job_ids: [...this.jobs.keys()] });
+    return json(200, { project_key: this.projectKey, server_time: now.toISOString(), server_date: now.toISOString().slice(0, 10), projects: this.coverage, acked_job_ids: [...this.jobs.keys()], ...(this.insightInterval !== undefined ? { insight_interval_seconds: this.insightInterval } : {}) });
   }
 
   /** Empty body; 204, also when repeated. */

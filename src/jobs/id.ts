@@ -8,10 +8,13 @@ export interface JobWindow {
   to: string;
 }
 
-/** Lowercase hex SHA-256 of RFC 8785 {account_ref, project_ref, kind, window}; hourly also hashes install_id (the accepted hourly double). */
-export function jobId(o: { account_ref: string; project_ref: string; kind: JobKind; window: JobWindow; install_id?: string }): string {
+/**
+ * Lowercase hex SHA-256 of RFC 8785 {account_ref, project_ref, kind, window}; hourly also hashes install_id (the accepted
+ * hourly double). A past job from its second attempt on also hashes `attempt` (LLD 4e), so the server's dedupe lets it in.
+ */
+export function jobId(o: { account_ref: string; project_ref: string; kind: JobKind; window: JobWindow; install_id?: string; attempt?: number }): string {
   const base = { account_ref: o.account_ref, project_ref: o.project_ref, kind: o.kind, window: { from: o.window.from, to: o.window.to } };
-  const doc = o.kind === "hourly" ? { ...base, install_id: o.install_id ?? "" } : base;
+  const doc = o.kind === "hourly" ? { ...base, install_id: o.install_id ?? "" } : o.kind === "past" && (o.attempt ?? 1) >= 2 ? { ...base, attempt: o.attempt } : base;
   return createHash("sha256").update(canonicalize(doc), "utf8").digest("hex");
 }
 
@@ -56,8 +59,10 @@ export function dailyWindow(serverDate: string, lastDailyDate: string | null, in
   return from < to ? { from: iso(from), to: iso(to) } : undefined;
 }
 
-/** Past: the 30 days before the project was included. */
+/** The start of a past window: the whole history (LLD 4e). */
+export const HISTORY_START = "1970-01-01T00:00:00Z";
+
+/** Past: the whole history before the project was included (from 1970-01-01 to 00:00 of the inclusion day). */
 export function pastWindow(inclusionDate: string): JobWindow {
-  const to = midnight(inclusionDate);
-  return { from: iso(to - 30 * DAY), to: iso(to) };
+  return { from: HISTORY_START, to: iso(midnight(inclusionDate)) };
 }
