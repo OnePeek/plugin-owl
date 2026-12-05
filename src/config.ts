@@ -9,7 +9,46 @@ export interface BuildInfo {
   pluginVersion: string;
 }
 
-const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.0" };
+const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.1" };
+
+/**
+ * One identity per build env (T254, LLD §16 "Per-environment identity"), so the local, preprod and prod plug-ins install
+ * side by side and never share a name, a data folder or a key: Claude Code keys plug-ins and their commands by plug-in name,
+ * so a non-prod build has its own. Prod keeps the names it always had. Fixed by the build env; nothing is read at run time.
+ */
+export interface Identity {
+  /** The marketplace name (`.claude-plugin/marketplace.json`). */
+  marketplace: string;
+  /** The plug-in name (`.claude-plugin/plugin.json`), also the command prefix `/<pluginName>:<verb>`. */
+  pluginName: string;
+  /** The data folder under `~/.onepeek`. */
+  dataDir: string;
+  /** The OS key store service (macOS keychain, Secret Service). */
+  keyService: string;
+}
+
+export const IDENTITIES: Readonly<Record<BuildInfo["env"], Identity>> = {
+  prod: { marketplace: "onepeek", pluginName: "onepeek-owl", dataDir: "worklog", keyService: "onepeek-worklog" },
+  preprod: { marketplace: "onepeek-preprod", pluginName: "onepeek-owl-preprod", dataDir: "worklog-preprod", keyService: "onepeek-worklog-preprod" },
+  local: { marketplace: "onepeek-local", pluginName: "onepeek-owl-local", dataDir: "worklog-local", keyService: "onepeek-worklog-local" },
+};
+
+/** This build's identity (an unknown env is prod's: build.mjs refuses one, so only a hand-edited file gets here). */
+export function identity(env: BuildInfo["env"] = buildInfo().env): Identity {
+  return IDENTITIES[env] ?? IDENTITIES.prod;
+}
+
+/** Prod's names in one shipped text file (skill, hook, manifest, README) turned into `env`'s; prod's text is returned as is. */
+export function renameForEnv(text: string, env: BuildInfo["env"]): string {
+  const id = IDENTITIES[env];
+  return text
+    .replaceAll("onepeek-owl@onepeek", `${id.pluginName}@${id.marketplace}`)
+    .replace(new RegExp("onepeek-owl(?![-\\w])", "g"), id.pluginName)
+    .replace(/\.onepeek\/worklog(?![-\w])/g, `.onepeek/${id.dataDir}`);
+}
+
+/** True when `text` still names prod's plug-in or data folder (an assembled non-prod build must not). */
+export const namesProd = (text: string): boolean => new RegExp("onepeek-owl(?![-\\w])|\\.onepeek/worklog(?![-\\w])").test(text);
 
 export function buildInfo(): BuildInfo {
   try {

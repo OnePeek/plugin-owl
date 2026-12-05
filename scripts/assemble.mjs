@@ -5,9 +5,9 @@
 //        [--allowed <hash,hash>]    fails unless the server's allow-list (given by the caller) holds it
 // Publishes nothing.
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -42,6 +42,22 @@ writeFileSync(join(out, "package.json"), JSON.stringify({ name: pkg.name, versio
 const market = JSON.parse(readFileSync(join(root, ".claude-plugin", "marketplace.json"), "utf8"));
 for (const p of market.plugins) p.source = "./";
 writeFileSync(join(out, ".claude-plugin", "marketplace.json"), JSON.stringify(market, null, 2) + "\n");
+
+// Per-environment identity (T254, LLD §16): the source names prod (`onepeek-owl@onepeek`, `~/.onepeek/worklog`); a local or
+// preprod folder gets its own plug-in name (the command prefix), marketplace name and data folder in every shipped text file,
+// so the three install side by side. The JS reads the same table from build-info at run time (src/config.ts IDENTITIES).
+const { IDENTITIES, renameForEnv, namesProd } = await import(pathToFileURL(join(root, "dist", "src", "config.js")).href);
+const id = IDENTITIES[env];
+const rename = (text) => renameForEnv(text, env);
+const textFiles = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? textFiles(join(dir, e.name)) : /\.(md|json|sh)$/.test(e.name) ? [join(dir, e.name)] : []));
+if (env !== "prod") {
+  for (const f of [...textFiles(join(out, "skills")), ...textFiles(join(out, "hooks")), join(out, ".claude-plugin", "plugin.json"), join(out, "README.md")]) writeFileSync(f, rename(readFileSync(f, "utf8")));
+  const m = JSON.parse(rename(readFileSync(join(out, ".claude-plugin", "marketplace.json"), "utf8")));
+  m.name = id.marketplace;
+  writeFileSync(join(out, ".claude-plugin", "marketplace.json"), JSON.stringify(m, null, 2) + "\n");
+}
+const left = [...textFiles(join(out, "skills")), ...textFiles(join(out, "hooks")), join(out, ".claude-plugin", "plugin.json"), join(out, ".claude-plugin", "marketplace.json")].filter((f) => env !== "prod" && namesProd(readFileSync(f, "utf8")));
+if (left.length > 0) stop(`prod names left in the ${env} build: ${left.join(", ")}`);
 
 const hash = hashOf(out);
 if (opt("--tested") !== undefined && opt("--tested") !== hash) stop(`the assembled build ${hash} is not the tested build ${opt("--tested")}`);

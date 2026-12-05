@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { KEYSTORE_ENV, pickEnv } from "../state/env.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { DEFAULT_TOOL, type ToolId } from "../adapters/types.js";
+import { identity } from "../config.js";
 
 export type KeyStoreName = "macos-keychain" | "secret-service" | "windows-dpapi" | "user-file";
 export type ReadResult = { kind: "found"; key: Buffer } | { kind: "missing" } | { kind: "error" };
@@ -45,7 +46,8 @@ export const realExec: Exec = (cmd, args, stdin) =>
     if (stdin !== undefined) p.stdin?.end(stdin);
   });
 
-const SERVICE = "onepeek-worklog";
+/** `onepeek-worklog` in prod; per env elsewhere, so a local or preprod build never opens prod's key (T254). */
+const SERVICE = identity().keyService;
 /** The key entry of the default tool's install. Every other install has its own entry (`master-key-<tool>`, AIP-J1). */
 export const ACCOUNT = "master-key";
 
