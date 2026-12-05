@@ -48,12 +48,13 @@ export const runArgs = (root: string, env: Record<string, string>): string[] => 
 
 /**
  * The run's environment: only what it needs, the person's API key when set (decision 688), the internal flag, and git's
- * (LLD 4e): no pager, no system config. GIT_EXTERNAL_DIFF, GIT_CONFIG_PARAMETERS and GIT_DIR are never passed through.
+ * (LLD 4e): no pager, no system config. SHELL is fixed to /bin/sh, so the shell that runs the guard's rewritten git command is
+ * known (never the person's zsh with its `=cmd` expansion). GIT_EXTERNAL_DIFF, GIT_CONFIG_PARAMETERS and GIT_DIR are never passed through.
  */
 export function runEnv(src?: NodeJS.ProcessEnv): Record<string, string> {
   const pick = (names: readonly string[]): Record<string, string> => (src ? pickEnv(names, src) : pickEnv(names));
   const key = pick(RUN_KEY_ENV);
-  return { ...pick(DRAIN_ENV), ...(key["ANTHROPIC_API_KEY"] ? key : {}), GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" };
+  return { ...pick(DRAIN_ENV), ...(key["ANTHROPIC_API_KEY"] ? key : {}), SHELL: "/bin/sh", GIT_PAGER: "cat", GIT_CONFIG_NOSYSTEM: "1", ONEPEEK_WORKLOG_INTERNAL: "1" };
 }
 
 /** An API key pays for the run: then `--max-budget-usd` is passed. */

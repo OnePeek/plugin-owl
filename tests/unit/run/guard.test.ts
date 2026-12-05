@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decide, run } from "../../../src/run/guard.js";
+import { decide, expandBraces, run } from "../../../src/run/guard.js";
 
 const base = realpathSync(mkdtempSync(join(tmpdir(), "owl-guard-")));
 const root = join(base, "proj");
@@ -25,8 +25,20 @@ test("guard denies every write, run and escape form of git", () => {
     "git -C / log", "git --git-dir=/tmp log", "git --work-tree=/tmp diff", "git log -- ../secret", `git log -- ${join(base, "secret")}`, "git log -- link",
     "git config user.email", "git push", "git log; id", "git log | sh", "git log $(id)", "git log `id`", "git log > f", "git log\nid", "git log --foo",
     "git log ~/x", "git log --author=~/x", "git log *", "git log -n x", "git blame -L :fn a", "git log -P", "git log --paginate", "git diff ../x ../y",
-    "git log 'unclosed", "ls", "", "git",
+    "git log 'unclosed", "ls", "", "git", "git diff =ssh =ls", "git log =ls", "git show HEAD:../secret", "git show HEAD:../../x", "git diff HEAD:..",
   ]) assert.equal(bash(c).allow, false, c);
+});
+
+test("a quoted word starting with = is re-emitted quoted, never as zsh's =cmd", () => {
+  for (const [c, want] of [
+    ['git diff "=ssh" "=ls"', "git diff --no-textconv --no-ext-diff '=ssh' '=ls'"],
+    ["git log '=ls'", "git log --no-textconv --no-ext-diff '=ls'"],
+    ['git log "--author==x"', "git log --no-textconv --no-ext-diff --author==x"],
+  ] as const) assert.deepEqual(bash(c), { allow: true, command: want }, c);
+  for (const c of ['git diff "=ssh" "=ls"', "git log '=ls'", 'git show -- "=ls"']) {
+    const v = bash(c);
+    if (v.allow) assert.ok(!/ =/.test(v.command ?? ""), c);
+  }
 });
 
 test("guard allows the read forms and forces --no-textconv and --no-ext-diff (decision 1037)", () => {
@@ -53,7 +65,14 @@ test("guard keeps Read, Grep and Glob inside the project and its own chats", () 
     ["Read", { file_path: join(base, "home", ".gitconfig") }], ["Read", { file_path: "../secret" }], ["Read", { file_path: join(root, "link") }],
     ["Read", { file_path: join(other, "s.jsonl") }], ["Grep", { pattern: "x", path: base }], ["Grep", { pattern: "x", glob: "../**" }],
     ["Glob", { pattern: "../*" }], ["Glob", { pattern: `${base}/*` }], ["Read", {}], ["WebFetch", { url: "x" }],
+    ["Glob", { pattern: "{/etc,src}/*" }], ["Glob", { pattern: `{${base},src}/*` }], ["Glob", { pattern: "{.,}./*" }], ["Glob", { pattern: "{~,src}/*" }],
+    ["Glob", { pattern: "{a,{/etc,b}}/*" }], ["Glob", { pattern: "{src,x" }], ["Glob", { pattern: "src}/*" }], ["Glob", { pattern: "\\{/etc,src}/*" }],
+    ["Grep", { pattern: "x", glob: "{/etc,src}/*" }], ["Grep", { pattern: "x", glob: "{.,}./*" }], ["Grep", { pattern: "x", glob: "{~,a}/*" }],
+    ["Grep", { pattern: "x", path: "{/etc,src}" }], ["Glob", { pattern: "*", path: "{/etc,src}" }],
   ] as const) assert.equal(tool(t, i).allow, false, JSON.stringify(i));
+  for (const [t, i] of [["Glob", { pattern: "src/**/*.{ts,tsx}" }], ["Grep", { pattern: "x", glob: "*.{ts,js}" }]] as const) assert.equal(tool(t, i).allow, true, JSON.stringify(i));
+  assert.deepEqual(expandBraces("a{b,{c,d}}e"), ["abe", "ace", "ade"]);
+  assert.equal(expandBraces("{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"), undefined, "too many patterns");
 });
 
 test("guard fails closed on bad input or no scope", () => {

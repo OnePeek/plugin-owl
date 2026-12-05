@@ -106,7 +106,8 @@ function within(p: string, base: string, dirs: string[]): boolean {
   return dirs.some((d) => inside(full, d));
 }
 
-const PATH_UP = /(^|[\\/])\.\.([\\/]|$)/;
+/** `..` as a path step, also after `:` (a `rev:path` such as `HEAD:../x` names a tree path above the root). */
+const PATH_UP = /(^|[\\/:])\.\.([\\/]|$)/;
 
 /** A Bash command of the hidden run: the allowed form rewritten with --no-textconv and --no-ext-diff, or a deny. */
 export function checkBash(command: string, s: GuardScope): Verdict {
@@ -152,7 +153,8 @@ export function checkBash(command: string, s: GuardScope): Verdict {
     if (existsSync(full) && !inside(real(full), root)) return deny("Only paths inside this project may be named.");
   }
   // decision 1037: the person's textconv filters and external diff drivers never run in the hidden run
-  const q = (x: string): string => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(x) ? x : `'${x.replace(/'/g, "")}'`);
+  // a word starting with `=` is always quoted: zsh expands an unquoted `=cmd` to the path of cmd (outside the project)
+  const q = (x: string): string => (/^[A-Za-z0-9_@%+:,./-][A-Za-z0-9_@%+=:,./-]*$/.test(x) ? x : `'${x.replace(/'/g, "")}'`);
   if (rest.some((x) => x.includes("'"))) return deny("No quotes inside a value.");
   return { allow: true, command: ["git", sub, "--no-textconv", "--no-ext-diff", ...rest.map(q)].join(" ") };
 }
@@ -165,6 +167,42 @@ export function fixedPart(pattern: string): string {
   return cut < 0 ? "" : pattern.slice(0, cut + 1);
 }
 
+/** At most this many patterns from one brace pattern; more is denied. */
+const MAX_BRACES = 64;
+
+/**
+ * Every pattern a brace pattern stands for (`{a,b}/x` is `a/x` and `b/x`), so each one is checked on its own (`{/etc,src}/*`
+ * must not pass as one relative pattern). Undefined: unbalanced or escaped braces, or too many patterns.
+ */
+export function expandBraces(pattern: string): string[] | undefined {
+  if (pattern.includes("\\") && /[{}]/.test(pattern)) return undefined;
+  const open = pattern.indexOf("{");
+  if (open < 0) return pattern.includes("}") ? undefined : [pattern];
+  let depth = 0;
+  let close = -1;
+  const commas: number[] = [];
+  for (let i = open; i < pattern.length; i++) {
+    const ch = pattern[i];
+    if (ch === "{") depth++;
+    else if (ch === "}" && --depth === 0) {
+      close = i;
+      break;
+    } else if (ch === "," && depth === 1) commas.push(i);
+  }
+  if (close < 0 || pattern.slice(0, open).includes("}")) return undefined;
+  const cuts = [open, ...commas, close];
+  const head = pattern.slice(0, open);
+  const tail = pattern.slice(close + 1);
+  const out: string[] = [];
+  for (let k = 0; k < cuts.length - 1; k++) {
+    const more = expandBraces(head + pattern.slice((cuts[k] as number) + 1, cuts[k + 1]) + tail);
+    if (!more) return undefined;
+    out.push(...more);
+    if (out.length > MAX_BRACES) return undefined;
+  }
+  return out;
+}
+
 /** A Read, Grep or Glob call: allowed only inside the project root or this project's chat folder. */
 export function checkRead(tool: string, input: Record<string, unknown>, s: GuardScope): Verdict {
   const dirs = [real(s.root), real(s.chats)];
@@ -175,18 +213,24 @@ export function checkRead(tool: string, input: Record<string, unknown>, s: Guard
     return p !== undefined && within(p, s.root, dirs) ? { allow: true } : no;
   }
   const base = str("path") ?? s.root;
-  if (!within(base, s.root, dirs)) return no;
+  if (/[{}]/.test(base) || !within(base, s.root, dirs)) return no;
   const baseDir = resolve(s.root, base);
   if (tool === "Grep") {
     const g = str("glob");
-    if (g !== undefined && (isAbsolute(g) || PATH_UP.test(g) || g.startsWith("~"))) return no;
-    return { allow: true };
+    if (g === undefined) return { allow: true };
+    const all = expandBraces(g);
+    return all && all.every((x) => !isAbsolute(x) && !PATH_UP.test(x) && !x.startsWith("~")) ? { allow: true } : no;
   }
   if (tool === "Glob") {
     const pat = str("pattern");
-    if (pat === undefined || PATH_UP.test(pat) || pat.startsWith("~")) return no;
-    const fixed = fixedPart(pat);
-    return within(fixed === "" ? "." : fixed, baseDir, dirs) ? { allow: true } : no;
+    const all = pat === undefined ? undefined : expandBraces(pat);
+    if (!all) return no;
+    for (const x of all) {
+      if (PATH_UP.test(x) || x.startsWith("~")) return no;
+      const fixed = fixedPart(x);
+      if (!within(fixed === "" ? "." : fixed, baseDir, dirs)) return no;
+    }
+    return { allow: true };
   }
   return deny("This tool is not allowed here.");
 }
