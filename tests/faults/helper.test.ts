@@ -73,9 +73,15 @@ test("F4: a deleted ledger is rebuilt from coverage: acked jobs are not made aga
   rmSync(w.paths.jobsDir, { recursive: true });
   covered(w);
   w.server.acked = [PAST];
+  const runs = w.runner.calls.length;
+  const puts = w.outbox.put_.length;
   later(w, 16 * MIN);
   await w.helper().pass();
-  assert.deepEqual(w.ledger().scan().jobs, [], "past covered, daily up to yesterday covered: nothing to make");
+  // v4 heartbeat order: the past job is written from local facts before the heartbeat (the last answer had it uncovered);
+  // the answer's acked ids end it at once, unrun and unsent. Daily up to yesterday is covered: no daily.
+  assert.deepEqual(w.ledger().scan().jobs.map((j) => [j.id, j.kind, j.state, j.attempts]), [[PAST, "past", "acked", 0]], "past covered, daily up to yesterday covered: nothing to run");
+  assert.equal(w.runner.calls.length, runs, "nothing ran again");
+  assert.equal(w.outbox.put_.length, puts, "nothing was sent again");
   rmSync(w.paths.jobsDir, { recursive: true, force: true });
   w.server.projects = [];
   w.server.acked = [];
@@ -193,6 +199,7 @@ test("F3: a run cut off by a crash goes back to due and runs again; a written re
 
 test("F18: a full disk while writing the report shows Problem disk_full and leaves the job to run again", async () => {
   const w = world();
+  w.server.interval = 300; // the local stack's cadence (LLD 4e): passes 5 minutes apart, so the next one at +16 min works
   covered(w, "2026-12-02");
   w.outbox.failPut = Object.assign(new Error("no space"), { code: "ENOSPC" });
   assert.equal(await w.helper().pass({ sessionStart: true }), "done");
@@ -206,6 +213,7 @@ test("F18: a full disk while writing the report shows Problem disk_full and leav
 
 test("F19: a job written by another Owl version is run again by the new one", async () => {
   const w = world();
+  w.server.interval = 300; // the local stack's cadence (LLD 4e): passes 5 minutes apart, so the next one at +16 min works
   covered(w, "2026-12-02");
   w.server.next = { kind: "offline" };
   await w.helper().pass({ sessionStart: true });

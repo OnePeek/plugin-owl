@@ -5,10 +5,11 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { openCtx } from "../../../src/cli/ctx.js";
+import { emailSetDir } from "../../../src/ask/email.js";
 import { CtxLocal, noGitEmailDir, openHelper, projectRefs, projectRefsDir, type HelperWiring } from "../../../src/helper/ctx.js";
 import { Ledger } from "../../../src/jobs/ledger.js";
 import { KeyStoreUnavailable, type Exec } from "../../../src/keystore/os.js";
-import { renameChoice, setChoice } from "../../../src/project/choices.js";
+import { markChoiceSent, renameChoice, setChoice } from "../../../src/project/choices.js";
 import type { RecordV4 } from "../../../src/record/schema.js";
 import { boxOf, includeShop, SHOP } from "../../helpers/draft.js";
 import { makeEnv, WEB, type Env } from "../../helpers/env.js";
@@ -63,11 +64,12 @@ const pastState = (env: Env): string | undefined => new Ledger(env.ctx.paths.job
 test("F1: offline at the heartbeat runs nothing; offline at the send keeps the report queued; back online it goes once", async () => {
   const env = await makeEnv();
   includeShop(env.ctx);
+  env.server.insightInterval = 300; // the local stack's cadence: passes 5 minutes apart
   env.server.heartbeatFail = { status: 503 };
   const runner = new FakeRunner();
   assert.equal(await openHelper(env.ctx, wiring(runner.fn)).pass({ sessionStart: true }), "done");
   assert.equal(runner.calls.length, 0, "without coverage nothing runs");
-  assert.equal(pastState(env), undefined);
+  assert.equal(pastState(env), "due", "v4 heartbeat order: the past job is written before the heartbeat, and waits");
   env.server.heartbeatFail = undefined;
   const cut: FakeRunner["fn"] = async (...a) => ((env.server.failNext = { status: 0, network: true }), runner.fn(...a)); // the network goes after the run
   env.clock.now += 16 * 60_000;
@@ -97,6 +99,7 @@ test("F13: a locked key store opens nothing, so nothing is signed or sent and no
   assert.equal(pastSent(env), 1, "unlocked, the past report goes");
 });
 
+const UNKNOWN = JSON.stringify({ type: "result", is_error: false, structured_output: { items: [], skills: [], author_unknown: true } });
 const runWith = (runner: FakeRunner, g = git): HelperWiring => ({ git: g, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
 
 test("helper ctx (12-04): notes/project-refs/<choice key> holds only the job ref; it goes when the project is no longer included", async () => {
@@ -119,31 +122,39 @@ test("helper ctx (12-04): notes/project-refs/<choice key> holds only the job ref
   assert.equal(existsSync(file), false, "no longer included: the note goes");
 });
 
-test("helper ctx (LLD 4d): a repo with no git email gets notes/no-git-email/<choice key> {since, label}; it goes once an email is set", async () => {
+test("helper ctx (LLD 4e): a past run that cannot tell the person's commits leaves notes/no-git-email/<choice key> {since, label}; a picked email runs attempt 2 and the note goes", async () => {
   const env = await makeEnv();
-  includeShop(env.ctx);
-  assert.ok(renameChoice(boxOf(env.ctx), SHOP.key, "Shop", Date.parse("2026-11-20T09:00:00Z")));
-  let email: string | undefined;
-  const g = async (args: readonly string[]): Promise<string | undefined> => (args.includes("config") ? email : args.includes("rev-parse") ? "true\n" : args.includes("log") ? "2026-11-18T10:00:00+00:00\x1fAdd search page\n 3 files changed\n" : undefined);
-  const shown = join(env.ctx.paths.root, "notes", "no-git-email-shown");
-  mkdirSync(shown, { recursive: true });
-  writeFileSync(join(shown, SHOP.key), "{}"); // the hook's own once-a-day marker (S2) is not this writer's
+  env.server.insightInterval = 300; // the local stack's cadence: passes 5 minutes apart
+  const shop = { ...SHOP, key: "d".repeat(64) }; // a real choice key's form: the attempt note and the email flag need it
+  markChoiceSent(boxOf(env.ctx), setChoice(boxOf(env.ctx), shop, true, env.clock.now));
+  assert.ok(renameChoice(boxOf(env.ctx), shop.key, "Shop", Date.parse("2026-11-20T09:00:00Z")));
+  const notNow = join(env.ctx.paths.root, "notes", "email-not-now");
+  mkdirSync(notNow, { recursive: true });
+  writeFileSync(join(notNow, "other"), "{}"); // the hook's own Not-now note is not this writer's
   const runner = new FakeRunner();
-  await openHelper(env.ctx, runWith(runner, g)).pass({ sessionStart: true });
-  const note = join(noGitEmailDir(env.ctx.paths.root), SHOP.key);
+  runner.ends.push({ kind: "answer", stdout: UNKNOWN });
+  await openHelper(env.ctx, runWith(runner)).pass({ sessionStart: true });
+  assert.equal(runner.calls.length, 1, "one past run, answered author_unknown");
+  assert.equal(pastSent(env), 0, "nothing is sent: the wait stays on the device");
+  const note = join(noGitEmailDir(env.ctx.paths.root), shop.key);
   const first = JSON.parse(readFileSync(note, "utf8")) as { since: string; label: string };
   assert.equal(first.label, "Shop");
-  assert.equal(runner.calls.length, 0, "no claude run");
-  const status = JSON.parse(readFileSync(join(env.ctx.paths.helperDir, "status.json"), "utf8")) as { projects: { past_waiting?: string }[] };
-  assert.equal(status.projects[0]!.past_waiting, "no_git_email");
+  assert.ok(!readFileSync(note, "utf8").includes(SHOP.path), "no path in the note");
+  const status = JSON.parse(readFileSync(join(env.ctx.paths.helperDir, "status.json"), "utf8")) as { projects: { past_waiting?: string; email_wanted?: boolean }[] };
+  assert.deepEqual([status.projects[0]!.past_waiting, status.projects[0]!.email_wanted], ["no_git_email", true]);
   env.clock.now += 16 * 60_000;
-  await openHelper(env.ctx, runWith(runner, g)).pass();
+  await openHelper(env.ctx, runWith(runner)).pass();
+  assert.equal(runner.calls.length, 1, "waiting: no rerun");
   assert.equal((JSON.parse(readFileSync(note, "utf8")) as { since: string }).since, first.since, "since is kept");
-  email = "me@example.test\n";
-  runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) }, { kind: "answer", stdout: answer([]) });
+  // the hook's PostToolUse after an address was picked: a flag only, never the address
+  mkdirSync(emailSetDir(env.ctx.paths.root), { recursive: true });
+  writeFileSync(join(emailSetDir(env.ctx.paths.root), shop.key), "{}");
+  runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) });
   env.clock.now += 16 * 60_000;
-  await openHelper(env.ctx, runWith(runner, g)).pass();
-  assert.ok(runner.calls.length >= 1, "the waiting jobs run");
+  await openHelper(env.ctx, runWith(runner)).pass();
+  assert.equal(runner.calls.length, 2, "attempt 2 runs");
+  assert.equal(pastSent(env), 1, "and is sent");
   assert.equal(existsSync(note), false, "the note goes");
-  assert.equal(existsSync(join(shown, SHOP.key)), true, "the hook's marker is left alone");
+  assert.equal(existsSync(join(emailSetDir(env.ctx.paths.root), shop.key)), false, "the flag is used up");
+  assert.equal(existsSync(join(notNow, "other")), true, "the hook's Not-now note is left alone");
 });

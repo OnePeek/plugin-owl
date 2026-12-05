@@ -61,41 +61,51 @@ function startConnect(home: Paths, adapter: Adapter, cliJs: string): boolean {
   return true;
 }
 
-/** AIP-C3: starts `connect` once per install at a prompt; creating the marker is atomic, so of many sessions exactly one starts it. */
-function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean): boolean {
-  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile) || existsSync(home.askedFile)) return false;
-  mkdirSync(home.root, { recursive: true, mode: 0o700 });
-  try {
-    writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 });
-  } catch {
-    return false; // another session was first, or the folder cannot be written
-  }
-  if (startConnect(home, adapter, cliJs)) return true;
-  rmSync(home.askedFile, { force: true });
-  return false;
-}
-
 /**
- * LLD 4e "Nudges" (J23): an interactive session starts and Owl is not connected: connect starts at most once per server
- * day (an exclusive create of `connect-nudge.<day>`; older days go), and the "isn't connected" line goes with it.
+ * The day's one connect start (LLD 4e J23): an exclusive create of `connect-nudge.<server day>` (older days go). The prompt's
+ * once-per-install start and the session start's daily nudge both take it, so of many sessions exactly one opens a page a day.
  */
-function connectToday(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean, now: number): boolean {
-  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile)) return false;
+function takeDay(home: Paths, now: number): boolean {
   const day = serverDay(home.root, now);
-  const mark = join(home.root, `connect-nudge.${day}`);
   try {
     mkdirSync(home.root, { recursive: true, mode: 0o700 });
-    writeFileSync(mark, "", { flag: "wx", mode: 0o600 });
+    writeFileSync(join(home.root, `connect-nudge.${day}`), "", { flag: "wx", mode: 0o600 });
   } catch {
-    return false; // started today already, or the folder cannot be written
+    return false; // taken today already, or the folder cannot be written
   }
   try {
     for (const n of readdirSync(home.root)) if (n.startsWith("connect-nudge.") && n !== `connect-nudge.${day}`) rmSync(join(home.root, n), { force: true });
+  } catch {
+    // an old mark stays; the day's own mark already holds
+  }
+  return true;
+}
+
+/** AIP-C3: starts `connect` once per install at a prompt; the `asked` marker and the day's mark keep it to one page. */
+function connectOnce(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean, now: number): boolean {
+  if (!adapter.autoConnect || !canOpen || existsSync(home.vaultFile) || existsSync(home.askedFile) || !takeDay(home, now)) return false;
+  try {
+    writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    // asked meanwhile by a hand-run connect; the day's mark already holds the start
+  }
+  return startConnect(home, adapter, cliJs);
+}
+
+/**
+ * LLD 4e "Nudges" (J23): an interactive session starts and Owl is not connected: the "isn't connected" line shows at most
+ * once per server day, whether or not a browser can open (decision 1055); only the connect start with it needs a display.
+ */
+function connectToday(home: Paths, adapter: Adapter, cliJs: string, canOpen: boolean, now: number): boolean {
+  if (!adapter.autoConnect || existsSync(home.vaultFile) || existsSync(home.disconnectedFile) || !takeDay(home, now)) return false; // after a disconnect: nothing until a reinstall or the command
+  if (!canOpen) return true; // the line only: no browser can open here
+  try {
     writeFileSync(home.askedFile, "", { flag: "wx", mode: 0o600 }); // the prompt's once-per-install start does not open it again
   } catch {
     // asked already: only the once-per-install marker was there
   }
-  return startConnect(home, adapter, cliJs);
+  startConnect(home, adapter, cliJs);
+  return true;
 }
 
 /**
@@ -201,7 +211,7 @@ export function handle(raw: string, home: Paths = defaultPaths(), helperJs = fil
   const nudge = name === "start" && canAsk && !internalRun() && ev["permission_mode"] !== "plan";
   const cliJs = join(dirname(helperJs), "cli.js");
   const nudged = nudge && connectToday(home, adapter, cliJs, canOpen, now);
-  const opened = !nudged && name === "prompt" && connectOnce(home, adapter, cliJs, canOpen);
+  const opened = !nudged && name === "prompt" && connectOnce(home, adapter, cliJs, canOpen, now);
   // the helper sends what waits, and wipes what 0.1.0 left here, also when the person never signed in
   if ((CLOSING.has(name) && (existsSync(home.vaultFile) || hasOldFiles(home))) || (!CLOSING.has(name) && helperDue(home, true, adapter.id === DEFAULT_TOOL))) detach(helperJs, adapter, DRAIN_ENV, name === "start" ? ["--session-start"] : []);
   const out = adapter.id === DEFAULT_TOOL ? onAsk(ev, home, canAsk) : undefined;

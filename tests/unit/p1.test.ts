@@ -131,7 +131,9 @@ test("test_no_file_before_sign_in: no event writes a file; only starting Connect
   assert.deepEqual(readdirSync(home), []);
   const p = pathsFor(join(tmp(), "worklog"));
   for (const e of EVENTS) handle(event(e), p, "/nowhere/drain.js", adapterFor("claude_code"), true);
-  assert.deepEqual(existsSync(p.root) ? readdirSync(p.root) : [], ["asked", "typed"]); // starting Connect also leaves its own one-use connect ticket (D2)
+  const left = existsSync(p.root) ? readdirSync(p.root) : [];
+  // starting Connect also leaves its own one-use connect ticket (D2) and the day's one-start mark (LLD 4e J23)
+  assert.deepEqual(left.map((n) => n.replace(/^connect-nudge\.\d{4}-\d{2}-\d{2}$/, "connect-nudge.<day>")), ["asked", "connect-nudge.<day>", "typed"]);
 });
 
 for (const other of [true, false]) {

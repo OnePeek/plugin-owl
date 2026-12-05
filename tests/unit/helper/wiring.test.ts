@@ -103,6 +103,7 @@ test("answered review: when every flagged item has an answer the helper writes t
   await w.helper().pass();
   assert.equal(w.outbox.put_.length, 0, "one answer of two: still waiting");
   w.waiting.put({ ...w.waiting.get(id)!, answers: { "0": true, "1": false } });
+  w.clock.t += 31 * 60_000; // LLD 4e cadence: the send goes at the next paced pass (1800 s when the answer has no interval)
   await w.helper().pass();
   assert.deepEqual(w.outbox.put_.map((p) => p.report), [{ outcome: "insights", items: [{ topic: "highlight", text: "Shipped the search page.", ask_user: false }, { topic: "skill", text: "Led the data model change.", ask_user: true }], skills: ["TypeScript"] }]);
   assert.equal(w.waiting.get(id), undefined, "the wait ends");

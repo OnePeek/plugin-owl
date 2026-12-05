@@ -28,9 +28,14 @@ test("Owl's own git argv: only 'remote get-url origin' and 'rev-parse --git-comm
   // the git port is called in one place, with originArgs only
   const calls = src.flatMap((x) => [...x.text.matchAll(/[^A-Za-z_.]git\(([^)]*\)?)/g)].map((m) => `${x.f} ${m[1]}`));
   assert.deepEqual(calls, ["git/log.ts originArgs(project)"]);
-  // no other module builds a git argument list: no history, config or rev-parse word outside the run guard and the run argv
   const RUN = new Set(["run/guard.ts", "run/launch.ts"]);
-  for (const x of src.filter((y) => !RUN.has(y.f) && y.f !== "project/key.ts" && y.f !== "git/log.ts")) {
+  // no other module that can start a process (node:child_process) or reach the git port builds a git argument list: no
+  // history, config or rev-parse word in it outside the run guard and the run argv. (Plain word lists elsewhere, such as the
+  // text cleaner's common folder names or a tool's "config" folder, start nothing.)
+  const SPAWNS = /from "node:child_process"|from "(?:\.\.?\/)+git\/log\.js"/;
+  const spawners = src.filter((y) => SPAWNS.test(y.text)).map((y) => y.f);
+  assert.ok(spawners.length >= 5 && spawners.includes("project/key.ts") && spawners.includes("git/log.ts"), spawners.join());
+  for (const x of src.filter((y) => SPAWNS.test(y.text) && !RUN.has(y.f) && y.f !== "project/key.ts" && y.f !== "git/log.ts")) {
     assert.doesNotMatch(x.text, /["'`](log|show|blame|config|rev-parse|for-each-ref|shortlog|cat-file|ls-files)["'`]\s*,/, x.f);
     assert.doesNotMatch(x.text, /["'`]--git-dir|["'`]user\.email["'`]/, x.f);
   }
