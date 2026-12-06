@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { readOriginNames } from "../../../src/clean/learned.js";
 import { openCtx } from "../../../src/cli/ctx.js";
 import { emailSetDir } from "../../../src/ask/email.js";
 import { CtxLocal, noGitEmailDir, openHelper, projectRefs, projectRefsDir, type HelperWiring } from "../../../src/helper/ctx.js";
@@ -136,6 +138,28 @@ test("helper ctx (12-04): notes/project-refs/<choice key> holds only the job ref
   env.clock.now += 16 * 60_000;
   await openHelper(env.ctx, runWith(runner)).pass();
   assert.equal(existsSync(file), false, "no longer included: the note goes");
+});
+
+test("helper ctx (LLD 4e private names): the helper seals the origin's owner and repository per project with the one origin call it already makes; no plain file holds them", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const calls: string[][] = [];
+  const g = async (args: readonly string[]): Promise<string | undefined> => {
+    if (args.includes("remote")) {
+      calls.push([...args]);
+      return "git@github.com:brightcart/ledgerwise.git\n";
+    }
+    return git(args);
+  };
+  const runner = new FakeRunner();
+  runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) });
+  await openHelper(env.ctx, runWith(runner, g)).pass({ sessionStart: true });
+  assert.deepEqual(readOriginNames(boxOf(env.ctx), SHOP.key), ["brightcart", "ledgerwise"]);
+  assert.ok(calls.length > 0);
+  for (const c of calls) assert.deepEqual(c, ["-C", SHOP.path, "remote", "get-url", "origin"], "Owl's own origin argv, nothing else");
+  // grep ends with 1 when it finds nothing
+  const plain = spawnSync("grep", ["-rl", "-e", "brightcart", "-e", "ledgerwise", env.ctx.paths.root], { encoding: "utf8" });
+  assert.equal(plain.status, 1, `sealed: the names are in no readable file (${plain.stdout})`);
 });
 
 test("helper ctx (LLD 4e): a past run that cannot tell the person's commits leaves notes/no-git-email/<choice key> {since, label}; a picked email runs attempt 2 and the note goes", async () => {

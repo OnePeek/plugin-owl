@@ -13,6 +13,8 @@ import { isProjectKey } from "../keystore/vault.js";
 import { allChoices, labelsAnswered, pendingLabels, shownLabel, stopsFolder, type Choice } from "../project/choices.js";
 import { isOff } from "../state/off.js";
 import { Box, loadState, readJson, readState, writeJsonPrivate } from "../state/store.js";
+import { saveOriginNames } from "../clean/learned.js";
+import { originNames } from "./origin-names.js";
 import { refProjects } from "./coverage.js";
 import { ServerClock } from "./heartbeat.js";
 import { Helper, type HelperDeps, type RunSetup } from "./main.js";
@@ -168,7 +170,7 @@ export class CtxLocal implements Local {
    * no path), so owl_status can match a job to the current project without the key store. Only projects this pass keyed are
    * written; a note goes once its project is no longer included (a folder only paused keeps its note).
    */
-  projectRefNotes(refs: { root: string; ref: string }[]): void {
+  projectRefNotes(refs: { root: string; ref: string; origin?: string }[]): void {
     const box = this.box();
     if (!box) return;
     const dir = projectRefsDir(this.ctx.paths.root);
@@ -177,6 +179,8 @@ export class CtxLocal implements Local {
       const r = refs.find((x) => x.root === c.path);
       const file = join(dir, c.key);
       if (r && readJson<{ project_ref?: unknown }>(file, {}).project_ref !== r.ref) writeJsonPrivate(file, { project_ref: r.ref });
+      // the owner and repository of the origin, sealed, for the save tool's name screen (it runs no git itself)
+      if (r) saveOriginNames(box, c.key, originNames(r.origin));
     }
     const keep = new Set(included.map((c) => c.key));
     let names: string[] = [];
