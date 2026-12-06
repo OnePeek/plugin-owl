@@ -1,0 +1,80 @@
+# Checks on every pull request (branching-and-delivery standard §4).
+# Fast checks into dev; into release the shared workflows also run their slower extras.
+# Pushes to dev and release run only the pin check (foundation-playbook §8a P2).
+name: checks
+
+on:
+  pull_request:
+    branches: [dev, release]
+    # A draft runs nothing (founder 2026-11-29, as DEV-SPEED-1 in backend-service): every job skips on a draft;
+    # ready_for_review runs them all once when it leaves draft.
+    types: [opened, reopened, synchronize, ready_for_review] # never edited: ship_change_set.py re-runs checks when a dependency merges (§8a P1, L27)
+  push:
+    branches: [dev, release]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    # The tiny checks as steps of one job (delivery-pipelines.md §9.1 "Tiny jobs merged", rulings R-S2i-1, R-S2i-2 and
+    # R-S2i-6): pins (OnePeek/.github pins are one v* tag, §8a P2; the docs-version.txt rule is gone, PIPE-SIMPLE v2
+    # DOC-1) and the gitleaks secrets scan on pull requests (tree-only, it skips itself on a dev ->
+    # release promotion pull request, §8.1; the `secrets` job below covers that). Each check runs even when the other
+    # failed; the job fails when any did. Check name `fast / fast`.
+    if: ${{ !github.event.pull_request.draft }}  # no CI on a draft
+    uses: OnePeek/.github/.github/workflows/fast-checks.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    with:
+      runner: public-hosted # this repo is public: GitHub-hosted, our runners never take its jobs (F694)
+      pins: true
+      secrets: ${{ github.event_name == 'pull_request' }}
+  secrets:
+    # R-S2iC-1 / F305: gitleaks on every pull request into release, a dev -> release promotion included, where fast's
+    # secrets step skips itself (§8.1). Removed only in the change set that adds certification and release-gate here.
+    if: github.event_name == 'pull_request' && github.base_ref == 'release' && !github.event.pull_request.draft
+    uses: OnePeek/.github/.github/workflows/secret-scan.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    with:
+      runner: public-hosted
+  node:
+    # Build, typecheck, lint and tests: the privacy and injection suites, the hook latency test and
+    # the version rule (LLD §15).
+    # Pull requests only (a push runs only the pin check, header) and no CI on a draft.
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    name: node
+    runs-on: ubuntu-latest # this repo is public: GitHub-hosted (F694)
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: { persist-credentials: false, fetch-depth: 0 } # the version check compares with the release tag or the target branch
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: the version rises when a shipped file changed
+        env: { TARGET: "origin/${{ github.base_ref }}" }
+        run: node scripts/check-version.mjs --target "$TARGET"
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+  ready:
+    # `ci / ready`, the one summary row the merge tool reads (PIPE-SIMPLE v2 D6): every other job of this workflow
+    # passed, or was skipped by its own `if:` and is listed under skippable. A job skipped because one it needs failed
+    # fails here too. Table: job | result | how to reproduce locally (OnePeek/.github scripts/ready.py).
+    name: ci
+    if: ${{ always() }}
+    needs: [fast, secrets, node]
+    permissions:
+      contents: read
+    uses: OnePeek/.github/.github/workflows/ready.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    with:
+      skip_draft: true # no run on a draft (the row reads skipped); ready_for_review runs it
+      needs: ${{ toJSON(needs) }}
+      runner: public-hosted # public repo: GitHub-hosted (an unset runner means our runners, which never take it)
+      skippable: secrets node
+      reproduce: |
+        node: npm ci && npm run check
+        fast: vanguard local-ci <worktree> --jobs fast
+        secrets: gitleaks git (lefthook pre-commit runs it)

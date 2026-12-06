@@ -1,0 +1,112 @@
+// /onepeek-owl:disconnect and a second connect while something older is still running: the older work saves nothing, so the
+// device never ends on the wrong account or with data no key can open. Fake servers and loopback only: no browser is opened.
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { connect, uninstall, type ConnectResult } from "../../src/cli/commands.js";
+import { openCtx, type Ctx } from "../../src/cli/ctx.js";
+import { pathsFor, type Paths } from "../../src/paths.js";
+import { connectViaLoopback, fakeBrowser, freePort, makeEnv, NO_OS_STORE, WEB } from "../helpers/env.js";
+import { FakeServer } from "../helpers/fake.js";
+
+const quiet = { line: (): void => undefined };
+type Store = Pick<Parameters<typeof openCtx>[0] & object, "platform" | "exec">;
+
+interface Attempt {
+  ctx: Ctx;
+  server: FakeServer;
+  seen: { urls: string[]; locations: string[] };
+  /** The person presses Connect on this attempt's page; resolves when the attempt has ended. */
+  finish(): Promise<ConnectResult>;
+}
+
+/** One connect run under its own account, stopped while its page is open. */
+async function attempt(paths: Paths, who: string, store: Store, reset = false): Promise<Attempt> {
+  const server = new FakeServer();
+  server.accountEmail = `${who}@example.test`;
+  server.installId = `${who}${"0".repeat(7)}-bbbb-4ccc-8ddd-eeeeeeeeeeee`;
+  const ctx = await openCtx({ paths, fetchImpl: server.fetch, info: { env: "prod", apiBase: server.base, webBase: WEB, pluginVersion: "0.2.0" }, ...store });
+  const port = await freePort();
+  const b = fakeBrowser(port, (st) => `code=CODE&state=${st}`);
+  let url = "";
+  let open = (): void => undefined;
+  const pageOpen = new Promise<void>((r) => (open = r));
+  const run = connect(ctx, quiet, { reset, port, timeoutMs: 8000, openUrl: (u) => {
+    url = u;
+    open();
+  } });
+  await Promise.race([pageOpen, run]);
+  return { ctx, server, seen: b.seen, finish: async () => {
+    b.open(url);
+    const r = await run;
+    for (let i = 0; i < 40 && b.seen.locations.length === 0; i++) await new Promise((x) => setTimeout(x, 25));
+    return r;
+  } };
+}
+
+/** What a new command on this device reads: the account, the install and its key. */
+async function device(paths: Paths, store: Store): Promise<unknown> {
+  const v = (await openCtx({ paths, ...store })).vault();
+  return { email: v.account_email, install: v.install?.install_id, pem: v.install?.private_pem, refresh: v.refresh_token };
+}
+
+function assertDropped(a: Attempt, r: ConnectResult): void {
+  assert.equal(r.ok, false);
+  assert.ok(a.server.seen.some((s) => s.path === "/api/v1/oauth/revoke" && new URLSearchParams(s.body).get("token") === "RT-1"), "its sign-in is revoked");
+  assert.match(a.seen.locations[0] ?? "", /result=failed/);
+}
+
+const newPaths = (): Paths => pathsFor(join(mkdtempSync(join(tmpdir(), "owl-race-")), "worklog"));
+
+test("A starts, disconnect, B connects, A finishes: B's account, key and install stay", async () => {
+  const paths = newPaths();
+  const st: Store = NO_OS_STORE;
+  const a = await attempt(paths, "a", st);
+  await uninstall(a.ctx, quiet);
+  const b = await attempt(paths, "b", st);
+  assert.equal((await b.finish()).ok, true);
+  const before = await device(paths, st);
+  assertDropped(a, await a.finish());
+  assert.deepEqual(await device(paths, st), before);
+  assert.match(JSON.stringify(before), /b@example\.test/);
+});
+
+test("A starts, disconnect, B starts, A finishes first: A is not saved and B still connects", async () => {
+  const paths = newPaths();
+  const st: Store = NO_OS_STORE;
+  const a = await attempt(paths, "a", st);
+  await uninstall(a.ctx, quiet);
+  const b = await attempt(paths, "b", st);
+  assertDropped(a, await a.finish());
+  assert.equal(existsSync(paths.vaultFile), false);
+  assert.equal((await b.finish()).ok, true);
+  assert.match(JSON.stringify(await device(paths, st)), /b@example\.test/);
+});
+
+for (const first of ["a", "b"] as const) {
+  test(`two attempts in parallel (the second with --reset), ${first} finishes first: only the newer one (B) is saved`, async () => {
+    const paths = newPaths();
+    const a = await attempt(paths, "a", NO_OS_STORE);
+    const b = await attempt(paths, "b", NO_OS_STORE, true);
+    if (first === "a") assertDropped(a, await a.finish());
+    const rb = await b.finish();
+    assert.equal(rb.ok, true);
+    const before = await device(paths, NO_OS_STORE);
+    if (first === "b") assertDropped(a, await a.finish());
+    assert.deepEqual(await device(paths, NO_OS_STORE), before);
+    assert.match(JSON.stringify(before), /b@example\.test/);
+  });
+}
+
+test("A finishes after a disconnect with no B: nothing is saved, and connect works afterwards", async () => {
+  const paths = newPaths();
+  const a = await attempt(paths, "a", NO_OS_STORE);
+  await uninstall(a.ctx, quiet);
+  assertDropped(a, await a.finish());
+  assert.equal(existsSync(paths.vaultFile), false);
+  const b = await attempt(paths, "b", NO_OS_STORE);
+  assert.equal((await b.finish()).ok, true);
+});
+

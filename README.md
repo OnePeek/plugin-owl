@@ -1,7 +1,15 @@
 # plugin-owl
 
-The Claude Code plug-in that captures work for OnePeek (tier 4). Session-end hooks send closed-vocabulary tags only, redacted on the device, signed and chained, through the MCP `log_work` tool. It is open source so anyone can audit what it sends.
+OnePeek Owl (`onepeek-owl`), the OnePeek plugin for Claude Code. It connects your device to your OnePeek account. It reads no chat and no commits, and it does no scoring. Version 0.2.0 collects nothing: the older log reading and summaries are gone, and on its first run it deletes the unsent data that 0.1.0 left on your computer. It is open source so anyone can audit what it sends.
 
-- **Built from:** The plug-in section of `onepeek-docs/trd/services/clients.md`, the work-log plug-in spec, and `contracts/mcp/` (`log_work`).
+- **Install (Claude Code):** paste `/plugin install onepeek-owl --marketplace OnePeek/plugin-owl`, confirm, and send any message (not published yet: that is a release step). Owl opens your browser once, where you sign in. Type `/onepeek-owl:connect` to retry, `/onepeek-owl:reset` for a fresh connection. You need Node.js 22 or newer.
+- **Remove:** type `/onepeek-owl:disconnect` first (it signs out and deletes Owl's local data and keys), then `/plugin uninstall onepeek-owl@onepeek`.
+- **From a checkout:** `npm ci && node scripts/assemble.mjs --env <local|preprod|prod> --out <new folder>`, then `claude --plugin-dir <that folder>`. `--env local` talks to `http://localhost:20080` (or `ONEPEEK_LOCAL_API_BASE`). Each release branch (`plugin-local`, `plugin-preprod`, `plugin-prod`) holds exactly such a folder.
+- **Controls (exactly these):** `/onepeek-owl:connect`, `/onepeek-owl:reset`, `/onepeek-owl:status`, `/onepeek-owl:projects`, `/onepeek-owl:pause`, `/onepeek-owl:resume`, `/onepeek-owl:off` (the last three take one optional word, `here`, for this project only), `/onepeek-owl:disconnect`. Only the person starts connect, reset, projects and disconnect, by typing them. Nothing accepts text or numbers from you. Ask Claude "is OnePeek connected?": it calls Owl's read-only `owl_status` tool. `DO_NOT_TRACK=1`, `ONEPEEK_WORKLOG=off` or the file `~/.onepeek/worklog/off` turn everything off.
+- **Built from:** `onepeek-docs` LLD `architecture/lld/clients/worklog-plugin.md` (rules AIP-A to AIP-I) and the wire contract `contracts/openapi/ai-plugin.yaml`.
 - **Visibility:** Public, Apache-2.0 (open source for audit; the OnePeek name and logo are trademarks, see NOTICE)
-- **Rules:** see `AGENTS.md` and the OnePeek engineering standards (https://github.com/OnePeek/onepeek-docs/blob/main/standards/engineering-standards.md).
+- **Rules:** see `AGENTS.md`, `docs/guidelines.md` and the OnePeek engineering standards (https://github.com/OnePeek/onepeek-docs/blob/main/standards/engineering-standards.md).
+
+## Checks
+
+`npm ci && npm run check` runs typecheck, lint (network only in `src/send/`, no-evasion, no scoring words), and the tests including the privacy and injection suites and the hook latency test. `npm run check:version` fails when a shipped file changed and the version did not rise.
