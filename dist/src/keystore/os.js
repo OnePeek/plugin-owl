@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import { KEYSTORE_ENV, pickEnv } from "../state/env.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { DEFAULT_TOOL } from "../adapters/types.js";
+import { identity } from "../config.js";
 export class KeyStoreUnavailable extends Error {
     store;
     constructor(store) {
@@ -28,7 +29,8 @@ export const realExec = (cmd, args, stdin) => new Promise((resolve) => {
     if (stdin !== undefined)
         p.stdin?.end(stdin);
 });
-const SERVICE = "onepeek-worklog";
+/** `onepeek-worklog` in prod; per env elsewhere, so a local or preprod build never opens prod's key (T254). */
+const SERVICE = identity().keyService;
 /** The key entry of the default tool's install. Every other install has its own entry (`master-key-<tool>`, AIP-J1). */
 export const ACCOUNT = "master-key";
 /** The key entry of one tool's install: the helper and the save tool open the same one. */

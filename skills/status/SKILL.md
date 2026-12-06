@@ -3,7 +3,7 @@ description: Show OnePeek Owl's status on this computer: connected or not, this 
 disable-model-invocation: true
 ---
 
-# /onepeek-owl:status
+# /onepeek-owl-local:status
 
 Run exactly this command with the Bash tool and nothing else:
 

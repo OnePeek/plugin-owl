@@ -1,9 +1,9 @@
 ---
-description: Disconnect this computer from OnePeek and delete Owl's local data and keys. Type it before /plugin uninstall onepeek-owl@onepeek.
+description: Disconnect this computer from OnePeek and delete Owl's local data and keys. Type it before /plugin uninstall onepeek-owl-local@onepeek-local.
 disable-model-invocation: true
 ---
 
-# /onepeek-owl:disconnect
+# /onepeek-owl-local:disconnect
 
 Run exactly this command with the Bash tool and nothing else:
 

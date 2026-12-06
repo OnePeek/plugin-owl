@@ -14,7 +14,8 @@ const DIR = "waiting";
 /** The report once the review is over: `yes` holds the indexes in `flagged` the person said Yes to. */
 export function afterReview(w, yes = new Set()) {
     const items = [...w.kept, ...w.flagged.filter((_, i) => yes.has(i))];
-    return items.length > 0 ? { outcome: "insights", items, skills: w.skills } : { outcome: "empty" };
+    const held = w.held ? { held: w.held } : {};
+    return items.length > 0 ? { outcome: "insights", items, skills: w.skills, ...held } : { outcome: "empty", ...held };
 }
 /** Splits a run's items: nothing flagged is a report now; anything flagged waits for review. */
 export function splitForReview(items) {

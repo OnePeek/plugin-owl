@@ -9,8 +9,10 @@ import { OPEN } from "../jobs/states.js";
 import { makePast } from "./past.js";
 export async function refProjects(local, git, key) {
     const out = [];
-    for (const p of local.projects())
-        out.push({ ref: projectRef(key, await originUrl(git, p.root), p.root), root: p.root, included_on: p.included_on });
+    for (const p of local.projects()) {
+        const origin = await originUrl(git, p.root);
+        out.push({ ref: projectRef(key, origin, p.root), root: p.root, included_on: p.included_on, ...(origin === undefined ? {} : { origin }) });
+    }
     return out;
 }
 const NONE = (ref) => ({ project_ref: ref, past: "none", last_daily_date: null, last_hourly_at: null, jobs_today: { daily: 0, past: 0 } });

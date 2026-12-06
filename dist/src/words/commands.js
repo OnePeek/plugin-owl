@@ -2,7 +2,9 @@
 // runs a plug-in skill only as `/<plug-in>:<skill>`, so every text names that form; flags are internal to the CLI and are
 // never shown. Other tools have no skills: there the form is the CLI line `owl <command> --tool=<id>` (LLD §5, uninstall).
 import { DEFAULT_TOOL } from "../adapters/types.js";
-export const PLUGIN_NAME = "onepeek-owl";
+import { identity } from "../config.js";
+/** `onepeek-owl` in prod; `onepeek-owl-preprod` and `onepeek-owl-local` elsewhere (T254). */
+export const PLUGIN_NAME = identity().pluginName;
 /** One skill folder per verb (`skills/<verb>/SKILL.md`), no frontmatter `name`. */
 export const VERBS = ["connect", "reset", "status", "projects", "pause", "resume", "off", "disconnect"];
 /** Only the person starts these (LLD 4d, record 926): the CLI run inside Claude Code needs a typed ticket. */
@@ -20,4 +22,4 @@ export function cmd(verb, o = {}) {
 export const PROJECTS_VERB = "projects";
 export const PROJECTS_CMD = cmd(PROJECTS_VERB);
 /** The plug-in's own removal line (Claude Code's command). */
-export const UNINSTALL_PLUGIN = `/plugin uninstall ${PLUGIN_NAME}@onepeek`;
+export const UNINSTALL_PLUGIN = `/plugin uninstall ${PLUGIN_NAME}@${identity().marketplace}`;

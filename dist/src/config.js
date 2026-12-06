@@ -1,5 +1,24 @@
 import { readFileSync } from "node:fs";
-const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.0" };
+const DEFAULT = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.2" };
+export const IDENTITIES = {
+    prod: { marketplace: "onepeek", pluginName: "onepeek-owl", dataDir: "worklog", keyService: "onepeek-worklog" },
+    preprod: { marketplace: "onepeek-preprod", pluginName: "onepeek-owl-preprod", dataDir: "worklog-preprod", keyService: "onepeek-worklog-preprod" },
+    local: { marketplace: "onepeek-local", pluginName: "onepeek-owl-local", dataDir: "worklog-local", keyService: "onepeek-worklog-local" },
+};
+/** This build's identity (an unknown env is prod's: build.mjs refuses one, so only a hand-edited file gets here). */
+export function identity(env = buildInfo().env) {
+    return IDENTITIES[env] ?? IDENTITIES.prod;
+}
+/** Prod's names in one shipped text file (skill, hook, manifest, README) turned into `env`'s; prod's text is returned as is. */
+export function renameForEnv(text, env) {
+    const id = IDENTITIES[env];
+    return text
+        .replaceAll("onepeek-owl@onepeek", `${id.pluginName}@${id.marketplace}`)
+        .replace(new RegExp("onepeek-owl(?![-\\w])", "g"), id.pluginName)
+        .replace(/\.onepeek\/worklog(?![-\w])/g, `.onepeek/${id.dataDir}`);
+}
+/** True when `text` still names prod's plug-in or data folder (an assembled non-prod build must not). */
+export const namesProd = (text) => new RegExp("onepeek-owl(?![-\\w])|\\.onepeek/worklog(?![-\\w])").test(text);
 export function buildInfo() {
     try {
         const j = JSON.parse(readFileSync(new URL("../build-info.json", import.meta.url), "utf8"));

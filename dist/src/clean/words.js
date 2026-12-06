@@ -84,6 +84,8 @@ function known(w) {
             return true;
     return false;
 }
+/** A lower-case word of the list, alone or with one suffix (proper.ts reads sentence starts with it). */
+export const isListedWord = (w) => known(w);
 function wordPart(w) {
     if (known(w))
         return true;

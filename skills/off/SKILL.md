@@ -4,7 +4,7 @@ argument-hint: "[here]"
 disable-model-invocation: true
 ---
 
-# /onepeek-owl:off
+# /onepeek-owl-local:off
 
 The person typed after the command: `$ARGUMENTS`
 
@@ -21,7 +21,7 @@ The person typed after the command: `$ARGUMENTS`
   node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" off
   ```
 
-- If it is any other word, run nothing and tell the person that only the word `here` can follow /onepeek-owl:off.
+- If it is any other word, run nothing and tell the person that only the word `here` can follow /onepeek-owl-local:off.
 
 Show what the command prints as is.
 

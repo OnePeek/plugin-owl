@@ -11,6 +11,8 @@ import { isProjectKey } from "../keystore/vault.js";
 import { allChoices, labelsAnswered, pendingLabels, shownLabel, stopsFolder } from "../project/choices.js";
 import { isOff } from "../state/off.js";
 import { Box, loadState, readJson, readState, writeJsonPrivate } from "../state/store.js";
+import { saveOriginNames } from "../clean/learned.js";
+import { originNames } from "./origin-names.js";
 import { refProjects } from "./coverage.js";
 import { ServerClock } from "./heartbeat.js";
 import { Helper } from "./main.js";
@@ -176,6 +178,9 @@ export class CtxLocal {
             const file = join(dir, c.key);
             if (r && readJson(file, {}).project_ref !== r.ref)
                 writeJsonPrivate(file, { project_ref: r.ref });
+            // the owner and repository of the origin, sealed, for the save tool's name screen (it runs no git itself)
+            if (r)
+                saveOriginNames(box, c.key, originNames(r.origin));
         }
         const keep = new Set(included.map((c) => c.key));
         let names = [];

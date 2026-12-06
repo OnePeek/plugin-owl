@@ -19,5 +19,7 @@ export const INSIGHTS_SCHEMA = {
         /** True when Claude could not tell which commits are the person's (LLD 4e); never leaves the laptop. */
         author_unknown: { type: "boolean" },
         skills: { type: "array", maxItems: CAPS.skills, items: { type: "string", pattern: SKILL_PATTERN } },
+        /** Private names Claude came across and left out (LLD 4e "Private names"); the filter uses them once, they never leave the laptop. */
+        private_names: { type: "array", maxItems: CAPS.names, items: { type: "string", minLength: 2, maxLength: CAPS.nameChars } },
     },
 };

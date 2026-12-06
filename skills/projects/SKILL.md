@@ -3,7 +3,7 @@ description: Choose which projects OnePeek Owl may log work in, on a page on thi
 disable-model-invocation: true
 ---
 
-# /onepeek-owl:projects
+# /onepeek-owl-local:projects
 
 Run exactly this command with the Bash tool (timeout 360000 ms: it waits up to 5 minutes for the person) and nothing else:
 

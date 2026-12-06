@@ -52,7 +52,7 @@ export const otherNameLine = (label) => `OnePeek Owl: this project is included a
 export const labelKeptLine = (label) => `OnePeek Owl: that name cannot be used, so this project is called ${label}. To change it, type ${PROJECTS_CMD}.`;
 // ---- Owl v4 (LLD 4e "Nudges", "Git email") ----
 /** Session start, not connected: said once per server day, as the browser opens (J23). */
-export const NOT_CONNECTED_NUDGE = "OnePeek Owl isn't connected. If no page opens, or to do it later, run /onepeek-owl:connect.";
+export const NOT_CONNECTED_NUDGE = `OnePeek Owl isn't connected. If no page opens, or to do it later, run ${cmd("connect")}.`;
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 /** What happened since the last session (counts only), or undefined when nothing did (J24). */
 export function sessionLine(s) {

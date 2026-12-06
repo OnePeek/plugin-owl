@@ -18,7 +18,7 @@ import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 import { join } from "node:path";
 import { answeredBatch, BOX_EXPIRY_MS, endBatch, holds, openItems } from "../ask/items.js";
-import { learnNames, readBlocklist } from "../clean/learned.js";
+import { learnNames, readBlocklist, readOriginNames } from "../clean/learned.js";
 import { NO_V3_NAMES } from "../clean/v3.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
 import { removeDir } from "../state/remove.js";
@@ -886,7 +886,7 @@ export async function applyAnswers(ctx) {
         const off = offNames(box); // unknown: a left-out name could slip through, so nothing goes
         const valid = c && off && good();
         try {
-            const names = valid ? { ...(await learnNames(c.path, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off } : undefined;
+            const names = valid ? { ...(await learnNames(c.path, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")), readOriginNames(box, c.key))), off } : undefined;
             const said = names && good() ? answers : answers.map((a) => ({ ...a, yes: false }));
             if (ground.origin === "background")
                 await new ReviewWaitingStore(box, ctx.paths).settle(said, ctx.now()); // daily or past items: the helper writes the report

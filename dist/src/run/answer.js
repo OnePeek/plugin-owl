@@ -1,6 +1,6 @@
 // Reads the background run's `--output-format json` answer and sorts every ending into what the job does next
 // (LLD section 4c): items, a run failure (retried, F5), a known stop (F9: no new run that day) or a flag error (gave_up update_needed).
-import { CAPS, SKILL_PATTERN } from "../insight/form.js";
+import { CAPS, readNames, SKILL_PATTERN } from "../insight/form.js";
 import { TOPICS } from "../insight/types.js";
 const FLAG_ERROR = /unknown option|unrecognized option|invalid option|error: option '/i;
 const SIGNED_OUT = /not logged in|please run \/login|invalid api key|authentication_error|oauth token (has )?expired|login required/i;
@@ -39,7 +39,11 @@ export function readItems(v) {
         items.push({ topic: i.topic, text, ask_user: i.ask_user });
     }
     const skills = Array.isArray(o.skills) ? [...new Set(o.skills.filter((s) => typeof s === "string" && SKILL.test(s)))].slice(0, CAPS.skills) : [];
-    return { items, skills, author_unknown: o.author_unknown === true };
+    // a list Owl cannot read could hide a name: the answer is unparsed and the run is tried again
+    const private_names = readNames(o.private_names);
+    if (!private_names)
+        return undefined;
+    return { items, skills, author_unknown: o.author_unknown === true, private_names };
 }
 export function readAnswer(end) {
     if (end.kind === "timeout")

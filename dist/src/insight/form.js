@@ -2,7 +2,7 @@
 // refuse the whole form. Nothing is cut to fit. A problem is a fixed line and never holds any of the text.
 import { TOPICS } from "./types.js";
 /** AIP-E3 (provisional). */
-export const CAPS = { items: 12, highlights: 5, others: 8, chars: 600, skills: 12, commits: 50, token: 256 };
+export const CAPS = { items: 12, highlights: 5, others: 8, chars: 600, skills: 12, commits: 50, token: 256, names: 30, nameChars: 60 };
 export const SKILL_PATTERN = "^[A-Za-z0-9][A-Za-z0-9 .+#/-]{0,39}$";
 export const COMMIT_PATTERN = "^([0-9a-f]{40}|[0-9a-f]{64})$";
 /** One sent character can arrive as several pieces. */
@@ -33,11 +33,20 @@ function strings(v, max, re) {
         return [];
     return Array.isArray(v) && v.length <= max && v.every((s) => typeof s === "string" && re.test(s)) ? v : null;
 }
+/** The declared private names: at most 30 strings of 2 to 60 characters; undefined is none, null is a wrong list. */
+export function readNames(v) {
+    if (v === undefined)
+        return [];
+    if (!Array.isArray(v) || v.length > CAPS.names)
+        return null;
+    const out = v.map((s) => (typeof s === "string" ? s.normalize("NFC").trim() : ""));
+    return out.every((s) => [...s].length >= 2 && [...s].length <= CAPS.nameChars) ? out : null;
+}
 export function readForm(args) {
     const no = (problem) => ({ ok: false, problem });
-    const o = fields(args, ["token", "items"], ["skills", "commit_ids"]);
+    const o = fields(args, ["token", "items"], ["skills", "commit_ids", "private_names"]);
     if (!o)
-        return no("The form has exactly token, items, skills and commit_ids.");
+        return no("The form has exactly token, items, skills, commit_ids and private_names.");
     const { token } = o;
     if (typeof token !== "string" || token === "" || token.length > CAPS.token)
         return no("token is the one given in Owl's question.");
@@ -55,5 +64,8 @@ export function readForm(args) {
     const commit_ids = strings(o["commit_ids"], CAPS.commits, COMMIT);
     if (!commit_ids || new Set(commit_ids).size !== commit_ids.length)
         return no("commit_ids is a list of at most 50 different full commit ids.");
-    return { ok: true, form: { token, items, skills: [...new Set(skills)], commit_ids } };
+    const private_names = readNames(o["private_names"]);
+    if (!private_names)
+        return no("private_names is a list of at most 30 names of 2 to 60 characters.");
+    return { ok: true, form: { token, items, skills: [...new Set(skills)], commit_ids, private_names } };
 }

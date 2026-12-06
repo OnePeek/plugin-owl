@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_TOOL } from "./adapters/types.js";
+import { identity } from "./config.js";
 export function pathsFor(root, sharedOffFile = join(root, "off")) {
     return {
         root,
@@ -29,6 +30,7 @@ export function pathsFor(root, sharedOffFile = join(root, "off")) {
  * consent. The default tool keeps the root it had before decision 196, so an existing install carries on unchanged.
  */
 export function defaultPaths(tool = DEFAULT_TOOL) {
-    const base = join(homedir(), ".onepeek", "worklog");
+    // `~/.onepeek/worklog` in prod; `worklog-preprod` / `worklog-local` elsewhere: one env never reads another's data (T254)
+    const base = join(homedir(), ".onepeek", identity().dataDir);
     return pathsFor(tool === DEFAULT_TOOL ? base : join(base, "tools", tool), join(base, "off"));
 }

@@ -81,7 +81,7 @@
     ],
     "UserPromptExpansion": [
       {
-        "matcher": "onepeek-owl:(connect|reset|disconnect|projects)",
+        "matcher": "onepeek-owl-local:(connect|reset|disconnect|projects)",
         "hooks": [
           {
             "type": "command",

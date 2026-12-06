@@ -3,11 +3,11 @@
 // ended is read back from the spool states. Idempotent by job id: a crash between put and the ledger move puts nothing twice.
 // The only file of its own is a plain list of job ids put and not yet ended (no content, no path).
 import { join } from "node:path";
-import { learnNames, readBlocklist } from "../clean/learned.js";
+import { learnNames, readBlocklist, readOriginNames } from "../clean/learned.js";
 import { screenV3 } from "../clean/v3.js";
 import { send as engineSend } from "../cli/engine.js";
 import { withLock } from "../cli/lock.js";
-import { offNames, yesOf } from "../project/choices.js";
+import { allChoices, offNames, yesOf } from "../project/choices.js";
 import { jobContent } from "../record/build.js";
 import { REASONS } from "../reasons.js";
 import { Box, readJson, writeJsonPrivate } from "../state/store.js";
@@ -18,7 +18,8 @@ async function defaultNames(ctx, root, box) {
     const off = offNames(box);
     if (!off)
         return undefined; // unknown: a left-out name could slip through
-    return { ...(await learnNames(root, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off };
+    const key = allChoices(box).find((c) => c.path === root)?.key;
+    return { ...(await learnNames(root, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")), key === undefined ? [] : readOriginNames(box, key))), off };
 }
 const asReason = (r) => (REASONS.includes(r ?? "") ? r : "schema_invalid");
 /** How one job's draft ended, from its spool item (undefined: deleted, the project is out or the consent is gone). */
@@ -68,14 +69,15 @@ export class SpoolOutbox {
         if (!choice?.included)
             return this.remember(job.id); // the project is out: nothing is recorded, the job ends as dropped
         let r = report;
-        let held = 0;
+        // what the answer screen dropped before the report was made (LLD 4e "Private names")
+        let held = r.outcome === "gave_up" ? 0 : (r.held ?? 0);
         if (r.outcome === "insights") {
             const names = await (this.d.names ? this.d.names(root, box) : defaultNames(ctx, root, box));
             if (!names)
                 throw new Error("names_unreadable");
             const items = r.items.filter((i) => screenV3(i.text, names) === null);
             const skills = r.skills.filter((s) => screenV3(s, names) === null);
-            held = r.items.length - items.length;
+            held += r.items.length - items.length;
             r = items.length > 0 ? { outcome: "insights", items, skills } : { outcome: "empty" };
         }
         const { accountId, consentVersion } = box.who;

@@ -4,7 +4,7 @@ argument-hint: "[here]"
 disable-model-invocation: true
 ---
 
-# /onepeek-owl:resume
+# /onepeek-owl-local:resume
 
 The person typed after the command: `$ARGUMENTS`
 
@@ -21,7 +21,7 @@ The person typed after the command: `$ARGUMENTS`
   node "${CLAUDE_PLUGIN_ROOT}/dist/src/cli/cli.js" resume
   ```
 
-- If it is any other word, run nothing and tell the person that only the word `here` can follow /onepeek-owl:resume.
+- If it is any other word, run nothing and tell the person that only the word `here` can follow /onepeek-owl-local:resume.
 
 Show what the command prints as is.
 
