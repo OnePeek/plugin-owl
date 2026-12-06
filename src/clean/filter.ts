@@ -6,7 +6,7 @@ import { isWordDotted, isWordIdentifier } from "./words.js";
 export type Hit = "taint" | "secret" | "email" | "url" | "host" | "path" | "ip" | "blob" | "entropy" | "quote" | "name" | "blocklist" | "sentences" | "unicode" | "ticket" | "injection";
 
 export interface Names {
-  /** Names learned from the project: remote owner and repository, package names, top-level directories. */
+  /** Names learned from the project: its folder and top-level directories, and the owner and repository of its origin. */
   learned: string[];
   /** The person's own blocklist. */
   blocklist: string[];

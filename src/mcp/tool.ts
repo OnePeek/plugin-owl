@@ -23,7 +23,7 @@ export const TOOL = {
     "Answers a question from OnePeek Owl about the work done. Call it only when Owl asked, once, with the token from that question.",
     "Each item says in plain words what happened: at most 3 sentences and 600 characters. At most 5 highlights, and at most 8 of the other topics together.",
     "Leave out code, commands, quotes, paths, links, secrets, repository names, ticket ids and money amounts. Such an item is dropped.",
-    "Never name a person, employer, customer, product, project, internal system, team or codename: say what it does instead (the billing service). The only names allowed are public technologies, and each one used in a text is also in skills. Any other capitalised name drops the item.",
+    "Never name a person, employer, customer, product, project, internal system, team or codename: say what it does instead (the billing service). The only names allowed are widely known public technologies, in texts and in skills alike; a private name is never a skill. Any other capitalised name drops the item.",
     "Set ask_user to true when you doubt that an item may be shared: the person is then asked first, word for word, and only a Yes sends it. If nothing is worth noting, send an empty list.",
   ].join(" "),
   inputSchema: {

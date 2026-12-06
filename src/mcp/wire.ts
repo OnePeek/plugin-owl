@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_TOOL } from "../adapters/types.js";
 import { DRAIN_ENV, pickEnv } from "../state/env.js";
-import { learnNames, readBlocklist } from "../clean/learned.js";
+import { learnNames, readBlocklist, readOriginNames } from "../clean/learned.js";
 import { NO_V3_NAMES, screenV3 } from "../clean/v3.js";
 import { holds, itemQuestion, lastBatch, openBatch, showable, type Ground } from "../ask/items.js";
 import { chatAllowed } from "../ask/session.js";
@@ -48,7 +48,7 @@ export function saveDeps(paths: Paths = defaultPaths(), now: () => number = Date
       const c = box && allChoices(box).find((x) => x.ref === projectId);
       const off = box && offNames(box);
       if (!box || !c || !off || !projectAllowed(box, c)) return { allowed: false, names: NO_V3_NAMES };
-      return { allowed: true, yes: yesOf(c), names: { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off } };
+      return { allowed: true, yes: yesOf(c), names: { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")), readOriginNames(box, c.key))), off } };
     },
     offer: async (ticket, ids) => {
       const at = epoch(paths.root); // before the checks: a pause or an off after them voids the batch
@@ -107,7 +107,7 @@ export function reviewDeps(paths: Paths = defaultPaths(), store: WaitingReviewSt
       const c = box && allChoices(box).find((x) => x.ref === projectRef);
       const off = box && offNames(box);
       if (!box || !c || !off || !projectAllowed(box, c)) return null;
-      return { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")))), off };
+      return { ...(await learnNames(c.path, readBlocklist(join(paths.policyDir, "blocklist.json")), readOriginNames(box, c.key))), off };
     },
   };
 }

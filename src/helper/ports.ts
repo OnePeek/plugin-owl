@@ -136,6 +136,6 @@ export interface Local {
   /** The choice key of an included folder (notes/past-attempt/<choice key>). */
   choiceKey?(root: string): string | undefined;
   /** `notes/project-refs/<choice key>` = `{project_ref}` for each keyed included project; notes of projects no longer included go. Optional. */
-  projectRefNotes?(refs: { root: string; ref: string }[]): void;
+  projectRefNotes?(refs: { root: string; ref: string; origin?: string }[]): void;
   pluginVersion: string;
 }

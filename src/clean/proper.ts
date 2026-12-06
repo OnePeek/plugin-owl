@@ -39,7 +39,30 @@ const STARTERS = new Set(
   multiple new old open overall particular quick rapid real recent repeated rigorous robust separate short significant
   similar slow small solid specific steady strong subtle thorough tight various whole wide
   built rebuilt cover began brought caught drew drove grew held knew sent spent told written lost met paid sped spoke stood
-  left felt dealt came became chosen done given known seen shown taken driven broke broken beat fought hit ran run begun`
+  left felt dealt came became chosen done given known seen shown taken driven broke broken beat fought hit ran run begun
+  amount payment payout invoice price cost total balance budget order customer client user people person team teammate
+  colleague member manager engineer developer designer reviewer stakeholder vendor partner company business product
+  project feature system service tool platform application report result outcome number figure rate ratio share average
+  change difference problem issue bug defect incident outage failure risk gap delay goal target scope plan step stage
+  phase part piece area side kind sort way method approach technique practice principle pattern strategy process
+  procedure workflow effort task job duty role decision choice option reason cause effect impact benefit trade lesson
+  meeting discussion question answer feedback comment note document documentation guide example case scenario
+  requirement constraint assumption estimate deadline milestone release launch rollout adoption growth demand
+  everything something nothing anything everyone someone anyone nobody
+  exponential linear quadratic logarithmic numerical statistical mathematical geometric algebraic probabilistic
+  arithmetic reconciliation accounting finance financial billing pricing forecasting reporting planning budgeting
+  analysis analytics automation optimisation optimization observability reliability scalability availability
+  accessibility usability maintainability security privacy compliance governance leadership mentoring mentorship
+  communication collaboration negotiation facilitation presentation documentation estimation prioritisation
+  prioritization ownership teamwork management engineering architecture infrastructure integration deployment
+  delivery debugging profiling benchmarking refactoring modelling modeling simulation visualisation visualization
+  localisation localization internationalisation internationalization experimentation instrumentation orchestration
+  virtualisation virtualization containerisation containerization concurrency parallelism idempotency resilience
+  distributed asynchronous synchronous incremental continuous agile functional technical operational
+  organisational organizational strategic analytical critical creative cross quality data driven oriented based
+  backoff throttling batching caching chunking deduplication normalisation normalization serialisation serialization
+  tokenisation tokenization vectorisation vectorization regression classification clustering inference evaluation
+  writing speaking thinking learning teaching reading solving making hiring onboarding incident postmortem retrospective`
     .split(/\s+/)
     .filter((w) => w !== ""),
 );
@@ -62,28 +85,18 @@ function common(w: string): boolean {
 const WORD = /[\p{L}\p{N}]+(?:[.+#/-]+[\p{L}\p{N}]+)*[+#]*/gu;
 const HAS_UPPER = /\p{Lu}/u;
 
-/** The lower-case words a list of public names gives (a skill of several words gives each word, and itself). */
-function wordsOf(names: readonly string[]): Set<string> {
-  const out = new Set<string>();
-  for (const n of names) {
-    const l = n.normalize("NFKC").toLowerCase().trim();
-    out.add(l);
-    for (const w of l.split(/\s+/)) if (w !== "") out.add(w);
-  }
-  return out;
-}
+const known = (w: string): boolean => {
+  const l = w.toLowerCase();
+  return TECH.has(l) || CALENDAR.has(l) || w === "I";
+};
 
 /**
- * True when the text holds a capitalised word that is not known to be public. `skills` are the same answer's skills, already
- * screened: a technology the list does not know passes when the answer names it as a skill.
+ * True when the text holds a capitalised word that is not known to be public. The answer's skills do not vouch for a
+ * name: a private name listed as a skill would otherwise carry itself into every text (review of T276).
  */
-export function properHit(input: string, skills: readonly string[] = []): boolean {
+export function properHit(input: string): boolean {
   const text = input.normalize("NFKC");
-  const mine = wordsOf(skills);
-  const allowed = (w: string): boolean => {
-    const l = w.toLowerCase();
-    return TECH.has(l) || mine.has(l) || CALENDAR.has(l) || w === "I";
-  };
+  const allowed = known;
   for (const m of text.matchAll(WORD)) {
     const word = m[0];
     if (!HAS_UPPER.test(word) || allowed(word)) continue;
@@ -95,6 +108,25 @@ export function properHit(input: string, skills: readonly string[] = []): boolea
       if (!HAS_UPPER.test(p) || allowed(p) || p.length === 1) continue; // one letter is never a name (N+1, A/B)
       // the first word of a sentence carries its capital by grammar: it passes when it is an ordinary word
       if (first && i === 0 && /^\p{Lu}\p{Ll}*$/u.test(p) && common(p.toLowerCase())) continue;
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a skill holds a capitalised word that is not known to be public. A skill is a short title, so an ordinary
+ * word passes in any place ("Unit testing", "Code Review"); anything else with a capital must be a listed technology.
+ */
+export function skillHit(input: string): boolean {
+  const text = input.normalize("NFKC").trim();
+  if (TECH.has(text.toLowerCase())) return false;
+  for (const m of text.matchAll(WORD)) {
+    const word = m[0];
+    if (!HAS_UPPER.test(word) || known(word)) continue;
+    for (const p of word.split(/[.+#/-]+/)) {
+      if (p === "" || !HAS_UPPER.test(p) || known(p) || p.length === 1) continue;
+      if (/^\p{Lu}\p{Ll}*$/u.test(p) && common(p.toLowerCase())) continue;
       return true;
     }
   }

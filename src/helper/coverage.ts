@@ -16,11 +16,16 @@ export interface RefProject {
   ref: string;
   root: string;
   included_on: string;
+  /** The origin URL as git gave it. In memory only: the helper learns the owner and repository names from it (LLD 4e "Private names"). */
+  origin?: string;
 }
 
 export async function refProjects(local: Local, git: GitExec, key: string): Promise<RefProject[]> {
   const out: RefProject[] = [];
-  for (const p of local.projects()) out.push({ ref: projectRef(key, await originUrl(git, p.root), p.root), root: p.root, included_on: p.included_on });
+  for (const p of local.projects()) {
+    const origin = await originUrl(git, p.root);
+    out.push({ ref: projectRef(key, origin, p.root), root: p.root, included_on: p.included_on, ...(origin === undefined ? {} : { origin }) });
+  }
   return out;
 }
 

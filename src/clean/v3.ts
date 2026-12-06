@@ -2,7 +2,7 @@
 // server runs the same rules, without the names only this computer knows.
 import { checkText, sentenceCount, type Names } from "./filter.js";
 import { moneyHit } from "./money.js";
-import { properHit } from "./proper.js";
+import { properHit, skillHit } from "./proper.js";
 
 export type Answer = "content_held" | "injection_screen";
 
@@ -17,8 +17,8 @@ const MAX_SENTENCES = 3;
 export interface Whole {
   /** The private names Claude declared with this answer. */
   declared: readonly string[];
-  /** The answer's screened skills, when the text is an item: the unknown capitalised name rule then runs. A skill is read without it. */
-  skills?: readonly string[];
+  /** What the text is: an item or a skill. The unknown capitalised name rule then runs, in the form for that kind. */
+  kind?: "item" | "skill";
 }
 
 export function screenV3(text: string, names: V3Names = NO_V3_NAMES, whole?: Whole): Answer | null {
@@ -26,13 +26,16 @@ export function screenV3(text: string, names: V3Names = NO_V3_NAMES, whole?: Who
   if (hits.includes("injection")) return "injection_screen";
   if (hits.length > 0 || /\p{Cf}/u.test(text) || sentenceCount(text) > MAX_SENTENCES || moneyHit(text) || moneyHit(text.normalize("NFKC"))) return "content_held";
   if (nameHit(text, [...names.learned, ...names.off, ...names.blocklist, ...(whole?.declared ?? [])])) return "content_held";
-  return whole?.skills !== undefined && properHit(text, whole.skills) ? "content_held" : null;
+  if (whole?.kind === "item") return properHit(text) ? "content_held" : null;
+  return whole?.kind === "skill" && skillHit(text) ? "content_held" : null;
 }
 
-/** One answer's items and skills through the whole screen: the skills first, so only a skill that passed can vouch for a name in a text. */
+/** One answer's items and skills through the whole screen. A skill never vouches for a name in a text: each is judged on its own. */
 export function screenWhole<I extends { text: string }>(items: readonly I[], skills: readonly string[], declared: readonly string[], names: V3Names = NO_V3_NAMES): { items: I[]; skills: string[] } {
-  const kept = skills.filter((s) => screenV3(s, names, { declared }) === null);
-  return { items: items.filter((i) => screenV3(i.text, names, { declared, skills: kept }) === null), skills: kept };
+  return {
+    items: items.filter((i) => screenV3(i.text, names, { declared, kind: "item" }) === null),
+    skills: skills.filter((s) => screenV3(s, names, { declared, kind: "skill" }) === null),
+  };
 }
 
 /** A name in any case, with any separator or none between its parts: quiet-lantern, Quiet_Lantern, QuietLantern. */
