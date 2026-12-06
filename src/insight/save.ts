@@ -3,7 +3,7 @@
 // period and owner come from the token, never from the answer. Items the filter blocks become one content-free `withheld`
 // record (source `filter`); flagged items wait only for the one review box this save offers (at most 4), the rest are a No.
 import { randomUUID } from "node:crypto";
-import { screenV3, type V3Names } from "../clean/v3.js";
+import { screenWhole, type V3Names } from "../clean/v3.js";
 import { MAX_READY, withheld, type Drafts } from "./drafts.js";
 import { readForm } from "./form.js";
 import type { BoxQuestion } from "../project/question.js";
@@ -56,8 +56,8 @@ export async function saveInsight(d: SaveDeps, args: unknown): Promise<SaveResul
       if (!allowed) return NO_TOKEN;
       const names = { ...known, off: [...known.off, ...(ticket.offNames ?? [])] };
 
-      const clean = form.items.filter((i) => screenV3(i.text, names) === null);
-      const skills = form.skills.filter((s) => screenV3(s, names) === null);
+      // the declared private names are used here and nowhere else: no draft, record or file holds them
+      const { items: clean, skills } = screenWhole(form.items, form.skills, form.private_names, names);
       const sure = clean.filter((i) => !i.ask_user);
       const doubtful = clean.filter((i) => i.ask_user);
       const shown = doubtful.slice(0, MAX_OFFER);

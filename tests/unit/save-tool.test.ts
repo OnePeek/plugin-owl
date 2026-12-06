@@ -143,6 +143,20 @@ test("an unsafe item or skill is dropped, not rewritten; the rest is saved", asy
   assert.ok(!readdirSync(r.dir).some((f) => readFileSync(join(r.dir, f), "utf8").includes("lantern")));
 });
 
+test("test_private_names: a declared name and an unknown capitalised name drop their items; the declared names are kept nowhere", async () => {
+  const r = rig();
+  r.tokens.set(A, ticket());
+  const items = [GOOD, "Sped up the marigold importer.", "Migrated Zephyr to the new queue.", "Ported the parser to Quartzite."].map((text) => ({ topic: "quality", text, ask_user: false }));
+  const res = await saveInsight(r, answer(A, { items, skills: ["Python", "Quartzite", "Marigold"], private_names: ["marigold", "Priya Raman"] }));
+  // a name the list does not know goes as a text and as a skill: listing it as a skill does not vouch for it
+  assert.deepEqual(res, { ok: true, saved: 1, waiting: 0, left_out: 5 });
+  const [d] = await r.drafts.list(OWNER);
+  assert.deepEqual(d!.items.map((i) => i.text), [GOOD]);
+  assert.deepEqual(d!.skills, ["Python"]);
+  const onDisk = readdirSync(r.dir).map((f) => readFileSync(join(r.dir, f), "utf8")).join("\n");
+  for (const name of ["marigold", "Marigold", "Zephyr", "Quartzite", "Priya", "private_names"]) assert.ok(!onDisk.includes(name), name);
+});
+
 test("the ticket's chat reference, consent version and facts stay with the draft, and its off names are filtered", async () => {
   const r = rig();
   const facts = { started_at_device: "2026-11-20T09:00:00Z", ended_at_device: "2026-11-20T10:00:00Z", turn_count: 4 };

@@ -36,8 +36,9 @@ export const canMove = (from: JobState, to: JobState): boolean => NEXT[from].inc
 
 /** What one job reports (RecordV4 outcome). Content exists only for `insights`. */
 export type Report =
-  | { outcome: "insights"; items: RunItem[]; skills: string[] }
-  | { outcome: "empty" }
+  | { outcome: "insights"; items: RunItem[]; skills: string[]; held?: number }
+  // held: how many items the answer screen dropped before this report was made (a count only; the outbox adds it to `withheld`)
+  | { outcome: "empty"; held?: number }
   | { outcome: "gave_up"; reason: GaveUpReason };
 
 /** One ledger file: content-free (no item text, no path). Times are ISO strings on the server clock (F20). */

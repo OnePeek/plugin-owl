@@ -39,8 +39,8 @@ test("prompts: past and daily say the fixed command, carry every data block and 
 
 test("schema and answer: author_unknown is required and read; absent reads as false", () => {
   assert.deepEqual(INSIGHTS_SCHEMA.required, ["items", "author_unknown"]);
-  assert.deepEqual(readAnswer({ kind: "answer", stdout: ok({ items: [], author_unknown: true }) }), { kind: "items", items: [], skills: [], author_unknown: true });
-  assert.deepEqual(readAnswer({ kind: "answer", stdout: ok({ items: [] }) }), { kind: "items", items: [], skills: [], author_unknown: false });
+  assert.deepEqual(readAnswer({ kind: "answer", stdout: ok({ items: [], author_unknown: true }) }), { kind: "items", items: [], skills: [], author_unknown: true, private_names: [] });
+  assert.deepEqual(readAnswer({ kind: "answer", stdout: ok({ items: [] }) }), { kind: "items", items: [], skills: [], author_unknown: false, private_names: [] });
 });
 
 const ports = (o: Partial<RunPorts>): RunPorts => ({ runner: async () => ({ kind: "timeout" }), claude: () => "/bin/claude", env: { PATH: "/bin", HOME: "/h", ONEPEEK_WORKLOG_INTERNAL: "1" }, templates: T, reported: () => [], mac: () => ["me@mac", "me@mac.local"], ...o });
@@ -57,7 +57,7 @@ test("run: argv, env and folder are exactly the LLD's; the past input names the 
   };
   const p = ports({ runner, addresses: () => ["1+me@users.noreply.github.com"], beforeRun: () => void counted++ });
   const r = await runJob({ kind: "past", project_ref: "r", window: { from: "1970-01-01T00:00:00Z", to: W.to } }, "/w/p", p);
-  assert.deepEqual(r, { kind: "items", items: [], skills: [], author_unknown: false });
+  assert.deepEqual(r, { kind: "items", items: [], skills: [], author_unknown: false, private_names: [] });
   assert.deepEqual(seen, [{ bin: "/bin/claude", args: runArgs("/w/p", p.env), cwd: "/w/p", env: p.env }]);
   assert.equal(inputs[0], "PAST /h/.claude/projects/-w-p|- me@mac\n- me@mac.local\n- 1+me@users.noreply.github.com|none");
 });

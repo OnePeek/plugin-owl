@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { readOriginNames } from "../../../src/clean/learned.js";
 import { openCtx } from "../../../src/cli/ctx.js";
 import { emailSetDir } from "../../../src/ask/email.js";
 import { CtxLocal, noGitEmailDir, openHelper, projectRefs, projectRefsDir, type HelperWiring } from "../../../src/helper/ctx.js";
@@ -46,6 +48,22 @@ test("helper ctx: one pass heartbeats with refs and the label, makes and sends t
   assert.equal(v4.length, 1);
   assert.equal(v4[0]!.project_ref, hb.projects![0]!.project_ref);
   assert.ok(!env.server.seen.filter((x) => x.path.endsWith("/records")).some((x) => x.body.includes("Shop")), "the label never rides in a record");
+});
+
+test("test_private_names: the hidden run's declared names and unknown capitalised names drop their items; no name leaves or is kept", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const runner = new FakeRunner();
+  const items = ["Built a search page for products.", "Sped up the marigold importer.", "Migrated Zephyr to the new queue."].map((text) => ({ topic: "highlight", text, ask_user: false }));
+  runner.ends.push({ kind: "answer", stdout: JSON.stringify({ type: "result", is_error: false, structured_output: { items, skills: ["Python", "Marigold"], author_unknown: false, private_names: ["marigold", "Priya Raman"] } }) });
+  const helper = openHelper(env.ctx, { git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
+  assert.equal(await helper.pass({ sessionStart: true }), "done");
+  const records = env.server.accepted.map((e) => e.record as RecordV4 & { kind: string; count?: number; items?: { text: string }[]; skills?: string[] });
+  const past = records.filter((r) => r.schema === "worklog_record.v4" && r.kind === "past");
+  assert.deepEqual(past.map((r) => [r.items?.map((i) => i.text), r.skills]), [[["Built a search page for products."], ["Python"]]]);
+  assert.deepEqual(records.filter((r) => r.kind === "withheld").map((r) => r.count), [2]);
+  const sent = env.server.seen.map((x) => x.body).join("\n");
+  for (const name of ["marigold", "Marigold", "Zephyr", "Priya", "private_names"]) assert.ok(!sent.includes(name), name);
 });
 
 test("helper ctx: a heartbeat answered 403 install_disconnected ends the pass disconnected", async () => {
@@ -120,6 +138,28 @@ test("helper ctx (12-04): notes/project-refs/<choice key> holds only the job ref
   env.clock.now += 16 * 60_000;
   await openHelper(env.ctx, runWith(runner)).pass();
   assert.equal(existsSync(file), false, "no longer included: the note goes");
+});
+
+test("helper ctx (LLD 4e private names): the helper seals the origin's owner and repository per project with the one origin call it already makes; no plain file holds them", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const calls: string[][] = [];
+  const g = async (args: readonly string[]): Promise<string | undefined> => {
+    if (args.includes("remote")) {
+      calls.push([...args]);
+      return "git@github.com:brightcart/ledgerwise.git\n";
+    }
+    return git(args);
+  };
+  const runner = new FakeRunner();
+  runner.ends.push({ kind: "answer", stdout: answer([{ topic: "highlight", text: "Built a search page for products.", ask_user: false }]) });
+  await openHelper(env.ctx, runWith(runner, g)).pass({ sessionStart: true });
+  assert.deepEqual(readOriginNames(boxOf(env.ctx), SHOP.key), ["brightcart", "ledgerwise"]);
+  assert.ok(calls.length > 0);
+  for (const c of calls) assert.deepEqual(c, ["-C", SHOP.path, "remote", "get-url", "origin"], "Owl's own origin argv, nothing else");
+  // grep ends with 1 when it finds nothing
+  const plain = spawnSync("grep", ["-rl", "-e", "brightcart", "-e", "ledgerwise", env.ctx.paths.root], { encoding: "utf8" });
+  assert.equal(plain.status, 1, `sealed: the names are in no readable file (${plain.stdout})`);
 });
 
 test("helper ctx (LLD 4e): a past run that cannot tell the person's commits leaves notes/no-git-email/<choice key> {since, label}; a picked email runs attempt 2 and the note goes", async () => {

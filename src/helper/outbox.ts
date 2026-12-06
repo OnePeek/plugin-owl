@@ -3,14 +3,14 @@
 // ended is read back from the spool states. Idempotent by job id: a crash between put and the ledger move puts nothing twice.
 // The only file of its own is a plain list of job ids put and not yet ended (no content, no path).
 import { join } from "node:path";
-import { learnNames, readBlocklist } from "../clean/learned.js";
+import { learnNames, readBlocklist, readOriginNames } from "../clean/learned.js";
 import { screenV3, type V3Names } from "../clean/v3.js";
 import type { Ctx } from "../cli/ctx.js";
 import { send as engineSend, type ProjectRefs, type SendOptions, type SendOutcome } from "../cli/engine.js";
 import { withLock } from "../cli/lock.js";
 import type { JobKind, JobWindow } from "../jobs/id.js";
 import type { Report } from "../jobs/states.js";
-import { offNames, yesOf, type Choice } from "../project/choices.js";
+import { allChoices, offNames, yesOf, type Choice } from "../project/choices.js";
 import { jobContent, type Content } from "../record/build.js";
 import { REASONS, type Reason } from "../reasons.js";
 import type { Item } from "../spool/index.js";
@@ -38,7 +38,8 @@ const LOCK_WAIT_MS = 30_000;
 async function defaultNames(ctx: Ctx, root: string, box: Box): Promise<V3Names | undefined> {
   const off = offNames(box);
   if (!off) return undefined; // unknown: a left-out name could slip through
-  return { ...(await learnNames(root, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")))), off };
+  const key = allChoices(box).find((c) => c.path === root)?.key;
+  return { ...(await learnNames(root, readBlocklist(join(ctx.paths.policyDir, "blocklist.json")), key === undefined ? [] : readOriginNames(box, key))), off };
 }
 
 const asReason = (r: string | undefined): Reason => ((REASONS as readonly string[]).includes(r ?? "") ? (r as Reason) : "schema_invalid");
@@ -85,13 +86,14 @@ export class SpoolOutbox implements Outbox {
     const choice = root === undefined ? undefined : box.readAll<Choice>("choices").all.find((c) => c.path === root);
     if (!choice?.included) return this.remember(job.id); // the project is out: nothing is recorded, the job ends as dropped
     let r = report;
-    let held = 0;
+    // what the answer screen dropped before the report was made (LLD 4e "Private names")
+    let held = r.outcome === "gave_up" ? 0 : (r.held ?? 0);
     if (r.outcome === "insights") {
       const names = await (this.d.names ? this.d.names(root!, box) : defaultNames(ctx, root!, box));
       if (!names) throw new Error("names_unreadable");
       const items = r.items.filter((i) => screenV3(i.text, names) === null);
       const skills = r.skills.filter((s) => screenV3(s, names) === null);
-      held = r.items.length - items.length;
+      held += r.items.length - items.length;
       r = items.length > 0 ? { outcome: "insights", items, skills } : { outcome: "empty" };
     }
     const { accountId, consentVersion } = box.who;

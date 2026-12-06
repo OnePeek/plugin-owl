@@ -60,6 +60,17 @@ test("outbox: the filter takes items out inside put; a withheld count goes with 
   assert.ok(!env.server.allBodies.includes("secretproject"));
 });
 
+test("test_private_names: what the answer screen dropped before the report is counted in the withheld record", async () => {
+  const env = await makeEnv();
+  const { outbox } = rig(env);
+  await outbox.put(job(1), { outcome: "insights", items: [{ topic: "highlight", text: "Built a retry queue for uploads.", ask_user: false }], skills: ["TypeScript"], held: 2 });
+  await outbox.put(job(2), { outcome: "empty", held: 1 });
+  await outbox.drain();
+  assert.deepEqual(v4(env).map((x) => [x.job_id, x.outcome]), [[job(1).id, "insights"], [job(2).id, "empty"]]);
+  const withheld = env.server.accepted.map((e) => e.record as RecordV3).filter((x) => x.kind === "withheld");
+  assert.deepEqual(withheld.map((x) => [x.source, x.count]), [["filter", 2], ["filter", 1]]);
+});
+
 test("outbox: a project that is out is not recorded and the job ends dropped", async () => {
   const env = await makeEnv();
   const { outbox } = rig(env, new Map());

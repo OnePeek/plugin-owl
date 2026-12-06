@@ -35,7 +35,7 @@ test("the handshake, ping and one tool", async () => {
   const tools = r[2]!.result!["tools"] as unknown as { name: string; inputSchema: { additionalProperties: boolean; properties: object } }[];
   assert.deepEqual(tools.map((t) => t.name), ["save_insight"]);
   assert.equal(tools[0]!.inputSchema.additionalProperties, false);
-  assert.deepEqual(Object.keys(tools[0]!.inputSchema.properties), ["token", "items", "skills", "commit_ids"]);
+  assert.deepEqual(Object.keys(tools[0]!.inputSchema.properties), ["token", "items", "skills", "commit_ids", "private_names"]);
   assert.deepEqual(r[3]!.result, { content: [{ type: "text", text: "Saved." }], isError: false });
   assert.notEqual(r[4]!.result!["protocolVersion"], "1999-01-01");
 });
