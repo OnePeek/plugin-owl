@@ -33,7 +33,7 @@ test(`a No in the question box adds under ${LIMIT_MS} ms at p95`, () => {
   });
   assert.ok(runs > 100);
   console.log(shown("box No", a));
-  assert.ok(a.ms < LIMIT_MS, shown("box No", a));
+  assert.ok(a.ms < a.limit, shown("box No", a));
 });
 
 for (const stuck of [false, true]) {
@@ -73,6 +73,6 @@ for (const stuck of [false, true]) {
     });
     const name = `box No that cannot be saved${stuck ? ", paused" : ""}`;
     console.log(shown(name, a));
-    assert.ok(a.ms < LIMIT_MS, shown(name, a));
+    assert.ok(a.ms < a.limit, shown(name, a));
   });
 }

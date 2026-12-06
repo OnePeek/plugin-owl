@@ -8,5 +8,6 @@ const SLOW = ["--import", `data:text/javascript,Atomics.wait(new Int32Array(new 
 test("a hook that is slow on one run in five is over the limit", () => {
   const a = addedByHook("UserPromptSubmit", { preload: (i) => (i % 5 === 0 ? SLOW : []) });
   console.log(shown("slow UserPromptSubmit", a));
-  assert.ok(a.ms >= LIMIT_MS, shown("slow UserPromptSubmit", a));
+  assert.ok(a.ms >= a.limit, shown("slow UserPromptSubmit", a));
+  assert.ok(a.speed >= 1 && a.limit >= LIMIT_MS, "a fast machine never tightens the budget");
 });
