@@ -84,6 +84,9 @@ function known(w: string): boolean {
   return false;
 }
 
+/** A lower-case word of the list, alone or with one suffix (proper.ts reads sentence starts with it). */
+export const isListedWord = (w: string): boolean => known(w);
+
 function wordPart(w: string): boolean {
   if (known(w)) return true;
   // two listed words joined (keyboard, rolledback), each at least 3 letters

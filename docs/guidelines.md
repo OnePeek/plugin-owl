@@ -39,7 +39,9 @@ scripts/  build.mjs (tsc + build-info), lint.mjs (CI rules), assemble.mjs (the p
 ## 5. Accepted limits (stated, not hidden)
 - Consent: the terminal asks nothing and never reads stdin. Any answer is given on the OnePeek web page, where the person is signed in.
 - The cleaner catches shaped secrets and anything the session itself held (taint); an unshaped secret the model invents
-  without it ever appearing in the session cannot be recognised. People and company names are caught only when learned
-  or blocklisted. A generic tool file name such as Dockerfile is allowed.
+  without it ever appearing in the session cannot be recognised. People, company, product and project names are caught when learned
+  (folder names), blocklisted, declared by Claude with the answer (`private_names`, used once,
+  never stored or sent) or capitalised and not a public technology (`src/clean/proper.ts`, list in `src/clean/tech.ts`). A
+  lower-case name nobody declared still passes. A generic tool file name such as Dockerfile is allowed.
 - Key store: macOS keychain, Linux Secret Service (user-only file only when none answers at first use), Windows DPAPI.
   Once a store is chosen, or a vault or spool exists, a failed read stops with "key store unavailable": no new key.

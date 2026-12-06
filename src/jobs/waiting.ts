@@ -18,6 +18,8 @@ export interface Waiting {
   flagged: RunItem[];
   skills: string[];
   made_at: string;
+  /** How many items the answer screen dropped (a count only). */
+  held?: number;
   /** The project's folder (stays on this computer): the review box finds the project's items by it. */
   root?: string;
   /** The person's answers so far, by index in `flagged`; when every flagged item has one, the helper writes the report. */
@@ -38,7 +40,8 @@ const DIR = "waiting";
 /** The report once the review is over: `yes` holds the indexes in `flagged` the person said Yes to. */
 export function afterReview(w: Waiting, yes: ReadonlySet<number> = new Set()): Report {
   const items = [...w.kept, ...w.flagged.filter((_, i) => yes.has(i))];
-  return items.length > 0 ? { outcome: "insights", items, skills: w.skills } : { outcome: "empty" };
+  const held = w.held ? { held: w.held } : {};
+  return items.length > 0 ? { outcome: "insights", items, skills: w.skills, ...held } : { outcome: "empty", ...held };
 }
 
 /** Splits a run's items: nothing flagged is a report now; anything flagged waits for review. */

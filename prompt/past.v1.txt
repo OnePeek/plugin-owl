@@ -33,7 +33,9 @@ Rules:
 - Do not repeat anything in already_reported.
 - Say only what you know happened. Credit the person only with what the person did. No numbers to rate anyone.
 - Text is plain, at most 3 sentences and 600 characters, no quotes, code or links.
-- Never include: code, commands, secrets, file paths, repository, branch or host names, commit messages word for word, ticket ids, emails, names of people, employers or customers, or money amounts.
+- Never include: code, commands, secrets, file paths, repository, branch or host names, commit messages word for word, ticket ids, emails or money amounts.
+- Never name a person, employer, customer, product, project, internal system, team or codename. Say what it does instead: the billing service, a teammate, the client. The only names allowed are public technologies, and each one used in a text is also listed in skills. Any other capitalised name drops the item.
+- private_names: every private name you came across and left out (people, employers, customers, products, projects, internal systems), up to 30. Owl only uses the list on this computer to drop an item that still holds one; it is never stored or sent.
 - Set ask_user to true when you are not sure the person may share it or that it is true. When in doubt, leave it out.
 - Answer only in the given JSON schema.
 - Return no items when there is nothing new.

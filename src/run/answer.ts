@@ -1,6 +1,6 @@
 // Reads the background run's `--output-format json` answer and sorts every ending into what the job does next
 // (LLD section 4c): items, a run failure (retried, F5), a known stop (F9: no new run that day) or a flag error (gave_up update_needed).
-import { CAPS, SKILL_PATTERN } from "../insight/form.js";
+import { CAPS, readNames, SKILL_PATTERN } from "../insight/form.js";
 import { TOPICS, type Topic } from "../insight/types.js";
 import type { RunEnd } from "./launch.js";
 
@@ -12,7 +12,8 @@ export interface RunItem {
 export type Problem = "claude_not_found" | "claude_signed_out" | "claude_usage_limit";
 export type RunResult =
   // author_unknown: Claude could not tell which commits are the person's (LLD 4e); it never leaves the laptop
-  | { kind: "items"; items: RunItem[]; skills: string[]; author_unknown: boolean }
+  // private_names: the names Claude declared (LLD 4e "Private names"); the helper screens with them once and drops them
+  | { kind: "items"; items: RunItem[]; skills: string[]; author_unknown: boolean; private_names: string[] }
   | { kind: "retry"; why: "timeout" | "crash" | "unparsed" }
   | { kind: "stop"; problem: Problem }
   | { kind: "update_needed" };
@@ -30,9 +31,9 @@ function known(text: string): RunResult | undefined {
 }
 
 /** Items within the caps (at most 5 highlights and 8 others; extras are dropped, never cut), skills by pattern. */
-export function readItems(v: unknown): { items: RunItem[]; skills: string[]; author_unknown: boolean } | undefined {
+export function readItems(v: unknown): { items: RunItem[]; skills: string[]; author_unknown: boolean; private_names: string[] } | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
-  const o = v as { items?: unknown; skills?: unknown; author_unknown?: unknown };
+  const o = v as { items?: unknown; skills?: unknown; author_unknown?: unknown; private_names?: unknown };
   if (!Array.isArray(o.items)) return undefined;
   const items: RunItem[] = [];
   let highlights = 0;
@@ -47,7 +48,10 @@ export function readItems(v: unknown): { items: RunItem[]; skills: string[]; aut
     items.push({ topic: i.topic as Topic, text, ask_user: i.ask_user });
   }
   const skills = Array.isArray(o.skills) ? [...new Set((o.skills as unknown[]).filter((s): s is string => typeof s === "string" && SKILL.test(s)))].slice(0, CAPS.skills) : [];
-  return { items, skills, author_unknown: o.author_unknown === true };
+  // a list Owl cannot read could hide a name: the answer is unparsed and the run is tried again
+  const private_names = readNames(o.private_names);
+  if (!private_names) return undefined;
+  return { items, skills, author_unknown: o.author_unknown === true, private_names };
 }
 
 export function readAnswer(end: RunEnd): RunResult {
