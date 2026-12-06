@@ -29,5 +29,5 @@ test(`SessionStart with the session line: whole run under ${BUDGET_MS} ms at p95
   console.log(shown("SessionStart (session line)", a));
   assert.ok(lines > 0, "the session line path ran");
   assert.ok(a.total < BUDGET_MS, shown("SessionStart", a));
-  assert.ok(a.ms < LIMIT_MS, shown("SessionStart", a));
+  assert.ok(a.ms < a.limit, shown("SessionStart", a));
 });

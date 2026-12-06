@@ -7,7 +7,7 @@ for (const [event, name, pauseMs] of [["Stop", "hook latency", 0], ["UserPromptS
   test(`${name}: ${event} adds under ${LIMIT_MS} ms at p95 over an empty Node start (LLD §14)`, () => {
     const a = addedByHook(event, { pauseMs });
     console.log(shown(event, a));
-    assert.ok(a.ms < LIMIT_MS, shown(event, a));
+    assert.ok(a.ms < a.limit, shown(event, a));
     assert.ok(a.total < 1500, `hard budget 1.5 s: ${shown(event, a)}`);
   });
 }

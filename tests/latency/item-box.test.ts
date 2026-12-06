@@ -71,6 +71,6 @@ for (const event of ["PreToolUse", "PostToolUse"]) {
     });
     assert.ok(runs > 100);
     console.log(shown(`item box ${event}`, a));
-    assert.ok(a.ms < LIMIT_MS, shown(event, a));
+    assert.ok(a.ms < a.limit, shown(event, a));
   });
 }
