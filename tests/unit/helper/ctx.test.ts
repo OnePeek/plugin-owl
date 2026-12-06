@@ -48,6 +48,22 @@ test("helper ctx: one pass heartbeats with refs and the label, makes and sends t
   assert.ok(!env.server.seen.filter((x) => x.path.endsWith("/records")).some((x) => x.body.includes("Shop")), "the label never rides in a record");
 });
 
+test("test_private_names: the hidden run's declared names and unknown capitalised names drop their items; no name leaves or is kept", async () => {
+  const env = await makeEnv();
+  includeShop(env.ctx);
+  const runner = new FakeRunner();
+  const items = ["Built a search page for products.", "Sped up the marigold importer.", "Migrated Zephyr to the new queue."].map((text) => ({ topic: "highlight", text, ask_user: false }));
+  runner.ends.push({ kind: "answer", stdout: JSON.stringify({ type: "result", is_error: false, structured_output: { items, skills: ["Python", "Marigold"], author_unknown: false, private_names: ["marigold", "Priya Raman"] } }) });
+  const helper = openHelper(env.ctx, { git, run: { runner: runner.fn, claude: () => "/usr/local/bin/claude", env: { PATH: "/bin" }, templates: { past: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}", daily: "{{SINCE}}\n{{CHATS}}\n{{ADDRESSES}}\n{{REPORTED}}" }, reported: () => [] } });
+  assert.equal(await helper.pass({ sessionStart: true }), "done");
+  const records = env.server.accepted.map((e) => e.record as RecordV4 & { kind: string; count?: number; items?: { text: string }[]; skills?: string[] });
+  const past = records.filter((r) => r.schema === "worklog_record.v4" && r.kind === "past");
+  assert.deepEqual(past.map((r) => [r.items?.map((i) => i.text), r.skills]), [[["Built a search page for products."], ["Python"]]]);
+  assert.deepEqual(records.filter((r) => r.kind === "withheld").map((r) => r.count), [2]);
+  const sent = env.server.seen.map((x) => x.body).join("\n");
+  for (const name of ["marigold", "Marigold", "Zephyr", "Priya", "private_names"]) assert.ok(!sent.includes(name), name);
+});
+
 test("helper ctx: a heartbeat answered 403 install_disconnected ends the pass disconnected", async () => {
   const env = await makeEnv();
   includeShop(env.ctx);

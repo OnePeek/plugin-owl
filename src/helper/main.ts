@@ -23,6 +23,7 @@ import { afterReview, answeredYes, splitForReview, type WaitingStore } from "../
 import type { Paths } from "../paths.js";
 import type { ProblemReason } from "../reasons.js";
 import { runJob, type JobRun, type RunPorts } from "../run/job.js";
+import { screenWhole } from "../clean/v3.js";
 import { readJson, writeJsonPrivate } from "../state/store.js";
 import { refProjects, syncCoverage, type RefProject, type Synced } from "./coverage.js";
 import { HeartbeatTimer, heartbeatBody, ServerClock, statusFile, writeStatus } from "./heartbeat.js";
@@ -241,13 +242,18 @@ export class Helper {
           if (j.kind === "past") return void (await endNoGitEmail(this.ledger, j.id, at));
           return this.write(j, { outcome: "empty" });
         }
-        const { kept, flagged } = splitForReview(r.items);
+        // LLD 4e "Private names": the names Claude declared and the unknown capitalised name rule, on the whole answer, once;
+        // the declared names end here. The outbox screens again with the names this computer learned.
+        const whole = screenWhole(r.items, r.skills, r.private_names);
+        const dropped = r.items.length - whole.items.length;
+        const held = dropped > 0 ? { held: dropped } : {};
+        const { kept, flagged } = splitForReview(whole.items);
         if (flagged.length > 0 && this.d.waiting && j.kind !== "hourly") {
-          this.d.waiting.put({ job_id: j.id, kind: j.kind, project_ref: j.project_ref, state: "waiting_review", kept, flagged, skills: r.skills, made_at: at, root });
+          this.d.waiting.put({ job_id: j.id, kind: j.kind, project_ref: j.project_ref, state: "waiting_review", kept, flagged, skills: whole.skills, made_at: at, root, ...held });
           await this.ledger.move(j.id, "written", { outcome: "insights" }, at);
           return;
         }
-        return this.write(j, kept.length > 0 ? { outcome: "insights", items: kept, skills: r.skills } : { outcome: "empty" });
+        return this.write(j, kept.length > 0 ? { outcome: "insights", items: kept, skills: whole.skills, ...held } : { outcome: "empty", ...held });
       }
       case "retry": {
         const next = nextTry(runs, this.clock.now());

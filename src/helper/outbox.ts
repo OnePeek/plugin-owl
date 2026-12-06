@@ -85,13 +85,14 @@ export class SpoolOutbox implements Outbox {
     const choice = root === undefined ? undefined : box.readAll<Choice>("choices").all.find((c) => c.path === root);
     if (!choice?.included) return this.remember(job.id); // the project is out: nothing is recorded, the job ends as dropped
     let r = report;
-    let held = 0;
+    // what the answer screen dropped before the report was made (LLD 4e "Private names")
+    let held = r.outcome === "gave_up" ? 0 : (r.held ?? 0);
     if (r.outcome === "insights") {
       const names = await (this.d.names ? this.d.names(root!, box) : defaultNames(ctx, root!, box));
       if (!names) throw new Error("names_unreadable");
       const items = r.items.filter((i) => screenV3(i.text, names) === null);
       const skills = r.skills.filter((s) => screenV3(s, names) === null);
-      held = r.items.length - items.length;
+      held += r.items.length - items.length;
       r = items.length > 0 ? { outcome: "insights", items, skills } : { outcome: "empty" };
     }
     const { accountId, consentVersion } = box.who;

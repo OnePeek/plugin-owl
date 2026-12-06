@@ -9,7 +9,7 @@ export interface BuildInfo {
   pluginVersion: string;
 }
 
-const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.1" };
+const DEFAULT: BuildInfo = { env: "prod", apiBase: "https://api.onepeek.com", webBase: "https://api.onepeek.com", pluginVersion: "0.4.2" };
 
 /**
  * One identity per build env (T254, LLD §16 "Per-environment identity"), so the local, preprod and prod plug-ins install
