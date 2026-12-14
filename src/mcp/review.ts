@@ -3,7 +3,7 @@
 // a content-free No); at most four go into one box, word for word; the rest wait for a later chat. This text is part of the
 // rules hash.
 import { screenV3, type V3Names } from "../clean/v3.js";
-import { endBatch, itemQuestion, lastBatch, openBatch, showable, type Ground } from "../ask/items.js";
+import { itemQuestion, lastBatch, openBatch, openItems, showable, takeShown, type Ground } from "../ask/items.js";
 import { takeReview } from "../ask/review.js";
 import { quiet } from "../ask/token.js";
 import type { ReviewAnswer, WaitingReviewItem, WaitingReviewStore } from "../ask/waiting.js";
@@ -56,16 +56,14 @@ export async function reviewWaiting(d: ReviewDeps, args: unknown): Promise<{ tex
   const now = d.now();
   const names = await d.names(t.projectRef);
   if (!names || lastBatch(box).busy) return NOTHING;
-  const { show, blocked } = showableItems(await d.store.waiting(t.projectRef, now), names);
+  await takeShown(box, (ids, at) => d.store.offered(ids, at)); // a box drawn already is never offered again
+  const open = new Set(openItems(box, now)); // a box another chat may still draw: its items wait for a later chat
+  const { show, blocked } = showableItems((await d.store.waiting(t.projectRef, now)).filter((i) => !open.has(i.id)), names);
   if (blocked.length > 0) await d.store.settle(blocked.map((i): ReviewAnswer => ({ id: i.id, yes: false })), now);
   if (show.length === 0) return NOTHING;
   const ground: Ground = { installId: t.installId, accountId: t.accountId, consentVersion: t.consentVersion, key: t.key, yes: t.yes, epoch: t.epoch, origin: "background" };
+  // offered only once the hook lets the exact box be drawn (src/ask/items.ts takeShown); a box never drawn ends at this turn's
+  // Stop or the next run, and its items wait for a later chat
   if (!openBatch(box, t.sessionId, ground, show, now)) return NOTHING;
-  try {
-    await d.store.offered(show.map((i) => i.id), now); // offered once: closed or unanswered, they are a No (never offered again)
-  } catch {
-    endBatch(box); // not marked, so not shown: the box closes and the items wait for a later chat, never shown twice
-    return NOTHING;
-  }
   return { text: `For the person to review: ${show.length}.${ASK(show.map((i) => itemQuestion(i.text)))}`, isError: false };
 }

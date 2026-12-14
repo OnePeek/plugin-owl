@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 /** The fields of a ledger job this report reads (the helper's `Job`, src/jobs/states.ts). */
 export interface JobView {
+  /** The ledger file's name: the job id. */
+  id?: string;
   kind: "hourly" | "daily" | "past";
   project_ref: string;
   window: { from: string; to: string };
@@ -22,7 +24,7 @@ const KINDS = new Set(["hourly", "daily", "past"]);
 const STATES = new Set([...OPEN, "acked", "gave_up", "dropped"]);
 const CODE = /^[a-z0-9_]{1,64}$/;
 
-function viewOf(v: unknown): JobView | undefined {
+function viewOf(v: unknown, id?: string): JobView | undefined {
   if (!v || typeof v !== "object") return undefined;
   const j = v as Record<string, unknown>;
   const w = j["window"] as Record<string, unknown> | undefined;
@@ -30,6 +32,7 @@ function viewOf(v: unknown): JobView | undefined {
   if (typeof w?.["from"] !== "string" || typeof w["to"] !== "string") return undefined;
   const code = (k: string): string | undefined => (typeof j[k] === "string" && CODE.test(j[k] as string) ? (j[k] as string) : undefined); // a code, never text
   return {
+    ...(id ? { id } : {}),
     kind: j["kind"] as JobView["kind"],
     project_ref: j["project_ref"],
     window: { from: w["from"].slice(0, 10), to: w["to"].slice(0, 10) },
@@ -53,7 +56,7 @@ export function readJobs(root: string): JobView[] {
   return names.flatMap((n) => {
     if (!/^[0-9a-f]{64}\.json$/.test(n)) return [];
     try {
-      return viewOf(JSON.parse(readFileSync(join(dir, n), "utf8"))) ?? [];
+      return viewOf(JSON.parse(readFileSync(join(dir, n), "utf8")), n.slice(0, 64)) ?? [];
     } catch {
       return [];
     }
@@ -80,8 +83,18 @@ const what = (j: JobView, label: (ref: string) => string): string => {
   return `${j.kind} report for ${label(j.project_ref)} (${span})`;
 };
 
+/** Held: a written job whose flagged items wait for the person's review (jobs/waiting.ts heldForReview). */
+export type Held = (jobId: string) => boolean;
+const NONE_HELD: Held = () => false;
+
+/** Written and held for review: its items wait for the person, not for a send. */
+export const waitsForReview = (j: JobView, held: Held): boolean => j.state === "written" && j.id !== undefined && held(j.id);
+
+/** A due job in plain words: not written yet, written and waiting for the person's review, or waiting to send. */
+const dueWords = (j: JobView, held: Held): string => (waitsForReview(j, held) ? "waiting for your review" : j.state === "written" || j.state === "queued" ? "waiting to send" : "not written yet");
+
 /** The status lines about reports, newest windows first; at most `max` lines of each kind. */
-export function reportLines(jobs: JobView[], label: (ref: string) => string, max = 10): string[] {
+export function reportLines(jobs: JobView[], label: (ref: string) => string, max = 10, held: Held = NONE_HELD): string[] {
   const sorted = [...jobs].sort((a, b) => b.window.from.localeCompare(a.window.from));
   const due = sorted.filter((j) => OPEN.has(j.state));
   const notSent = sorted.filter((j) => j.state === "gave_up" && j.reason === "server_refused");
@@ -89,7 +102,7 @@ export function reportLines(jobs: JobView[], label: (ref: string) => string, max
   const out: string[] = [];
   if (due.length > 0) {
     out.push(`Reports due: ${due.length}.`);
-    for (const j of due.slice(0, max)) out.push(`  ${what(j, label)}: ${j.wait ? `waiting: ${WAIT_WORDS[j.wait]}` : j.state === "queued" ? "waiting to send" : "not written yet"}${!j.wait && j.last_error ? ` (last try: ${j.last_error})` : ""}.`);
+    for (const j of due.slice(0, max)) out.push(`  ${what(j, label)}: ${j.wait ? `waiting: ${WAIT_WORDS[j.wait]}` : dueWords(j, held)}${!j.wait && j.last_error ? ` (last try: ${j.last_error})` : ""}.`);
   }
   if (gaveUp.length > 0) {
     out.push(`Reports Owl gave up on: ${gaveUp.length}.`);

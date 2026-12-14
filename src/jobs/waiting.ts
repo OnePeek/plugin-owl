@@ -2,7 +2,7 @@
 // decision 688): state `waiting_review`, at most 7 days. The job stays `written` meanwhile. The review box (P2) answers
 // with the item numbers the person said Yes to; closed, unanswered or older than 7 days is No for every flagged item.
 // Either way the job's one report is then `insights` with the kept items, or `empty` when none is kept.
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import type { Box } from "../state/store.js";
 import type { RunItem } from "../run/answer.js";
 import type { JobKind } from "./id.js";
@@ -48,6 +48,12 @@ export function afterReview(w: Waiting, yes: ReadonlySet<number> = new Set()): R
 export function splitForReview(items: RunItem[]): { kept: RunItem[]; flagged: RunItem[] } {
   return { kept: items.filter((i) => !i.ask_user), flagged: items.filter((i) => i.ask_user) };
 }
+
+/** For the status answers: a job whose flagged items still wait for review, by the entry's presence alone (never opened). */
+export const heldForReview =
+  (box: Box) =>
+  (jobId: string): boolean =>
+    existsSync(box.path(`${DIR}/${box.name(jobId)}`));
 
 export class WaitingStore {
   constructor(protected readonly box: Box) {}

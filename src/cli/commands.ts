@@ -29,6 +29,7 @@ import { computeStatus, formatRefusedWaiting } from "../status/report.js";
 import { readJobs, reportLines } from "../status/jobs.js";
 import { allChoices, shownLabel } from "../project/choices.js";
 import { Box } from "../state/store.js";
+import { heldForReview } from "../jobs/waiting.js";
 import { cmd } from "../words/commands.js";
 import { blockedSentence, DISCONNECTED, NOT_CONNECTED, PAUSED_EVERYWHERE, RESET_LIMIT, STILL_STOPPED, UNFINISHED } from "../words/state.js";
 
@@ -469,8 +470,12 @@ export function status(ctx: Ctx, out: Out): void {
   const c = ctx.controls();
   const st = readState(ctx.paths.stateFile);
   const overrides = Object.keys(st.projects).filter((k) => k !== REST).length;
-  const items = ctx.spool.items();
+  // notes and reports only, as owl_status counts them: a project choice is no note, and a report's content-free withheld count is part of its report
+  const all = ctx.spool.items();
+  const choice = (i: { id: string }): boolean => i.id.startsWith("choice:");
+  const items = all.filter((i) => !choice(i) && !i.id.endsWith(":withheld"));
   const count = (s: string): number => items.filter((i) => i.state === s).length;
+  const choicesSent = all.filter((i) => choice(i) && (i.state === "sent" || i.state === "stored")).length;
   out.line(v.install ? `Connected as ${shownEmail(v.account_email) ?? "your OnePeek account (the server did not name it)"}; install ${v.install.install_id}.` : NOT_CONNECTED);
   out.line(`Capture: ${isOff(ctx.paths) ? "off (environment or flag file)" : st.global}${overrides > 0 ? `, ${overrides} project override(s)` : ""}.`);
   if (v.install && lacksRunFile(ctx.paths)) out.line(PAUSED);
@@ -479,7 +484,7 @@ export function status(ctx: Ctx, out: Out): void {
   const hint = ctx.adapter.hookFile?.trustHint;
   if (hint) out.line(`Hooks: ${hint}`);
   if (v.install) out.line(`Key: ${v.install.alg}, ${v.install.key_store}${ctx.keyStoreName === "user-file" ? ", secrets in a user-only file (no OS key store found)" : ""}, expires ${v.install.key_expires_at}.`);
-  out.line(`Pending ${count("pending")}, sent ${count("sent")}, held ${count("held")}${items.some((i) => i.state === "held") ? ` (${[...new Set(items.filter((i) => i.state === "held").map((i) => i.reason))].join(", ")})` : ""}, aged out ${count("dropped")}.`);
+  out.line(`Notes and reports: pending ${count("pending")}, sent ${count("sent")}, held ${count("held")}${items.some((i) => i.state === "held") ? ` (${[...new Set(items.filter((i) => i.state === "held").map((i) => i.reason))].join(", ")})` : ""}, aged out ${count("dropped")}. Project choices sent: ${choicesSent}.`);
   if (c.server_state === "paused") out.line("Paused from the web app: nothing is sent until you resume there.");
   const formatRefused = formatRefusedWaiting(c, ctx.now());
   const stop = c.blocked === "disconnected" ? undefined : blockedSentence(c, formatRefused);
@@ -492,11 +497,12 @@ export function status(ctx: Ctx, out: Out): void {
   else if (now.reason === "plugin_outdated") out.line("Not sending: plug-in out of date: update it.");
   else if (now.reason === "insights_off") out.line("Not sending: insights are off.");
   else if (now.state === "waiting_review") out.line("Waiting for your review: a review box is open.");
-  for (const l of reportLines(readJobs(ctx.paths.root), reportLabel(ctx.paths))) out.line(l);
+  const box = Box.open(ctx.paths);
+  for (const l of reportLines(readJobs(ctx.paths.root), reportLabel(ctx.paths), 10, box ? heldForReview(box) : undefined)) out.line(l);
   const history = c.history ?? [];
   if (history.length > 0) {
     out.line(`Failures (last ${history.length}, newest first):`);
-    for (const f of [...history].reverse()) out.line(`  ${new Date(f.at).toISOString()}  ${f.code}`);
+    for (const f of [...history].reverse()) out.line(`  ${new Date(f.at).toISOString()}  ${f.code}${f.status ? ` (HTTP ${f.status})` : ""}`);
   }
   if (c.build_status && c.build_status !== "ok" && c.build_status !== "active") out.line(`Plug-in version notice: ${c.build_status}.`);
 }

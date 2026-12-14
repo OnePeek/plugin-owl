@@ -19,7 +19,7 @@ import type { Controls, Ctx } from "./ctx.js";
 import { withLock } from "./lock.js";
 import { isOff } from "../state/off.js";
 import { join } from "node:path";
-import { answeredBatch, BOX_EXPIRY_MS, endBatch, holds, openItems } from "../ask/items.js";
+import { answeredBatch, BOX_EXPIRY_MS, endBatch, endUndrawn, holds, openItems, takeShown } from "../ask/items.js";
 import { learnNames, readBlocklist, readOriginNames } from "../clean/learned.js";
 import { NO_V3_NAMES } from "../clean/v3.js";
 import { ancestors, placesOf, projectOf } from "../project/key.js";
@@ -215,7 +215,7 @@ export async function accessToken(ctx: Ctx, api: Api, force = false, transient?:
   if (r.status !== 200 || !b?.access_token || !b.refresh_token) {
     const c = ctx.controls();
     c.blocked = "reconnect";
-    noteFailure(c, r.reason ?? r.oauthError ?? `http_${r.status}`, ctx.now());
+    noteFailure(c, r.reason ?? r.oauthError ?? `http_${r.status}`, ctx.now(), r.status);
     ctx.saveControls(c);
     const { access_token: _a, access_expires_at: _e, ...rest } = ctx.vault();
     ctx.saveVault(rest);
@@ -453,7 +453,7 @@ async function sendLocked(ctx: Ctx, refs?: ProjectRefs): Promise<SendOutcome> {
       continue;
     }
     const why: Reason | undefined = reply.reason;
-    noteFailure(c, why ?? `http_${reply.status}`, ctx.now());
+    noteFailure(c, why ?? `http_${reply.status}`, ctx.now(), reply.status);
     if (reply.status === 422) {
       // the server stored nothing: the record at failed_index will never be sent; a content-free `held` entry takes its seq
       const idx = (reply.body as { failed_index?: number } | undefined)?.failed_index;
@@ -816,7 +816,8 @@ export async function deleteForDisconnect(paths: Paths): Promise<void> {
 /**
  * The person's answers in the review box, once, under the file lock (decision 621): a Yes is sent with `asked: true`, a No
  * is one content-free `withheld` record. If anything the box was made under has changed, the answers are dropped and the
- * items count as No. Flagged items whose box is over (never drawn, closed with Esc or left unanswered past BOX_EXPIRY_MS, its chat ended, or a newer box) count as No.
+ * items count as No. Flagged hourly items whose box is over (never drawn, closed with Esc or left unanswered past BOX_EXPIRY_MS, its chat ended, or a newer box) count as No;
+ * waiting daily and past items only once their box was drawn (a box never drawn leaves them waiting).
  * A busy list leaves it all for the next run.
  */
 export async function applyAnswers(ctx: Ctx): Promise<void> {
@@ -842,9 +843,12 @@ export async function applyAnswers(ctx: Ctx): Promise<void> {
     endBatch(box);
   }
   const now = ctx.now();
+  endUndrawn(box, now); // a review box never drawn whose chat or time is over: its items wait for a later chat
   const open = openItems(box, now);
   try {
-    await new ReviewWaitingStore(box, ctx.paths).closeOffered(open, now); // daily and past items whose box is over: No at once
+    const waiting = new ReviewWaitingStore(box, ctx.paths);
+    await takeShown(box, (ids, at) => waiting.offered(ids, at)); // offered only once the person saw the box
+    await waiting.closeOffered(open, now); // daily and past items whose box is over: No at once
   } catch {
     // the next run
   }
