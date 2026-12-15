@@ -19,7 +19,7 @@ jobs:
   tag:
     permissions:
       contents: write
-    uses: OnePeek/.github/.github/workflows/release-tag.yml@310ca0a771a2c964591dda76716eb1c2dde5f6f4 # v1.33.0
+    uses: OnePeek/.github/.github/workflows/release-tag.yml@1b27ef38d88a4e61c8fab79cca890e2bb1cc2de3 # v1.35.8
     with:
       runner: public-hosted
   plugin:
