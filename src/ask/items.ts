@@ -2,7 +2,7 @@
 // input with the batch, after it the hook takes the person's answer; the helper applies it. These files hold item ids and keyed
 // hashes, never an item's text: their key is an ordinary file, so the hook needs no key store.
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { answersOf, callId, HEADER, inputQuestions, prefilled, sameQuestion, YES, YES_NO, type BoxQuestion } from "../project/question.js";
 import { choiceOf, projectAllowed, yesOf } from "../project/choices.js";
 import { epoch, itemsDir, type Box } from "../state/store.js";
@@ -127,6 +127,7 @@ export function itemsShown(box: Box, sessionId: string, ev: Record<string, unkno
   if (!b) return undefined;
   const input = ev["tool_input"];
   if (exact(box, b, input) && !prefilled(input)) {
+    if (b.origin === "background" && !noteShown(box, b, now)) return "deny"; // not shown unless it is never offered again
     // drawn once: the same call may run its hook again, another call would get an answer that counts for nothing
     if (box.create(shownRel(b), { call: callId(ev) })) return undefined;
     const first = box.read<{ call: string }>(shownRel(b))?.call;
@@ -134,6 +135,45 @@ export function itemsShown(box: Box, sessionId: string, ev: Record<string, unkno
   }
   const mine = inputQuestions(input).some((q) => isOwl(q) || b.hashes.includes(hashOf(box, wording(q) ?? "")));
   return mine ? "deny" : undefined;
+}
+
+/**
+ * Waiting daily and past items are offered (never offered again; closed or unanswered, a No) only when the person sees the
+ * exact box (LLD 4c "Review box"). The hook never opens the waiting store: it leaves this content-free note of the batch's
+ * item ids outside the batch, so it outlives the batch; the review tool and the helper mark the items offered from it.
+ */
+const SHOWN = "review-shown";
+interface Shown {
+  items: string[];
+  at: number;
+}
+function noteShown(box: Box, b: Batch, now: number): boolean {
+  try {
+    box.write(`${SHOWN}/${b.id}`, { items: b.items, at: now } satisfies Shown);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Marks the items of every box drawn so far as offered (`offered`: the waiting store's), then drops its note. */
+export async function takeShown(box: Box, offered: (ids: readonly string[], at: number) => Promise<void>): Promise<void> {
+  for (const n of box.list(SHOWN)) {
+    const s = box.read<Shown>(`${SHOWN}/${n}`);
+    if (s && Array.isArray(s.items) && s.items.length > 0) await offered(s.items, s.at);
+    rmSync(box.path(`${SHOWN}/${n}`), { force: true });
+  }
+}
+
+/**
+ * A review batch of waiting items that was opened but never drawn ends: at the Stop of its own chat's turn (`sessionId`),
+ * or at any run once its chat ended or its time is over. Its items were never offered, so they wait for a later chat.
+ */
+export function endUndrawn(box: Box, now: number, sessionId?: string): void {
+  const b = box.read<Batch>(OPEN);
+  if (!b || b.origin !== "background" || existsSync(box.path(shownRel(b)))) return;
+  const over = sessionId !== undefined ? b.chat === sessionDir(box, sessionId) : chatEnded(box, b.chat) || expired(b, now);
+  if (over) endBatch(box);
 }
 
 /** PostToolUse: the person's real answer, taken once. True: there is one to apply. */

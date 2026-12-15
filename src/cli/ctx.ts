@@ -27,7 +27,7 @@ export interface Controls {
   last_send_at?: number;
   last_error?: string;
   /** The last 20 failures, oldest first (status/history.ts); a success never wipes it. */
-  history?: { code: string; at: number }[];
+  history?: { code: string; at: number; status?: number }[];
   /** When the sender's own steps last worked (ends a step failure). */
   steps_ok_at?: number;
   /** Waiting drafts that still have to be deleted (the list was busy): nothing is sent before that. */

@@ -1,6 +1,6 @@
 // The asking half of the hook. Any failure is silent, and a hook that overlaps a disconnect leaves nothing behind.
 import { existsSync } from "node:fs";
-import { itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items.js";
+import { endUndrawn, itemQuestion, itemsAnswered, itemsShown, lastBatch } from "../ask/items.js";
 import { askNow } from "../ask/stop.js";
 import { internalRun, quickSkip } from "../ask/hourly.js";
 import { takeSaved } from "../ask/line.js";
@@ -199,6 +199,7 @@ function act(box: Box, ev: Record<string, unknown>, sid: string, canAsk: boolean
     box.create(`${sessionDir(box, sid)}/ended`, { at: now });
     return undefined;
   }
+  if (name === "Stop") endUndrawn(box, now, sid); // a review box this turn never drew: its items wait for a later chat (LLD 4c)
   if (!canAsk || places.some((x) => folderOff(box.paths.stateFile, x))) return undefined;
   if (name === "SessionStart" || name === "UserPromptSubmit") {
     if (name === "SessionStart") sweepChats(box, now);

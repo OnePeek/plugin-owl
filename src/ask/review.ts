@@ -1,5 +1,5 @@
-// The review box for waiting daily and past items (LLD 4c "Review box"): at the first prompt of a chat in a project whose
-// items wait, the hook adds a short fixed note with a one-use review token; the plug-in's `review_waiting` tool takes the
+// The review box for waiting daily and past items (LLD 4c "Review box"): at the first prompt of a chat at which items of
+// its project wait, the hook adds a short fixed note with a one-use review token; the plug-in's `review_waiting` tool takes the
 // token, reads the items (the only place that opens them) and offers the box. The hook itself sees no item, only the
 // content-free marker of src/ask/waiting.ts. The answer is read by the same PreToolUse and PostToolUse hooks as an hourly
 // box (src/ask/items.ts), with `origin: "background"`.
@@ -36,13 +36,14 @@ export const reviewNote = (token: string): string =>
   ].join(" ");
 
 /**
- * At a prompt: the note, only at the chat's first prompt, only when an item of this project waits and the project is
- * included. The first-prompt mark is made once per chat (O_EXCL), so the box never comes back in the same chat.
+ * At a prompt: the note, at the first prompt of a chat at which an item of this project waits and the project is included
+ * (a chat whose first prompts found nothing waiting gets it later, once the items are there). The mark is made only when
+ * the note is given, once per chat (O_EXCL), so the note never comes back in the same chat.
  */
 export function reviewAtPrompt(box: Box, sessionId: string, key: string, now: number): string | undefined {
-  if (!box.create(`${sessionDir(box, sessionId)}/prompted`, { at: now })) return undefined;
   const c = choiceOf(box, key);
   if (!c || !projectAllowed(box, c) || !waitingFor(box.paths, c.ref, now)) return undefined;
+  if (!box.create(`${sessionDir(box, sessionId)}/prompted`, { at: now })) return undefined;
   const token = randomBytes(24).toString("base64url");
   const { who } = box;
   const t: ReviewTicket = { sessionId, key, projectRef: c.ref, yes: yesOf(c), epoch: epoch(box.paths.root), installId: who.installId, accountId: who.accountId, consentVersion: who.consentVersion, at: now };

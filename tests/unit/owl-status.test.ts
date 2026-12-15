@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { performance } from "node:perf_hooks";
-import { owlStatus, NOT_CONNECTED_TOOL, OFF_EVERYWHERE, OFF_HERE, INSIGHTS_OFF } from "../../src/mcp/status.js";
+import { owlStatus, NOT_CONNECTED_TOOL, OFF_EVERYWHERE, OFF_HERE, INSIGHTS_OFF, REVIEW_NEXT } from "../../src/mcp/status.js";
+import { WaitingStore } from "../../src/jobs/waiting.js";
 import { projectOf } from "../../src/project/key.js";
 import { setChoice } from "../../src/project/choices.js";
 import { noEmailDir, projectKey, projectRefsDir, readState, writeBinding } from "../../src/state/store.js";
 import { FORMAT_REFUSED, NEEDS_RESET, PAUSED_EVERYWHERE, PAUSED_HERE, REVOKED, UNFINISHED } from "../../src/words/state.js";
 import { status as statusCommand } from "../../src/cli/commands.js";
+import { send } from "../../src/cli/engine.js";
 import { noteFailure } from "../../src/status/history.js";
 import { boxOf } from "../helpers/draft.js";
 import { connectViaLoopback, makeEnv, type Env } from "../helpers/env.js";
@@ -154,6 +156,37 @@ test("sent counts, waiting to send, next daily from the ledger (J15, J16)", asyn
   const out = w.status().split("\n");
   assert.equal(out.at(-2), "Next daily report: 2026-11-21 00:05 UTC, at the first chat after that.");
   assert.equal(out.at(-1), sent(2, 1, 1));
+});
+
+test("a written job held for review counts under review, not under waiting to send; Claude is told the box comes at a prompt", async () => {
+  const w = await world();
+  include(w);
+  job(w, "6", { kind: "past", project_ref: "r", window: { from: "2026-11-13", to: DAY }, state: "written" });
+  job(w, "7", { kind: "daily", project_ref: "r", window: { from: "2026-11-19", to: "2026-11-19" }, state: "written" });
+  new WaitingStore(boxOf(w.env.ctx)).put({ job_id: "6".repeat(64), kind: "past", project_ref: "r", state: "waiting_review", kept: [], flagged: [{ topic: "highlight", text: "Led the schema change.", ask_user: true }], skills: [], made_at: new Date(w.env.clock.now).toISOString() });
+  const out = w.status().split("\n");
+  assert.ok(out.includes("Sent (last 7 days): 0 notes, 0 reports. Waiting to send: 1. Waiting for your review: 1."), out.join("\n"));
+  assert.equal(out.at(-1), REVIEW_NEXT);
+  const said: string[] = [];
+  statusCommand(w.env.ctx, { line: (l) => void said.push(l) });
+  assert.ok(said.some((l) => /past report for .*: waiting for your review\.$/.test(l)), said.join("\n"));
+  assert.ok(said.some((l) => /daily report for .*: waiting to send\.$/.test(l)), said.join("\n"));
+  assert.ok(!said.some((l) => l.includes("not written yet")), "a written job is never 'not written yet'");
+});
+
+test("/onepeek-owl:status: a sent project choice is no sent note or report; a failed call keeps its HTTP status and reason", async () => {
+  const w = await world();
+  include(w);
+  await send(w.env.ctx); // the project choice goes
+  const said: string[] = [];
+  const c = w.env.ctx.controls();
+  noteFailure(c, "rate_limited", w.env.clock.now - 1000, 429);
+  w.env.ctx.saveControls(c);
+  statusCommand(w.env.ctx, { line: (l) => void said.push(l) });
+  const line = said.find((l) => l.startsWith("Notes and reports:")) ?? "";
+  assert.match(line, /sent 0,/, line);
+  assert.match(line, /Project choices sent: 1\./, line);
+  assert.ok(said.some((l) => /  rate_limited \(HTTP 429\)$/.test(l)), said.join("\n"));
 });
 
 test("what stops Owl: one state sentence with its command, last (J17, J18b, J19)", async () => {
